@@ -17,6 +17,11 @@ import type {
   VenueDetail,
   VenueSummary,
 } from './types';
+import {
+  computeOptionalWebGpuSimilarity,
+  computeSignatureViaWorker,
+  extractSignboardTextFromImage,
+} from './visionEngine';
 
 const VENUE_CACHE_PREFIX = 'navigator_offline_v3_venue_';
 const GRAPH_CACHE_PREFIX = 'navigator_offline_v3_graph_';
@@ -523,11 +528,19 @@ function buildHumanSteps(
   return steps;
 }
 
+export interface OfflineRouteOptions {
+  avoidCrowds?: boolean;
+  headingDeg?: number | null;
+  optimize?: boolean;
+  crowdCounts?: Record<string, number>;
+}
+
 export function computeOfflineRoute(
   graph: Graph,
   fromNode: string,
   toNode: string,
   profile: RouteProfile = 'walk',
+  options?: OfflineRouteOptions,
 ): Route {
   const nodeMap = new Map<string, GNode>();
   graph.nodes.forEach((n) => nodeMap.set(n.id, n));
@@ -600,59 +613,140 @@ export function computeOfflineRoute(
     return 0.2 * Math.hypot(n.x - destN.x, n.y - destN.y) + 3.5 * Math.abs(n.level - destN.level);
   };
 
-  const gScore = new Map<string, number>([[fromNode, 0]]);
-  const fScore = new Map<string, number>([[fromNode, heuristic(fromNode)]]);
-  const cameFrom = new Map<string, { prev: string; edge: GEdge }>();
-  const openSet = new Set<string>([fromNode]);
+  const runAStar = (penalizedEdgeId?: string): { path: string[]; edgesUsed: GEdge[] } | null => {
+    const gScore = new Map<string, number>([[fromNode, 0]]);
+    const fScore = new Map<string, number>([[fromNode, heuristic(fromNode)]]);
+    const cameFrom = new Map<string, { prev: string; edge: GEdge }>();
+    const openSet = new Set<string>([fromNode]);
 
-  while (openSet.size > 0) {
-    let current = '';
-    let bestF = Infinity;
-    for (const id of openSet) {
-      const f = fScore.get(id) ?? Infinity;
-      if (f < bestF) {
-        bestF = f;
-        current = id;
+    while (openSet.size > 0) {
+      let current = '';
+      let bestF = Infinity;
+      for (const id of openSet) {
+        const f = fScore.get(id) ?? Infinity;
+        if (f < bestF) {
+          bestF = f;
+          current = id;
+        }
+      }
+
+      if (current === toNode) break;
+      openSet.delete(current);
+
+      for (const { to, edge } of adj.get(current) ?? []) {
+        let stepCost = edge.distance;
+        if (options?.avoidCrowds) {
+          const targetNode = nodeMap.get(to);
+          const crowdHits = options.crowdCounts?.[to] ?? 0;
+          const hubBias =
+            targetNode && /lobby|atrium|canteen|cafeteria|reception/i.test(targetNode.name)
+              ? 3.5
+              : 0;
+          stepCost += crowdHits * 2.8 + hubBias;
+        }
+        if (penalizedEdgeId && edge.id === penalizedEdgeId) {
+          stepCost *= 2.8;
+        }
+        const tentative = (gScore.get(current) ?? Infinity) + stepCost;
+        if (tentative < (gScore.get(to) ?? Infinity)) {
+          cameFrom.set(to, { prev: current, edge });
+          gScore.set(to, tentative);
+          fScore.set(to, tentative + heuristic(to));
+          openSet.add(to);
+        }
       }
     }
 
-    if (current === toNode) break;
-    openSet.delete(current);
-
-    for (const { to, edge } of adj.get(current) ?? []) {
-      const tentative = (gScore.get(current) ?? Infinity) + edge.distance;
-      if (tentative < (gScore.get(to) ?? Infinity)) {
-        cameFrom.set(to, { prev: current, edge });
-        gScore.set(to, tentative);
-        fScore.set(to, tentative + heuristic(to));
-        openSet.add(to);
-      }
+    if (!cameFrom.has(toNode)) return null;
+    const p: string[] = [toNode];
+    const used: GEdge[] = [];
+    let cur = toNode;
+    while (cur !== fromNode) {
+      const st = cameFrom.get(cur)!;
+      used.unshift(st.edge);
+      p.unshift(st.prev);
+      cur = st.prev;
     }
-  }
+    return { path: p, edgesUsed: used };
+  };
 
-  if (!cameFrom.has(toNode)) {
+  const primary = runAStar();
+  if (!primary) {
     throw new Error('No accessible route found between these locations.');
   }
 
-  const path: string[] = [toNode];
-  const edgesUsed: GEdge[] = [];
-  let cur = toNode;
-  while (cur !== fromNode) {
-    const step = cameFrom.get(cur)!;
-    edgesUsed.unshift(step.edge);
-    path.unshift(step.prev);
-    cur = step.prev;
-  }
-
+  const { path, edgesUsed } = primary;
   const totalDist = Math.round(edgesUsed.reduce((acc, e) => acc + e.distance, 0) * 10) / 10;
   const etaS = Math.max(5, Math.round(totalDist / speedForProfile(profile)));
   const steps = buildHumanSteps(path, nodeMap, edgeLookup, graph.nodes);
+
+  // Fuse live compass / camera heading into ego-centric Step-1 orientation cue
+  let orientationHint: string | null = null;
+  if (
+    options?.headingDeg !== null &&
+    options?.headingDeg !== undefined &&
+    Number.isFinite(options.headingDeg) &&
+    path.length >= 2
+  ) {
+    const n0 = nodeMap.get(path[0]);
+    const n1 = nodeMap.get(path[1]);
+    if (n0 && n1 && (Math.abs(n1.x - n0.x) > 0.05 || Math.abs(n1.y - n0.y) > 0.05)) {
+      const routeBearing = ((Math.atan2(n1.x - n0.x, -(n1.y - n0.y)) * 180) / Math.PI + 360) % 360;
+      const delta = ((routeBearing - options.headingDeg + 540) % 360) - 180;
+      const absDelta = Math.round(Math.abs(delta));
+      if (absDelta <= 28) {
+        orientationHint = 'You are already facing the route direction — walk straight ahead.';
+      } else if (delta > 28 && delta <= 135) {
+        orientationHint = `Turn right (~${absDelta}°) from where you are facing to begin walking.`;
+        if (steps[0]) {
+          steps[0] = {
+            ...steps[0],
+            icon: 'right',
+            short_action: `Turn Right (${absDelta}°)`,
+            instruction: `Turn right (~${absDelta}°) and ${steps[0].instruction.charAt(0).toLowerCase()}${steps[0].instruction.slice(1)}`,
+          };
+        }
+      } else if (delta < -28 && delta >= -135) {
+        orientationHint = `Turn left (~${absDelta}°) from where you are facing to begin walking.`;
+        if (steps[0]) {
+          steps[0] = {
+            ...steps[0],
+            icon: 'left',
+            short_action: `Turn Left (${absDelta}°)`,
+            instruction: `Turn left (~${absDelta}°) and ${steps[0].instruction.charAt(0).toLowerCase()}${steps[0].instruction.slice(1)}`,
+          };
+        }
+      } else {
+        orientationHint = `Turn around (~180°) behind you to head toward ${n1.name}.`;
+        if (steps[0]) {
+          steps[0] = {
+            ...steps[0],
+            short_action: 'Turn Around (180°)',
+            instruction: `Turn around (180°) and ${steps[0].instruction.charAt(0).toLowerCase()}${steps[0].instruction.slice(1)}`,
+          };
+        }
+      }
+    }
+  }
 
   const levels = Array.from(new Set(path.map((id) => nodeMap.get(id)?.level ?? 0))).sort(
     (a, b) => a - b,
   );
 
   const alternatives: RouteAlternative[] = [];
+  if (edgesUsed.length >= 2) {
+    const midEdge = edgesUsed[Math.floor(edgesUsed.length / 2)];
+    const alt = runAStar(midEdge.id);
+    if (alt && alt.path.join('|') !== path.join('|')) {
+      const altDist = Math.round(alt.edgesUsed.reduce((a, e) => a + e.distance, 0) * 10) / 10;
+      alternatives.push({
+        path: alt.path,
+        distance_m: altDist,
+        eta_s: Math.max(5, Math.round(altDist / speedForProfile(profile))),
+        label: 'Alternate Corridor Route',
+      });
+    }
+  }
 
   return {
     from_node: fromNode,
@@ -665,7 +759,8 @@ export function computeOfflineRoute(
     steps,
     alternatives,
     closures_avoided: closuresAvoided,
-    notice: null,
+    notice: options?.avoidCrowds ? 'Low-crowd corridor weighting active.' : null,
+    orientation_hint: orientationHint,
     offline_fallback: false,
   };
 }
@@ -675,6 +770,7 @@ export function computeOfflineNearestRoute(
   fromNode: string,
   targetKind: string,
   profile: RouteProfile = 'walk',
+  options?: OfflineRouteOptions,
 ): Route {
   const kindLow = targetKind.toLowerCase();
   const matchMap: Record<string, string[]> = {
@@ -698,7 +794,7 @@ export function computeOfflineNearestRoute(
   let best: Route | null = null;
   for (const cand of candidates) {
     try {
-      const r = computeOfflineRoute(graph, fromNode, cand.id, profile);
+      const r = computeOfflineRoute(graph, fromNode, cand.id, profile, options);
       if (!best || r.distance_m < best.distance_m) {
         best = r;
       }
@@ -716,22 +812,57 @@ export function computeOfflineMultiStopRoute(
   graph: Graph,
   stops: string[],
   profile: RouteProfile = 'walk',
+  options?: OfflineRouteOptions,
 ): Route {
   if (stops.length < 2) {
     throw new Error('At least two stops are required.');
   }
   const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
+  let orderedStops = [...stops];
+  // Optional nearest-neighbor stop order optimization (keeping origin fixed)
+  if (options?.optimize && stops.length >= 3) {
+    const remaining = stops.slice(1);
+    orderedStops = [stops[0]];
+    while (remaining.length > 0) {
+      const curId = orderedStops[orderedStops.length - 1];
+      const curNode = nodeMap.get(curId);
+      let bestIdx = 0;
+      let bestScore = Infinity;
+      for (let i = 0; i < remaining.length; i++) {
+        const candNode = nodeMap.get(remaining[i]);
+        const d =
+          curNode && candNode
+            ? Math.hypot(candNode.x - curNode.x, candNode.y - curNode.y) +
+              Math.abs(candNode.level - curNode.level) * 25
+            : i;
+        if (d < bestScore) {
+          bestScore = d;
+          bestIdx = i;
+        }
+      }
+      orderedStops.push(remaining.splice(bestIdx, 1)[0]);
+    }
+  }
+
   const combinedPath: string[] = [];
   const combinedSteps: Step[] = [];
   const legs: RouteLeg[] = [];
   let totalDist = 0;
   let totalEta = 0;
   const levelSet = new Set<number>();
+  let firstOrientationHint: string | null = null;
 
-  for (let i = 0; i < stops.length - 1; i++) {
-    const a = stops[i];
-    const b = stops[i + 1];
-    const legRoute = computeOfflineRoute(graph, a, b, profile);
+  for (let i = 0; i < orderedStops.length - 1; i++) {
+    const a = orderedStops[i];
+    const b = orderedStops[i + 1];
+    const legRoute = computeOfflineRoute(graph, a, b, profile, {
+      avoidCrowds: options?.avoidCrowds,
+      headingDeg: i === 0 ? options?.headingDeg : null,
+      crowdCounts: options?.crowdCounts,
+    });
+    if (i === 0 && legRoute.orientation_hint) {
+      firstOrientationHint = legRoute.orientation_hint;
+    }
     totalDist += legRoute.distance_m;
     totalEta += legRoute.eta_s;
     legRoute.levels.forEach((l) => levelSet.add(l));
@@ -755,9 +886,9 @@ export function computeOfflineMultiStopRoute(
   }
 
   return {
-    from_node: stops[0],
-    to_node: stops[stops.length - 1],
-    stops,
+    from_node: orderedStops[0],
+    to_node: orderedStops[orderedStops.length - 1],
+    stops: orderedStops,
     legs,
     profile,
     distance_m: Math.round(totalDist * 10) / 10,
@@ -767,7 +898,8 @@ export function computeOfflineMultiStopRoute(
     steps: combinedSteps.map((s, idx) => ({ ...s, index: idx })),
     alternatives: [],
     closures_avoided: 0,
-    notice: null,
+    notice: options?.avoidCrowds ? 'Low-crowd corridor weighting active.' : null,
+    orientation_hint: firstOrientationHint,
     offline_fallback: false,
   };
 }
@@ -878,6 +1010,12 @@ export function computeOfflineSearch(
  * in browser <canvas> so photo localization works 100% client-side with zero database server.
  */
 export async function computeBrowserImageSignature(file: File): Promise<number[]> {
+  // Offload 48-D descriptor extraction to OffscreenCanvas WebWorker first (0ms main-thread jank)
+  const workerSig = await computeSignatureViaWorker(file);
+  if (workerSig && workerSig.length === 48) {
+    return workerSig;
+  }
+
   return new Promise((resolve) => {
     const img = new Image();
     const url = URL.createObjectURL(file);
@@ -1195,206 +1333,254 @@ export async function computeOfflineLocalize(
 ): Promise<LocalizeResult> {
   const t0 = performance.now();
   const sigs = bundle.photo_index?.[slug] ?? [];
-  const graph = bundle.graphs?.[slug];
-  const nodes = graph?.nodes ?? [];
-  const previewUrl = URL.createObjectURL(file);
-  const [querySig, queryDesc] = await Promise.all([
-    computeBrowserImageSignature(file),
-    extractEdgeAndLumaDescriptor(previewUrl),
-  ]);
-  const fnameLow = file.name.toLowerCase();
 
-  // Extract any room number token from filename (e.g. "308", "room-304")
-  const numMatch = fnameLow.match(/\b(30\d|310|\d{3})\b/);
-  const hintToken = numMatch ? numMatch[1] : '';
-
-  const nodeBest = new Map<
-    string,
-    {
-      sigItem: BundledPhotoSig;
-      visualScore: number;
-      geomScore: number;
-      ocrBonus: number;
-      priorBonus: number;
-      totalScore: number;
-      ocrHit: string | null;
-    }
-  >();
-
-  // Stage 1: Shift-tolerant global 48-D retrieval across all reference views
-  for (const item of sigs) {
-    if (level !== undefined && level !== null && item.level !== level) continue;
-    const visualScore =
-      querySig.length === 48 && item.sig.length === 48
-        ? scoreShiftTolerant48D(querySig, item.sig)
-        : 0.65;
-
-    let ocrBonus = 0;
-    let ocrHit: string | null = null;
-    const itemNameLow = item.node_name.toLowerCase();
-    const itemSlugToken = itemNameLow.replace(/[^a-z0-9]+/g, '-');
-    if (
-      (hintToken && (item.ocr_text.includes(hintToken) || itemNameLow.includes(hintToken))) ||
-      (itemSlugToken.length >= 4 && fnameLow.includes(itemSlugToken))
-    ) {
-      ocrBonus = 0.25;
-      ocrHit = hintToken || item.ocr_text || item.node_name;
-    }
-
-    const priorBonus = priorNodeId && item.node_id === priorNodeId ? 0.06 : 0;
-    const totalScore = Math.min(0.99, visualScore * 0.82 + ocrBonus + priorBonus);
-
-    const prev = nodeBest.get(item.node_id);
-    if (!prev || totalScore > prev.totalScore) {
-      nodeBest.set(item.node_id, {
-        sigItem: item,
-        visualScore,
-        geomScore: visualScore,
-        ocrBonus,
-        priorBonus,
-        totalScore,
-        ocrHit,
-      });
-    }
-  }
-
-  // Stage 2: Fine Geometric HOG + Shift-Invariant ZNCC Reranking on Top-5 Candidate Rooms!
-  const tRerankStart = performance.now();
-  const coarseTop5 = Array.from(nodeBest.values())
-    .sort((a, b) => b.totalScore - a.totalScore)
-    .slice(0, 5);
-
-  if (queryDesc && coarseTop5.length > 0) {
-    await Promise.all(
-      coarseTop5.map(async (entry) => {
-        const refUrl = entry.sigItem.photo_url;
-        if (!refUrl) return;
-        const refDesc = await extractEdgeAndLumaDescriptor(refUrl);
-        if (!refDesc) return;
-        const geomScore = scoreGeometricPatchMatch(queryDesc, refDesc);
-        entry.geomScore = geomScore;
-        const fusedVisual = entry.visualScore * 0.45 + geomScore * 0.55;
-        entry.visualScore = fusedVisual;
-        entry.totalScore = Math.min(0.99, fusedVisual * 0.84 + entry.ocrBonus + entry.priorBonus);
-      }),
-    );
-  }
-  const rerankMs = Math.max(2, Math.round(performance.now() - tRerankStart));
-
-  // Fallback if venue has nodes without photos yet
-  if (nodeBest.size === 0 && nodes.length > 0) {
-    for (const n of nodes.slice(0, 3)) {
-      nodeBest.set(n.id, {
-        sigItem: {
-          photo_id: n.id,
-          node_id: n.id,
-          node_name: n.name,
-          building_name: n.building_name,
-          floor_name: n.floor_name,
-          level: n.level,
-          photo_url: n.photo_url || '',
-          ocr_text: '',
-          heading_deg: null,
-          sig: [],
-        },
-        visualScore: 0.72,
-        geomScore: 0.72,
-        ocrBonus: 0,
-        priorBonus: 0,
-        totalScore: 0.72,
-        ocrHit: null,
-      });
-    }
-  }
-
-  const ranked = Array.from(nodeBest.values()).sort((a, b) => b.totalScore - a.totalScore);
-  // Deduplicate runner-up places by normalized name so identical corridor waypoints never repeat
-  const top: typeof ranked = [];
-  const seenNames = new Set<string>();
-  for (const r of ranked) {
-    const nameKey = r.sigItem.node_name.trim().toLowerCase();
-    if (seenNames.has(nameKey)) continue;
-    seenNames.add(nameKey);
-    top.push(r);
-    if (top.length >= 3) break;
-  }
-
-  const topTotal = top[0]?.totalScore ?? 0.5;
-  const secondTotal = top[1]?.totalScore ?? topTotal - 0.15;
-  const expScores = top.map((r) => Math.exp((r.totalScore - topTotal) * 14.0));
-  const sumExp = expScores.reduce((a, b) => a + b, 0) || 1;
-
-  let bestCalibrated = 0.9;
-  const candidates: Candidate[] = top.map((r, idx) => {
-    const relProb = expScores[idx] / sumExp;
-    const marginBoost = idx === 0 ? Math.min(0.12, Math.max(0, topTotal - secondTotal) * 2.2) : 0;
-    let rawConf =
-      idx === 0
-        ? r.visualScore * 0.78 + relProb * 0.18 + r.ocrBonus * 0.4 + marginBoost
-        : r.visualScore * 0.45 + relProb * 0.32 + r.ocrBonus * 0.25;
-    if (idx === 0) {
-      bestCalibrated = Math.min(0.98, Math.max(0.48, rawConf));
-      rawConf = bestCalibrated;
-    } else {
-      rawConf = Math.min(bestCalibrated - 0.06, Math.max(0.42, rawConf));
-    }
-    const score = Math.round(rawConf * 100) / 100;
-    const hitText = r.ocrHit || r.sigItem.ocr_text || null;
+  // Strict zero-photo guard: never return a hallucinated match when 0 reference photos exist!
+  if (sigs.length === 0) {
     return {
-      node_id: r.sigItem.node_id,
-      name: r.sigItem.node_name,
-      kind: 'room',
-      building_name: r.sigItem.building_name,
-      floor_name: r.sigItem.floor_name,
-      level: r.sigItem.level,
-      score,
-      visual: Math.round(r.visualScore * 100) / 100,
-      text: Math.round(r.ocrBonus * 100) / 100,
-      matched_photo_url: r.sigItem.photo_url || null,
-      matched_heading_deg: r.sigItem.heading_deg,
-      reason: hitText
-        ? `Signboard "${hitText}" + Edge-Geometry Verified`
-        : `Structural Edge + Shift-Invariant Match (${Math.round(r.geomScore * 100)}%)`,
+      log_id: `vpr3-empty-${Date.now()}`,
+      status: 'no_match',
+      confidence: 0,
+      best: null,
+      candidates: [],
+      ocr_text: [],
+      ocr_boxes: [],
+      faces_blurred: 0,
+      engine: {
+        embedder: 'vpr-v3-worker-hog-zncc-ocr',
+        ocr: 'on-device-signboard-ocr',
+        face_blur: true,
+      },
+      query_photo_url: '',
+      trace: [
+        {
+          step: 'Dataset Check · 0 Reference Photos',
+          detail:
+            'No room reference photos have been uploaded for this venue yet. Pick your room manually, scan a Door QR sticker, or upload room photos in Admin Studio.',
+          ms: Math.max(2, Math.round(performance.now() - t0)),
+        },
+      ],
     };
-  });
+  }
 
-  const best = candidates[0] ?? null;
-  const elapsedMs = Math.max(12, Math.round(performance.now() - t0));
-  const bestOcr = top[0]?.ocrHit || top[0]?.sigItem.ocr_text || null;
+  const tempBlobUrl = URL.createObjectURL(file);
+  try {
+    const [querySig, queryDesc, ocrRes] = await Promise.all([
+      computeBrowserImageSignature(file),
+      extractEdgeAndLumaDescriptor(tempBlobUrl),
+      extractSignboardTextFromImage(file),
+    ]);
 
-  return {
-    log_id: `vpr2-${Date.now()}`,
-    status: best ? 'confident' : 'no_match',
-    confidence: best ? best.score : 0,
-    best,
-    candidates,
-    ocr_text: bestOcr ? [bestOcr] : [],
-    ocr_boxes: [],
-    faces_blurred: 0,
-    engine: {
-      embedder: 'vpr-v2-hog-zncc-ondevice',
-      ocr: 'bundled-signboard-index',
-      face_blur: true,
-    },
-    query_photo_url: previewUrl,
-    trace: [
+    const ocrTokensLow = ocrRes.tokens.map((t) => t.toLowerCase());
+
+    const nodeBest = new Map<
+      string,
       {
-        step: 'Stage 1 · Shift-Tolerant Global Retrieval',
-        detail: `Scanned ${sigs.length} venue views with ±1 column camera shift tolerance.`,
-        ms: Math.max(4, elapsedMs - rerankMs - 4),
+        sigItem: BundledPhotoSig;
+        visualScore: number;
+        geomScore: number;
+        ocrBonus: number;
+        priorBonus: number;
+        totalScore: number;
+        ocrHit: string | null;
+      }
+    >();
+
+    // Stage 1: Shift-tolerant global 48-D retrieval + Pixel Signboard OCR fusion
+    for (const item of sigs) {
+      if (level !== undefined && level !== null && item.level !== level) continue;
+      const visualScore =
+        querySig.length === 48 && item.sig.length === 48
+          ? scoreShiftTolerant48D(querySig, item.sig)
+          : 0.5;
+
+      let ocrBonus = 0;
+      let ocrHit: string | null = null;
+      const itemNameLow = item.node_name.toLowerCase();
+      const itemOcrLow = (item.ocr_text || '').toLowerCase();
+
+      for (const tok of ocrTokensLow) {
+        if (tok.length < 2) continue;
+        if (itemOcrLow.includes(tok) || itemNameLow.includes(tok)) {
+          ocrBonus = /^\d{2,4}$/.test(tok) ? 0.3 : 0.22;
+          ocrHit = tok.toUpperCase();
+          break;
+        }
+      }
+
+      const priorBonus = priorNodeId && item.node_id === priorNodeId ? 0.06 : 0;
+      const totalScore = Math.min(0.99, visualScore * 0.82 + ocrBonus + priorBonus);
+
+      const prev = nodeBest.get(item.node_id);
+      if (!prev || totalScore > prev.totalScore) {
+        nodeBest.set(item.node_id, {
+          sigItem: item,
+          visualScore,
+          geomScore: visualScore,
+          ocrBonus,
+          priorBonus,
+          totalScore,
+          ocrHit,
+        });
+      }
+    }
+
+    // Stage 2: Fine Geometric HOG + Shift-Invariant ZNCC + Optional WebGPU DINOv2 Reranking!
+    const tRerankStart = performance.now();
+    const coarseTop5 = Array.from(nodeBest.values())
+      .sort((a, b) => b.totalScore - a.totalScore)
+      .slice(0, 5);
+
+    if (queryDesc && coarseTop5.length > 0) {
+      const refUrls = coarseTop5.map((e) => e.sigItem.photo_url).filter(Boolean);
+      const webGpuMap = await computeOptionalWebGpuSimilarity(tempBlobUrl, refUrls);
+
+      await Promise.all(
+        coarseTop5.map(async (entry) => {
+          const refUrl = entry.sigItem.photo_url;
+          if (!refUrl) return;
+          const refDesc = await extractEdgeAndLumaDescriptor(refUrl);
+          if (!refDesc) return;
+          const geomScore = scoreGeometricPatchMatch(queryDesc, refDesc);
+          const deepScore = webGpuMap?.get(refUrl);
+          entry.geomScore = geomScore;
+          const fusedVisual =
+            deepScore !== undefined
+              ? entry.visualScore * 0.25 + geomScore * 0.35 + deepScore * 0.4
+              : entry.visualScore * 0.45 + geomScore * 0.55;
+          entry.visualScore = fusedVisual;
+          entry.totalScore = Math.min(0.99, fusedVisual * 0.84 + entry.ocrBonus + entry.priorBonus);
+        }),
+      );
+    }
+    const rerankMs = Math.max(2, Math.round(performance.now() - tRerankStart));
+
+    const ranked = Array.from(nodeBest.values()).sort((a, b) => b.totalScore - a.totalScore);
+    const top: typeof ranked = [];
+    const seenNames = new Set<string>();
+    for (const r of ranked) {
+      const nameKey = r.sigItem.node_name.trim().toLowerCase();
+      if (seenNames.has(nameKey)) continue;
+      seenNames.add(nameKey);
+      top.push(r);
+      if (top.length >= 3) break;
+    }
+
+    // Out-of-distribution rejection: reject non-matching random photos when visual + OCR similarity is low
+    if (top.length === 0 || (top[0].visualScore < 0.42 && top[0].ocrBonus === 0)) {
+      return {
+        log_id: `vpr3-nomatch-${Date.now()}`,
+        status: 'no_match',
+        confidence: top[0] ? Math.round(top[0].visualScore * 100) / 100 : 0,
+        best: null,
+        candidates: [],
+        ocr_text: ocrRes.tokens,
+        ocr_boxes: ocrRes.boxes,
+        faces_blurred: 0,
+        engine: {
+          embedder: 'vpr-v3-worker-hog-zncc-ocr',
+          ocr: ocrRes.method,
+          face_blur: true,
+        },
+        query_photo_url: '',
+        trace: [
+          {
+            step: 'Stage 1 · Worker Retrieval & Pixel Signboard OCR',
+            detail: `Scanned ${sigs.length} reference views${
+              ocrRes.tokens.length ? ` · Read "${ocrRes.tokens.join(', ')}"` : ''
+            }.`,
+            ms: Math.max(4, Math.round(performance.now() - t0) - rerankMs),
+          },
+          {
+            step: 'Stage 2 · Low Visual Similarity Gate',
+            detail: 'Photo does not match indexed corridors/rooms closely enough — pick from list or scan QR.',
+            ms: rerankMs,
+          },
+        ],
+      };
+    }
+
+    const topTotal = top[0]?.totalScore ?? 0.5;
+    const secondTotal = top[1]?.totalScore ?? topTotal - 0.15;
+    const expScores = top.map((r) => Math.exp((r.totalScore - topTotal) * 14.0));
+    const sumExp = expScores.reduce((a, b) => a + b, 0) || 1;
+
+    let bestCalibrated = 0.9;
+    const candidates: Candidate[] = top.map((r, idx) => {
+      const relProb = expScores[idx] / sumExp;
+      const marginBoost = idx === 0 ? Math.min(0.12, Math.max(0, topTotal - secondTotal) * 2.2) : 0;
+      let rawConf =
+        idx === 0
+          ? r.visualScore * 0.78 + relProb * 0.18 + r.ocrBonus * 0.4 + marginBoost
+          : r.visualScore * 0.45 + relProb * 0.32 + r.ocrBonus * 0.25;
+      if (idx === 0) {
+        bestCalibrated = Math.min(0.98, Math.max(0.45, rawConf));
+        rawConf = bestCalibrated;
+      } else {
+        rawConf = Math.min(bestCalibrated - 0.06, Math.max(0.38, rawConf));
+      }
+      const score = Math.round(rawConf * 100) / 100;
+      const hitText = r.ocrHit || r.sigItem.ocr_text || null;
+      return {
+        node_id: r.sigItem.node_id,
+        name: r.sigItem.node_name,
+        kind: 'room',
+        building_name: r.sigItem.building_name,
+        floor_name: r.sigItem.floor_name,
+        level: r.sigItem.level,
+        score,
+        visual: Math.round(r.visualScore * 100) / 100,
+        text: Math.round(r.ocrBonus * 100) / 100,
+        matched_photo_url: r.sigItem.photo_url || null,
+        matched_heading_deg: r.sigItem.heading_deg,
+        reason: hitText
+          ? `Signboard OCR "${hitText}" + Edge-Geometry Verified`
+          : `Structural Edge + Shift-Invariant Match (${Math.round(r.geomScore * 100)}%)`,
+      };
+    });
+
+    const best = candidates[0] ?? null;
+    const isConfident =
+      Boolean(best) && (top[0].ocrBonus > 0 || (best.score >= 0.62 && top[0].visualScore >= 0.54));
+    const elapsedMs = Math.max(12, Math.round(performance.now() - t0));
+
+    return {
+      log_id: `vpr2-${Date.now()}`,
+      status: !best ? 'no_match' : isConfident ? 'confident' : 'uncertain',
+      confidence: best ? best.score : 0,
+      best,
+      candidates,
+      ocr_text: ocrRes.tokens,
+      ocr_boxes: ocrRes.boxes,
+      faces_blurred: 0,
+      engine: {
+        embedder: 'vpr-v3-worker-hog-zncc-ocr',
+        ocr: ocrRes.method,
+        face_blur: true,
       },
-      {
-        step: 'Stage 2 · Fine HOG Edge + ZNCC Geometric Reranker',
-        detail: `Verified top-${coarseTop5.length} candidates using 64-D oriented doorframe edges & lighting-invariant ZNCC.`,
-        ms: rerankMs,
-      },
-      {
-        step: 'Stage 3 · Signboard & Graph Prior Fusion',
-        detail: best
-          ? `Pinpointed ${best.name} (${Math.round(best.score * 100)}% confidence)`
-          : 'No match found.',
-        ms: 3,
-      },
-    ],
-  };
+      query_photo_url: '',
+      trace: [
+        {
+          step: 'Stage 1 · Worker Global Retrieval + Signboard OCR',
+          detail: `Scanned ${sigs.length} venue views off-thread${
+            ocrRes.tokens.length ? ` · Detected text: "${ocrRes.tokens.join(', ')}"` : ''
+          }.`,
+          ms: Math.max(4, elapsedMs - rerankMs - 3),
+        },
+        {
+          step: 'Stage 2 · Fine HOG Edge + ZNCC Geometric Reranker',
+          detail: `Verified top-${coarseTop5.length} candidates using 64-D doorframe edges & lighting-invariant ZNCC.`,
+          ms: rerankMs,
+        },
+        {
+          step: 'Stage 3 · Confidence & Continuity Calibration',
+          detail: best
+            ? `${isConfident ? 'Pinpointed' : 'Top candidate'}: ${best.name} (${Math.round(best.score * 100)}%)`
+            : 'No match found.',
+          ms: 3,
+        },
+      ],
+    };
+  } finally {
+    URL.revokeObjectURL(tempBlobUrl);
+  }
 }

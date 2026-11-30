@@ -81,6 +81,7 @@ import {
   vaultGetPublishStatus,
   vaultGetUserProfile,
   vaultLoginUser,
+  vaultMapCorridorWalkVideo,
   vaultPromotePhotoCover,
   vaultPublishVenue,
   vaultRecordLocalizeTelemetry,
@@ -98,14 +99,29 @@ import {
   vaultUploadBlueprint,
   vaultUploadPhotosToNode,
   vaultUploadVenueCover,
+  type CorridorWalkReport,
   type VenuePublishStatus,
 } from './adminVault';
+import {
+  analyzeImageQualityGate,
+  applySmartHdrRescue,
+  isWebGpuSupported,
+  warmupProgressiveWebGpuModel,
+  type ImageQualityReport,
+} from './visionEngine';
 
 export {
+  analyzeImageQualityGate,
+  applySmartHdrRescue,
   downloadUpdatedStaticBundle,
+  isWebGpuSupported,
   syncVenueToCloudNow,
   vaultGetPublishStatus as getVenuePublishStatus,
+  vaultMapCorridorWalkVideo as mapCorridorWalkVideo,
   vaultPublishVenue as publishAdminVenue,
+  warmupProgressiveWebGpuModel,
+  type CorridorWalkReport,
+  type ImageQualityReport,
   type VenuePublishStatus,
 };
 
@@ -742,7 +758,10 @@ export async function computeRoute(
 ): Promise<Route> {
   const cachedGraph = await resolveOfflineGraph(slug);
   if (cachedGraph) {
-    const route = computeOfflineRoute(cachedGraph, fromNode, toNode, profile);
+    const route = computeOfflineRoute(cachedGraph, fromNode, toNode, profile, {
+      avoidCrowds: options?.avoidCrowds,
+      headingDeg: options?.headingDeg,
+    });
     void vaultRecordRouteTelemetry(slug, route.to_node);
     return route;
   }
@@ -774,7 +793,10 @@ export async function computeNearestRoute(
 ): Promise<Route> {
   const cachedGraph = await resolveOfflineGraph(slug);
   if (cachedGraph) {
-    const route = computeOfflineNearestRoute(cachedGraph, fromNode, targetKind, profile);
+    const route = computeOfflineNearestRoute(cachedGraph, fromNode, targetKind, profile, {
+      avoidCrowds: options?.avoidCrowds,
+      headingDeg: options?.headingDeg,
+    });
     void vaultRecordRouteTelemetry(slug, route.to_node);
     return route;
   }
@@ -805,7 +827,11 @@ export async function computeMultiStopRoute(
 ): Promise<Route> {
   const cachedGraph = await resolveOfflineGraph(slug);
   if (cachedGraph) {
-    const route = computeOfflineMultiStopRoute(cachedGraph, stops, profile);
+    const route = computeOfflineMultiStopRoute(cachedGraph, stops, profile, {
+      optimize: options?.optimize,
+      avoidCrowds: options?.avoidCrowds,
+      headingDeg: options?.headingDeg,
+    });
     void vaultRecordRouteTelemetry(slug, route.to_node);
     return route;
   }

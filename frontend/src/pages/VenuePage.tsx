@@ -44,6 +44,7 @@ import { FloorPlan2D } from '../components/FloorPlan2D';
 import { IsometricVenueArt } from '../components/VenueCard';
 import { PhotoLocateModal, type ConfirmedSpot } from '../components/PhotoLocateModal';
 import { PrintableQrSheetModal } from '../components/PrintableQrSheetModal';
+import { QrScannerModal } from '../components/QrScannerModal';
 import { StatusChip, VenueTypeBadge } from '../components/StatusChip';
 import { ErrorState, Skeleton3D, VenueHubSkeleton } from '../components/ErrorState';
 import { Canvas3DErrorBoundary } from '../components/ErrorBoundary';
@@ -116,6 +117,7 @@ export const VenuePage: React.FC = () => {
 
   // Locate Modal State
   const [locateOpen, setLocateOpen] = useState(false);
+  const [qrScanOpen, setQrScanOpen] = useState(false);
   const [droppedFile, setDroppedFile] = useState<File | null>(null);
   const [heroDragActive, setHeroDragActive] = useState(false);
   const [queuedDest, setQueuedDest] = useState<{
@@ -840,18 +842,28 @@ export const VenuePage: React.FC = () => {
               </div>
 
               <div className="relative z-10 mt-5 space-y-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setQueuedDest(null);
-                    setDroppedFile(null);
-                    setLocateOpen(true);
-                  }}
-                  className="w-full flex items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-r from-cyan-400 via-sky-500 to-indigo-600 px-5 py-3.5 text-sm font-extrabold text-white shadow-lg shadow-cyan-500/25 hover:from-cyan-300 hover:to-indigo-500 transition"
-                >
-                  <Upload className="h-4 w-4" />
-                  {visitorLoc ? 'Re-check Location via Photo' : 'Upload / Capture Photo'}
-                </button>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQueuedDest(null);
+                      setDroppedFile(null);
+                      setLocateOpen(true);
+                    }}
+                    className="w-full flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-cyan-400 via-sky-500 to-indigo-600 px-4 py-3.5 text-xs sm:text-sm font-extrabold text-white shadow-lg shadow-cyan-500/25 hover:from-cyan-300 hover:to-indigo-500 transition"
+                  >
+                    <Upload className="h-4 w-4 shrink-0" />
+                    <span>{visitorLoc ? 'Re-check via Photo' : 'Upload / Snap Photo'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQrScanOpen(true)}
+                    className="w-full flex items-center justify-center gap-2 rounded-2xl bg-emerald-500/20 hover:bg-emerald-500/30 px-4 py-3.5 text-xs sm:text-sm font-extrabold text-emerald-200 ring-1 ring-emerald-400/40 transition"
+                  >
+                    <QrCode className="h-4 w-4 text-emerald-300 shrink-0" />
+                    <span>Scan Door QR</span>
+                  </button>
+                </div>
 
                 {/* 3-Second Quick Door Number Pad (Zero-Camera Instant Spot Lock) */}
                 <div className="rounded-2xl bg-white/[0.06] p-3 ring-1 ring-white/15 space-y-2">
@@ -1844,6 +1856,31 @@ export const VenuePage: React.FC = () => {
         onClose={() => setQrSheetOpen(false)}
         venue={venue}
         nodes={graph.nodes}
+      />
+
+      <QrScannerModal
+        open={qrScanOpen}
+        onClose={() => setQrScanOpen(false)}
+        venueName={venue.name}
+        nodes={graph.nodes}
+        onDetectedRoom={(room, optionalDestId) => {
+          handleSpotConfirmed({
+            nodeId: room.id,
+            name: room.name,
+            buildingName: room.building_name,
+            level: room.level,
+            floorName: room.floor_name,
+            headingDeg: null,
+            source: 'manual',
+          });
+          if (optionalDestId && optionalDestId !== room.id) {
+            navigate(
+              `/v/${encodeURIComponent(venue.slug)}/route?from=${encodeURIComponent(
+                room.id,
+              )}&to=${encodeURIComponent(optionalDestId)}`,
+            );
+          }
+        }}
       />
     </div>
   );

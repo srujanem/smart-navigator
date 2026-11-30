@@ -10,6 +10,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Film,
   FolderUp,
   GraduationCap,
   Image as ImageIcon,
@@ -32,6 +33,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  analyzeImageQualityGate,
+  applySmartHdrRescue,
   bulkCreateRoomsFromPhotos,
   createAdminFloor,
   createAdminNode,
@@ -43,6 +46,7 @@ import {
   getVenueGraph,
   getVenuePublishStatus,
   importVenuePackage,
+  mapCorridorWalkVideo,
   mediaUrl,
   promoteAdminPhotoCover,
   publishAdminVenue,
@@ -55,6 +59,7 @@ import {
 import { isVideoFile, stitchMultiplePhotosTo360 } from '../../lib/panorama360';
 import { formatLevel } from '../../lib/locationStore';
 import { Camera360CaptureModal } from '../../components/Camera360CaptureModal';
+import { CorridorWalkVideoModal } from '../../components/CorridorWalkVideoModal';
 import {
   CloudSyncModal,
   ExamEventManagerModal,
@@ -91,10 +96,11 @@ export const AdminDatasetPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Smart Admin Power Modals (Cloud Sync, Exam USN Finder, QR Sheet, 360° Door Hotspots)
+  // Smart Admin Power Modals (Cloud Sync, Exam USN Finder, QR Sheet, 360° Door Hotspots, Corridor Video)
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
   const [examModalOpen, setExamModalOpen] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [walkVideoModalOpen, setWalkVideoModalOpen] = useState(false);
   const [hotspotRoom, setHotspotRoom] = useState<DatasetNode | null>(null);
 
   // Search & Filter
@@ -225,10 +231,24 @@ export const AdminDatasetPage: React.FC = () => {
     }));
 
     try {
-      let filesToSave = arr;
-      if (stitchAs360 && arr.length >= 2) {
+      let rescuedCount = 0;
+      const preChecked: File[] = [];
+      for (const f of arr) {
+        if (f.type.startsWith('image/') && !stitchAs360) {
+          const q = await analyzeImageQualityGate(f);
+          if (!q.passed && q.canAutoFix) {
+            preChecked.push(await applySmartHdrRescue(f));
+            rescuedCount++;
+            continue;
+          }
+        }
+        preChecked.push(f);
+      }
+
+      let filesToSave = preChecked;
+      if (stitchAs360 && preChecked.length >= 2) {
         const cleanStem = room.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24) || 'room';
-        const stitched = await stitchMultiplePhotosTo360(arr, cleanStem, (pct, stage) => {
+        const stitched = await stitchMultiplePhotosTo360(preChecked, cleanStem, (pct, stage) => {
           setRoomUploadState((prev) => ({
             ...prev,
             [room.node_id]: { pct: Math.min(75, pct), text: stage },
@@ -258,7 +278,9 @@ export const AdminDatasetPage: React.FC = () => {
         showToast(
           `Saved ${res.accepted.length} ${
             res.accepted[0]?.media_type === 'video' ? '360° panorama' : 'photo'
-          }${res.accepted.length > 1 ? 's' : ''} to ${room.name}!`,
+          }${res.accepted.length > 1 ? 's' : ''} to ${room.name}${
+            rescuedCount > 0 ? ` (✨ Auto-rescued ${rescuedCount} dark/blurry shot)` : '!'
+          }`,
         );
       }
       if (res.rejected.length > 0) {
@@ -675,8 +697,8 @@ export const AdminDatasetPage: React.FC = () => {
             </h2>
           </div>
 
-          {/* 1-Tap Bulk Auto-Importer from Multiple Photos */}
-          <div>
+          {/* 1-Tap Bulk Auto-Importer + 1-Walk Corridor Video Auto-Mapper */}
+          <div className="flex flex-wrap items-center gap-1.5">
             <input
               ref={bulkPhotosRef}
               type="file"
@@ -688,6 +710,16 @@ export const AdminDatasetPage: React.FC = () => {
                 e.target.value = '';
               }}
             />
+            <button
+              type="button"
+              disabled={Boolean(busyBulk)}
+              onClick={() => setWalkVideoModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-50 px-3 py-1.5 text-[11px] font-extrabold text-indigo-800 ring-1 ring-indigo-200 hover:bg-indigo-100 transition"
+              title="Record or upload a single hallway walk video to auto-map rooms & door numbers!"
+            >
+              <Film className="h-3.5 w-3.5 text-indigo-600" />
+              <span>1-Walk Video Auto-Map</span>
+            </button>
             <button
               type="button"
               disabled={Boolean(busyBulk)}
@@ -1498,6 +1530,30 @@ export const AdminDatasetPage: React.FC = () => {
         slug={selectedSlug}
         room={hotspotRoom}
         allNodes={graphNodes}
+      />
+
+      <CorridorWalkVideoModal
+        open={walkVideoModalOpen}
+        onClose={() => setWalkVideoModalOpen(false)}
+        venueName={venue.name}
+        floors={allFloors}
+        defaultFloorId={selectedFloorId}
+        onRunWalkVideo={async (videoFile, bldgId, flrId, maxStops, onProg) => {
+          const rep = await mapCorridorWalkVideo(
+            selectedSlug,
+            videoFile,
+            bldgId,
+            flrId,
+            maxStops,
+            onProg,
+          );
+          await loadData(true);
+          await refreshVenues();
+          showToast(
+            `Mapped ${rep.keyframesSaved} corridor keyframes (${rep.roomsCreated} new rooms, ${rep.ocrNumbersRead} OCR door signs)!`,
+          );
+          return rep;
+        }}
       />
     </div>
   );

@@ -31,6 +31,10 @@ import {
   loadBundledOfflineSnapshot,
 } from './offlineRouter';
 import { optimizePhotoOrPanorama, rotateDataUrl90 } from './panorama360';
+import {
+  analyzeImageQualityGate,
+  extractSignboardTextFromImage,
+} from './visionEngine';
 import { pullCloudVenueList, pullVenueFromCloud, pushVenueToCloud } from './cloudSync';
 import {
   type DoorHotspot,
@@ -43,20 +47,32 @@ import {
 
 const IDB_NAME = 'navigator_admin_vault_v1';
 const IDB_STORE = 'kv';
+const IDB_BLOB_STORE = 'photo_blobs';
 const VAULT_STATE_KEY = 'vault_state_v1';
 const PHOTO_PURGE_FLAG_KEY = 'navigator_photos_purged_20261126_v1';
+
+const blobObjectUrlCache = new Map<string, string>();
 
 interface VaultPhotoRecord {
   id: string;
   slug: string;
   node_id: string;
   url: string;
+  has_blob?: boolean;
   ocr_text: string;
   heading_deg: number | null;
   quality: number;
   source: string;
   sig: number[];
   is_360?: boolean;
+}
+
+export interface CorridorWalkReport {
+  keyframesSaved: number;
+  blurrySkipped: number;
+  roomsCreated: number;
+  roomsMatched: number;
+  ocrNumbersRead: number;
 }
 
 interface VaultCreatedVenue {
@@ -188,11 +204,14 @@ function openVaultDb(): Promise<IDBDatabase | null> {
   }
   return new Promise((resolve) => {
     try {
-      const req = window.indexedDB.open(IDB_NAME, 1);
+      const req = window.indexedDB.open(IDB_NAME, 2);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains(IDB_STORE)) {
           db.createObjectStore(IDB_STORE);
+        }
+        if (!db.objectStoreNames.contains(IDB_BLOB_STORE)) {
+          db.createObjectStore(IDB_BLOB_STORE);
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -201,6 +220,97 @@ function openVaultDb(): Promise<IDBDatabase | null> {
       resolve(null);
     }
   });
+}
+
+async function storeBinaryPhotoBlob(photoId: string, blob: Blob): Promise<string> {
+  const prevUrl = blobObjectUrlCache.get(photoId);
+  if (prevUrl) URL.revokeObjectURL(prevUrl);
+  const objUrl = URL.createObjectURL(blob);
+  blobObjectUrlCache.set(photoId, objUrl);
+
+  const db = await openVaultDb();
+  if (!db || !db.objectStoreNames.contains(IDB_BLOB_STORE)) {
+    return fileToDataUrl(blob instanceof File ? blob : new File([blob], `${photoId}.webp`));
+  }
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(IDB_BLOB_STORE, 'readwrite');
+      tx.objectStore(IDB_BLOB_STORE).put(blob, photoId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+  return objUrl;
+}
+
+async function deleteBinaryPhotoBlob(photoId: string): Promise<void> {
+  const cached = blobObjectUrlCache.get(photoId);
+  if (cached) {
+    URL.revokeObjectURL(cached);
+    blobObjectUrlCache.delete(photoId);
+  }
+  const db = await openVaultDb();
+  if (!db || !db.objectStoreNames.contains(IDB_BLOB_STORE)) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(IDB_BLOB_STORE, 'readwrite');
+      tx.objectStore(IDB_BLOB_STORE).delete(photoId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+async function hydrateBinaryPhotoUrls(photos: VaultPhotoRecord[]): Promise<void> {
+  const missing = photos.filter((p) => p.has_blob && !blobObjectUrlCache.has(p.id));
+  if (missing.length === 0) {
+    for (const p of photos) {
+      const u = blobObjectUrlCache.get(p.id);
+      if (u) p.url = u;
+    }
+    return;
+  }
+  const db = await openVaultDb();
+  if (!db || !db.objectStoreNames.contains(IDB_BLOB_STORE)) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(IDB_BLOB_STORE, 'readonly');
+      const store = tx.objectStore(IDB_BLOB_STORE);
+      for (const p of missing) {
+        const gReq = store.get(p.id);
+        gReq.onsuccess = () => {
+          const b = gReq.result as Blob | undefined;
+          if (b instanceof Blob) {
+            const objUrl = URL.createObjectURL(b);
+            blobObjectUrlCache.set(p.id, objUrl);
+            p.url = objUrl;
+          }
+        };
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+async function serializePhotoForExport(p: VaultPhotoRecord): Promise<VaultPhotoRecord> {
+  if (p.url && p.url.startsWith('data:')) return p;
+  const activeUrl = blobObjectUrlCache.get(p.id) || p.url;
+  if (!activeUrl || !activeUrl.startsWith('blob:')) return p;
+  try {
+    const res = await fetch(activeUrl);
+    const blob = await res.blob();
+    const dataUrl = await fileToDataUrl(new File([blob], `${p.id}.webp`, { type: blob.type }));
+    return { ...p, url: dataUrl, has_blob: false };
+  } catch {
+    return p;
+  }
 }
 
 async function getVaultState(): Promise<VaultState> {
@@ -371,6 +481,7 @@ export async function syncVaultIntoBundle(): Promise<BundledOfflineSnapshot | nu
   const bundle = await loadBundledOfflineSnapshot();
   if (!bundle) return null;
   const vault = await getVaultState();
+  await hydrateBinaryPhotoUrls(vault.addedPhotos);
   const deletedSet = new Set(vault.deletedPhotoIds);
   const deletedVenues = new Set(vault.deletedVenueSlugs ?? []);
   const deletedNodes = new Set(vault.deletedNodeIds ?? []);
@@ -829,16 +940,24 @@ export async function vaultUploadPhotosToNode(
         );
       });
 
-      const dataUrl = await fileToDataUrl(processed.file);
-      const sig = await computeBrowserImageSignature(processed.file);
+      const [sig, ocrRes] = await Promise.all([
+        computeBrowserImageSignature(processed.file),
+        processed.isPanorama360
+          ? Promise.resolve({ tokens: [] as string[], boxes: [], method: 'none' as const })
+          : extractSignboardTextFromImage(processed.file),
+      ]);
       const pid = `local-${Date.now().toString(36)}-${i}-${Math.random().toString(36).slice(2, 6)}`;
+      const blobUrl = await storeBinaryPhotoBlob(pid, processed.file);
+      const isDataFallback = blobUrl.startsWith('data:');
+      const detectedOcr = ocrRes.tokens.length > 0 ? ocrRes.tokens.join(' ') : roomOcr;
 
       vault.addedPhotos.unshift({
         id: pid,
         slug,
         node_id: targetNode ? targetNode.id : nodeId,
-        url: dataUrl,
-        ocr_text: processed.isPanorama360 ? '360° Panorama' : roomOcr,
+        url: isDataFallback ? blobUrl : '',
+        has_blob: !isDataFallback,
+        ocr_text: processed.isPanorama360 ? '360° Panorama' : detectedOcr,
         heading_deg: headingDeg ?? null,
         quality: (processed.sharpnessScore ?? 92) / 100,
         source: 'uploader',
@@ -848,8 +967,8 @@ export async function vaultUploadPhotosToNode(
 
       accepted.push({
         id: pid,
-        url: dataUrl,
-        thumbnail_url: dataUrl,
+        url: blobUrl,
+        thumbnail_url: blobUrl,
         media_type: processed.isPanorama360 ? 'video' : 'photo',
         quality: (processed.sharpnessScore ?? 92) / 100,
         heading_deg: headingDeg ?? null,
@@ -934,28 +1053,208 @@ export async function vaultBulkCreateRoomsFromPhotos(
   return { roomsCreated, photosSaved, errors };
 }
 
+/**
+ * 1-Walk Corridor Video Auto-Mapper:
+ * Extracts sharp keyframes from a single hallway walkthrough video, discards motion-blurred
+ * or dark frames, reads doorplate numbers via on-device pixel OCR, creates/matches rooms on
+ * the target floor, and links sequential walking edges automatically!
+ */
+export async function vaultMapCorridorWalkVideo(
+  slug: string,
+  videoFile: File,
+  buildingId: string,
+  floorId: string,
+  maxStops = 12,
+  onProgress?: (pct: number, stage: string) => void,
+): Promise<CorridorWalkReport> {
+  const bundle = await syncVaultIntoBundle();
+  if (!bundle?.graphs?.[slug]) throw new Error('Venue not found.');
+
+  const videoUrl = URL.createObjectURL(videoFile);
+  const video = document.createElement('video');
+  video.preload = 'auto';
+  video.muted = true;
+  video.playsInline = true;
+  video.src = videoUrl;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const t = window.setTimeout(() => reject(new Error('Video load timed out.')), 18000);
+      video.onloadedmetadata = () => {
+        window.clearTimeout(t);
+        resolve();
+      };
+      video.onerror = () => {
+        window.clearTimeout(t);
+        reject(new Error('Unsupported video format.'));
+      };
+    });
+
+    const duration = Number.isFinite(video.duration) && video.duration > 0.3 ? video.duration : 0;
+    if (duration <= 0 || video.videoWidth <= 0) {
+      throw new Error('Video is too short or unreadable.');
+    }
+
+    const candidateCount = Math.min(36, Math.max(maxStops * 2, 10));
+    const stepSec = Math.max(0.6, (duration - 0.3) / candidateCount);
+    const scale = Math.min(1, 1440 / Math.max(video.videoWidth, video.videoHeight, 1));
+    const cw = Math.max(64, Math.round(video.videoWidth * scale));
+    const ch = Math.max(48, Math.round(video.videoHeight * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas unavailable.');
+
+    let blurrySkipped = 0;
+    const keptFrames: { file: File; sig: number[] }[] = [];
+
+    for (let i = 0; i < candidateCount && keptFrames.length < maxStops; i++) {
+      const ts = Math.min(duration - 0.1, Number((0.15 + i * stepSec).toFixed(2)));
+      onProgress?.(
+        Math.round(8 + (i / candidateCount) * 44),
+        `Scanning walkthrough @ ${ts}s (filtering motion blur)...`,
+      );
+      await new Promise<void>((resSeek) => {
+        const onSeeked = () => {
+          video.removeEventListener('seeked', onSeeked);
+          resSeek();
+        };
+        video.addEventListener('seeked', onSeeked);
+        video.currentTime = ts;
+      });
+      ctx.drawImage(video, 0, 0, cw, ch);
+      const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/webp', 0.88));
+      if (!blob) continue;
+      const frameFile = new File([blob], `walk_${i + 1}_${ts}s.webp`, { type: 'image/webp' });
+      const qGate = await analyzeImageQualityGate(frameFile);
+      if (qGate.sharpness < 14 || qGate.brightness < 22) {
+        blurrySkipped++;
+        continue;
+      }
+      const sig = await computeBrowserImageSignature(frameFile);
+      // Deduplicate stationary pauses where adjacent frames are >93% identical
+      const prevKept = keptFrames[keptFrames.length - 1];
+      if (prevKept && prevKept.sig.length === 48 && sig.length === 48) {
+        let dot = 0;
+        for (let k = 0; k < 48; k++) dot += prevKept.sig[k] * sig[k];
+        if (dot >= 0.93) continue;
+      }
+      keptFrames.push({ file: frameFile, sig });
+    }
+
+    if (keptFrames.length === 0) {
+      throw new Error(
+        'All video frames were too blurry or dark. Hold the phone steadier with corridor lights on.',
+      );
+    }
+
+    let roomsCreated = 0;
+    let roomsMatched = 0;
+    let ocrNumbersRead = 0;
+    const sequenceNodeIds: string[] = [];
+
+    for (let idx = 0; idx < keptFrames.length; idx++) {
+      const { file } = keptFrames[idx];
+      const pct = Math.round(55 + ((idx + 0.5) / keptFrames.length) * 38);
+      onProgress?.(pct, `Reading doorplate OCR & mapping stop ${idx + 1} of ${keptFrames.length}...`);
+
+      const ocr = await extractSignboardTextFromImage(file);
+      const numTok = ocr.tokens.find((t) => /^\d{2,4}$/.test(t));
+      if (numTok) ocrNumbersRead++;
+
+      const refreshed = await syncVaultIntoBundle();
+      const curNodes = refreshed?.graphs?.[slug]?.nodes ?? [];
+      let matched = numTok
+        ? curNodes.find(
+            (n) =>
+              n.floor_id === floorId &&
+              (n.name.toLowerCase().includes(numTok.toLowerCase()) ||
+                (n.keywords || '').toLowerCase().includes(numTok.toLowerCase())),
+          )
+        : undefined;
+
+      if (matched) {
+        roomsMatched++;
+      } else {
+        const stopName = numTok
+          ? `Room ${numTok}`
+          : ocr.tokens[0]
+            ? `Spot ${ocr.tokens[0]}`
+            : `Walk Waypoint ${idx + 1}`;
+        matched = await vaultCreateNode(slug, {
+          building_id: buildingId,
+          floor_id: floorId,
+          name: stopName,
+          kind: numTok ? 'room' : 'corridor',
+          category: numTok ? 'classroom' : 'corridor',
+          x: 16 + (idx % 6) * 13,
+          y: 25 + Math.floor(idx / 6) * 16,
+          keywords: ocr.tokens.join(' '),
+          is_place: Boolean(numTok || idx === 0 || idx === keptFrames.length - 1),
+        });
+        roomsCreated++;
+      }
+
+      sequenceNodeIds.push(matched.id);
+      await vaultUploadPhotosToNode(slug, matched.id, [file]);
+    }
+
+    // Link sequential corridor walk stops cleanly
+    for (let i = 1; i < sequenceNodeIds.length; i++) {
+      if (sequenceNodeIds[i] !== sequenceNodeIds[i - 1]) {
+        await vaultCreateEdge(slug, {
+          source: sequenceNodeIds[i - 1],
+          target: sequenceNodeIds[i],
+          kind: 'walk',
+          accessible: true,
+          stretcher_ok: true,
+        });
+      }
+    }
+
+    onProgress?.(100, 'Corridor walkthrough mapped!');
+    return {
+      keyframesSaved: keptFrames.length,
+      blurrySkipped,
+      roomsCreated,
+      roomsMatched,
+      ocrNumbersRead,
+    };
+  } finally {
+    URL.revokeObjectURL(videoUrl);
+    video.removeAttribute('src');
+    video.load();
+  }
+}
+
 export async function vaultRotatePhoto90(photoId: string): Promise<{ ok: boolean; url: string }> {
   const vault = await getVaultState();
+  await hydrateBinaryPhotoUrls(vault.addedPhotos);
   const target = vault.addedPhotos.find((p) => p.id === photoId);
   if (!target) {
     throw new Error('Only custom uploaded photos can be rotated.');
   }
-  const rotatedUrl = await rotateDataUrl90(target.url);
-  const rotatedFile = dataUrlToFile(rotatedUrl, `${photoId}.webp`);
+  const srcUrl = blobObjectUrlCache.get(target.id) || target.url;
+  const rotatedDataUrl = await rotateDataUrl90(srcUrl);
+  const rotatedFile = dataUrlToFile(rotatedDataUrl, `${photoId}.webp`);
   const newSig = await computeBrowserImageSignature(rotatedFile);
+  const blobUrl = await storeBinaryPhotoBlob(target.id, rotatedFile);
+  const isData = blobUrl.startsWith('data:');
   const imgProbe = await new Promise<{ w: number; h: number }>((res) => {
     const im = new Image();
     im.onload = () => res({ w: im.naturalWidth || 1, h: im.naturalHeight || 1 });
     im.onerror = () => res({ w: 1, h: 1 });
-    im.src = rotatedUrl;
+    im.src = blobUrl;
   });
-  target.url = rotatedUrl;
+  target.url = isData ? blobUrl : '';
+  target.has_blob = !isData;
   target.sig = newSig;
   target.is_360 = imgProbe.w / Math.max(1, imgProbe.h) >= 1.65;
   target.ocr_text = target.is_360 ? '360° Panorama' : target.ocr_text === '360° Panorama' ? '' : target.ocr_text;
   await saveVaultState(vault);
   await syncVaultIntoBundle();
-  return { ok: true, url: rotatedUrl };
+  return { ok: true, url: blobUrl };
 }
 
 export async function vaultPromotePhotoCover(
@@ -1118,6 +1417,7 @@ export async function vaultDeletePhoto(photoId: string): Promise<{ ok: boolean }
     vault.deletedPhotoIds.push(photoId);
   }
   vault.addedPhotos = vault.addedPhotos.filter((p) => p.id !== photoId);
+  await deleteBinaryPhotoBlob(photoId);
   await saveVaultState(vault);
   await syncVaultIntoBundle();
   return { ok: true };
@@ -2471,7 +2771,9 @@ export async function buildPortableVenuePackage(
     detail,
     graph,
     people: bundle?.people?.[slug] ?? [],
-    photos: vault.addedPhotos.filter((p) => p.slug === slug),
+    photos: await Promise.all(
+      vault.addedPhotos.filter((p) => p.slug === slug).map((p) => serializePhotoForExport(p)),
+    ),
     blueprints,
     exams: getVenueExamRules(slug, graph.nodes),
     hotspots: getVenueHotspots(slug, graph.nodes),

@@ -257,6 +257,10 @@ export const RoutePage: React.FC = () => {
   const [helpCardOpen, setHelpCardOpen] = useState(false);
   const [torchActive, setTorchActive] = useState(false);
   const [compassHeading, setCompassHeading] = useState<number | null>(null);
+  const compassHeadingRef = React.useRef<number | null>(null);
+  const [pedometerActive, setPedometerActive] = useState(false);
+  const [stepFootsteps, setStepFootsteps] = useState(0);
+  const lastStepPeakRef = React.useRef<number>(0);
   const torchStreamRef = React.useRef<MediaStream | null>(null);
 
   const markPhotoFailed = (rawUrl: string) => {
@@ -272,9 +276,13 @@ export const RoutePage: React.FC = () => {
     const onOrient = (ev: DeviceOrientationEvent) => {
       const webkitH = (ev as DeviceOrientationEvent & { webkitCompassHeading?: number }).webkitCompassHeading;
       if (typeof webkitH === 'number' && Number.isFinite(webkitH)) {
-        setCompassHeading(Math.round(webkitH));
+        const rounded = Math.round(webkitH);
+        compassHeadingRef.current = rounded;
+        setCompassHeading(rounded);
       } else if (typeof ev.alpha === 'number' && Number.isFinite(ev.alpha)) {
-        setCompassHeading(Math.round((360 - ev.alpha) % 360));
+        const rounded = Math.round((360 - ev.alpha) % 360);
+        compassHeadingRef.current = rounded;
+        setCompassHeading(rounded);
       }
     };
     window.addEventListener('deviceorientation', onOrient, true);
@@ -339,8 +347,8 @@ export const RoutePage: React.FC = () => {
     if (!slug) return;
     const headingHint =
       visitorLoc && visitorLoc.nodeId === (multiStops[0] || fromParam)
-        ? visitorLoc.headingDeg ?? null
-        : null;
+        ? visitorLoc.headingDeg ?? compassHeadingRef.current ?? null
+        : compassHeadingRef.current ?? null;
 
     if (multiStops.length >= 2) {
       setLoadingRoute(true);
@@ -427,6 +435,80 @@ export const RoutePage: React.FC = () => {
     () => (graph ? graph.nodes.filter((n) => n.is_place) : []),
     [graph],
   );
+
+  // Smart Zero-Photo Detection: automatically switch to 2D/3D Floorplan + Step Guide when 0 photos exist along route!
+  const routeHasPhotos = useMemo(() => {
+    if (!route) return false;
+    return route.steps.some(
+      (s) => Boolean(s.photo_url) || Boolean(nodeMap.get(s.node_id)?.photo_url),
+    );
+  }, [route, nodeMap]);
+
+  useEffect(() => {
+    if (!route) return;
+    if (!routeHasPhotos) {
+      setMobileViewMode('map');
+      setShowStreetStage(false);
+    } else {
+      setMobileViewMode('street');
+      setShowStreetStage(true);
+    }
+  }, [route, routeHasPhotos]);
+
+  // Hands-Free Accelerometer Pedometer + Auto-Voice Turn Progression
+  const advanceOneFootstep = useCallback(() => {
+    if (!route || route.steps.length === 0) return;
+    const curStep = route.steps[activeStepIdx];
+    if (!curStep || activeStepIdx >= route.steps.length - 1) return;
+    const targetSteps = Math.max(
+      3,
+      curStep.steps_count || Math.round((curStep.distance_m || 4) / 0.72),
+    );
+
+    setStepFootsteps((prev) => {
+      const nextCount = prev + 1;
+      if (nextCount >= targetSteps) {
+        const nextIdx = Math.min(route.steps.length - 1, activeStepIdx + 1);
+        setActiveStepIdx(nextIdx);
+        const upcoming = route.steps[nextIdx];
+        if (upcoming && 'speechSynthesis' in window) {
+          try {
+            window.speechSynthesis.cancel();
+            const utter = new SpeechSynthesisUtterance(
+              localizeInstruction(upcoming, voiceLang),
+            );
+            utter.lang = voiceLang;
+            utter.rate = 0.98;
+            window.speechSynthesis.speak(utter);
+          } catch {
+            // Ignore speech errors
+          }
+        }
+        return 0;
+      }
+      return nextCount;
+    });
+  }, [route, activeStepIdx, voiceLang]);
+
+  useEffect(() => {
+    setStepFootsteps(0);
+  }, [activeStepIdx, route]);
+
+  useEffect(() => {
+    if (!pedometerActive) return;
+    const onMotion = (ev: DeviceMotionEvent) => {
+      const a = ev.accelerationIncludingGravity;
+      if (!a || a.x == null || a.y == null || a.z == null) return;
+      const mag = Math.hypot(a.x, a.y, a.z);
+      const now = performance.now();
+      if (mag > 11.7 && now - lastStepPeakRef.current > 340) {
+        lastStepPeakRef.current = now;
+        advanceOneFootstep();
+      }
+    };
+    window.addEventListener('devicemotion', onMotion);
+    return () => window.removeEventListener('devicemotion', onMotion);
+  }, [pedometerActive, advanceOneFootstep]);
 
   const effectiveFromId = route?.from_node || multiStops[0] || fromParam;
   const effectiveToId =
@@ -1142,6 +1224,48 @@ export const RoutePage: React.FC = () => {
             {/* Mobility Profiles + Avoid Crowds + Alternative Pills */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full py-0.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!pedometerActive) {
+                      try {
+                        const DME = window.DeviceMotionEvent as unknown as {
+                          requestPermission?: () => Promise<'granted' | 'denied'>;
+                        };
+                        if (DME && typeof DME.requestPermission === 'function') {
+                          await DME.requestPermission();
+                        }
+                      } catch {
+                        // Non-iOS browsers do not require permission
+                      }
+                    }
+                    setPedometerActive((v) => !v);
+                  }}
+                  className={`shrink-0 inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-extrabold ring-1 transition ${
+                    pedometerActive
+                      ? 'bg-emerald-500 text-slate-950 ring-emerald-300 shadow'
+                      : 'bg-white/[0.08] text-cyan-200 ring-white/15 hover:bg-white/15'
+                  }`}
+                  title="Hands-free accelerometer step counter — auto-advances turns & speaks directions as you walk!"
+                >
+                  <Footprints className="h-3.5 w-3.5" />
+                  <span>
+                    {pedometerActive
+                      ? `Auto-Walk ON (${stepFootsteps} steps)`
+                      : '👣 Auto-Walk Sensor'}
+                  </span>
+                </button>
+                {pedometerActive && route && activeStepIdx < route.steps.length - 1 && (
+                  <button
+                    type="button"
+                    onClick={advanceOneFootstep}
+                    className="shrink-0 rounded-xl bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-emerald-300 ring-1 ring-emerald-400/35 hover:bg-white/20"
+                    title="Simulate 1 walking step"
+                  >
+                    +1 Step
+                  </button>
+                )}
+
                 <div className="flex shrink-0 items-center gap-1 rounded-xl bg-white/[0.06] p-1 ring-1 ring-white/10">
                   <button
                     type="button"

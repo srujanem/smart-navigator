@@ -14,6 +14,7 @@ import {
   Layers,
   Loader2,
   MapPin,
+  QrCode,
   RefreshCw,
   ScanText,
   Search,
@@ -21,16 +22,24 @@ import {
   ShieldCheck,
   Sparkles,
   Upload,
+  Wand2,
   X,
+  Zap,
 } from 'lucide-react';
 import {
+  analyzeImageQualityGate,
+  applySmartHdrRescue,
   confirmLocalization,
   fetchSamplePhotoAsFile,
   getSampleQueries,
+  isWebGpuSupported,
   localizePhoto,
   mediaUrl,
+  warmupProgressiveWebGpuModel,
+  type ImageQualityReport,
 } from '../lib/api';
 import { formatLevel } from '../lib/locationStore';
+import { QrScannerModal } from './QrScannerModal';
 import type {
   Candidate,
   GNode,
@@ -104,6 +113,13 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
 
   const [showManualPicker, setShowManualPicker] = useState(false);
   const [manualSearch, setManualSearch] = useState('');
+  const [qrOpen, setQrOpen] = useState(false);
+  const [lastFile, setLastFile] = useState<File | null>(null);
+  const [qualityWarning, setQualityWarning] = useState<ImageQualityReport | null>(null);
+  const [rescuingHdr, setRescuingHdr] = useState(false);
+  const [webGpuState, setWebGpuState] = useState<'idle' | 'loading' | 'ready' | 'unavailable'>(
+    'idle',
+  );
 
   const floors = useMemo(() => {
     const map = new Map<number, string>();
@@ -183,16 +199,25 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
     setVisibleTraceCount(0);
     setShowCandidatesOverride(false);
     setCopiedMeetLink(false);
+    setQualityWarning(null);
     setError(null);
   }, []);
 
   const runLocalization = useCallback(
-    async (file: File) => {
+    async (file: File, skipQualityCheck = false) => {
       setError(null);
       setShowCandidatesOverride(false);
       setCopiedMeetLink(false);
       setResult(null);
       setVisibleTraceCount(0);
+      setLastFile(file);
+
+      if (!skipQualityCheck) {
+        const qReport = await analyzeImageQualityGate(file);
+        setQualityWarning(qReport.passed ? null : qReport);
+      } else {
+        setQualityWarning(null);
+      }
 
       const blobUrl = URL.createObjectURL(file);
       setPreviewUrl((prev) => {
@@ -423,6 +448,37 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
               </div>
             )}
 
+            {qualityWarning && qualityWarning.issue && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-amber-50 px-4 py-3 text-xs text-amber-950 ring-1 ring-amber-200">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+                  <span>
+                    <strong>Image Quality Check ({qualityWarning.score}/100):</strong>{' '}
+                    {qualityWarning.issue}
+                  </span>
+                </div>
+                {qualityWarning.canAutoFix && lastFile && (
+                  <button
+                    type="button"
+                    disabled={rescuingHdr}
+                    onClick={async () => {
+                      setRescuingHdr(true);
+                      try {
+                        const rescued = await applySmartHdrRescue(lastFile);
+                        await runLocalization(rescued, true);
+                      } finally {
+                        setRescuingHdr(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3 py-1.5 text-xs font-extrabold text-white shadow hover:bg-amber-500 disabled:opacity-50 transition"
+                  >
+                    <Wand2 className="h-3.5 w-3.5" />
+                    <span>{rescuingHdr ? 'Enhancing...' : 'Auto-Fix HDR & Re-Scan'}</span>
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* STAGE 1: IDLE / UPLOAD + SAMPLE GALLERY */}
             {stage === 'idle' && (
               <>
@@ -478,34 +534,84 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
                   }}
                 />
 
-                {/* Primary Mobile Action Buttons: Camera Snap vs Gallery */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {/* Primary Mobile Action Buttons: Camera Snap, Gallery & Live QR */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <button
                     type="button"
                     onClick={() => cameraInputRef.current?.click()}
-                    className="flex items-center justify-center gap-3 rounded-2xl bg-gradient-to-r from-cyan-500 via-sky-500 to-indigo-600 px-5 py-4 text-sm font-extrabold text-white shadow-lg shadow-cyan-500/25 hover:from-cyan-400 hover:to-indigo-500 active:scale-[0.98] transition"
+                    className="flex items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-r from-cyan-500 via-sky-500 to-indigo-600 px-4 py-3.5 text-sm font-extrabold text-white shadow-lg shadow-cyan-500/25 hover:from-cyan-400 hover:to-indigo-500 active:scale-[0.98] transition"
                   >
-                    <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/20">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/20">
                       <Camera className="h-5 w-5 text-white" />
                     </div>
                     <div className="text-left">
-                      <div className="leading-tight">Snap Live Photo</div>
-                      <div className="text-[11px] font-normal text-cyan-100">Opens phone camera directly</div>
+                      <div className="leading-tight">Snap Photo</div>
+                      <div className="text-[11px] font-normal text-cyan-100">Live camera AI</div>
                     </div>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => galleryInputRef.current?.click()}
-                    className="flex items-center justify-center gap-3 rounded-2xl bg-slate-100 hover:bg-slate-200/80 px-5 py-4 text-sm font-extrabold text-slate-800 ring-1 ring-slate-200 active:scale-[0.98] transition"
+                    className="flex items-center justify-center gap-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200/80 px-4 py-3.5 text-sm font-extrabold text-slate-800 ring-1 ring-slate-200 active:scale-[0.98] transition"
                   >
-                    <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600">
                       <Upload className="h-5 w-5" />
                     </div>
                     <div className="text-left">
-                      <div className="leading-tight">Choose from Gallery</div>
-                      <div className="text-[11px] font-normal text-slate-500">Pick saved photos or files</div>
+                      <div className="leading-tight">From Gallery</div>
+                      <div className="text-[11px] font-normal text-slate-500">Saved image</div>
                     </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setQrOpen(true)}
+                    className="flex items-center justify-center gap-2.5 rounded-2xl bg-emerald-50 hover:bg-emerald-100 px-4 py-3.5 text-sm font-extrabold text-emerald-950 ring-1 ring-emerald-200 active:scale-[0.98] transition"
+                  >
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-700">
+                      <QrCode className="h-5 w-5" />
+                    </div>
+                    <div className="text-left">
+                      <div className="leading-tight">Scan Door QR</div>
+                      <div className="text-[11px] font-normal text-emerald-700">Instant lock</div>
+                    </div>
+                  </button>
+                </div>
+
+                {/* Optional On-Device WebGPU / WASM Deep Vision Accelerator Pill */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-slate-50 px-3.5 py-2 text-[11px] text-slate-600 ring-1 ring-slate-200/80">
+                  <span className="flex items-center gap-1.5">
+                    <Cpu className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+                    <span>
+                      On-Device Worker + Signboard OCR active
+                      {isWebGpuSupported() ? ' · WebGPU hardware detected' : ''}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={webGpuState === 'loading' || webGpuState === 'ready'}
+                    onClick={async () => {
+                      setWebGpuState('loading');
+                      const res = await warmupProgressiveWebGpuModel();
+                      setWebGpuState(res.ready ? 'ready' : 'unavailable');
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-extrabold transition ${
+                      webGpuState === 'ready'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-60'
+                    }`}
+                  >
+                    <Zap className="h-3 w-3" />
+                    <span>
+                      {webGpuState === 'ready'
+                        ? 'DINOv2 WebGPU Ready ✓'
+                        : webGpuState === 'loading'
+                          ? 'Loading DINOv2...'
+                          : webGpuState === 'unavailable'
+                            ? 'Using Fast Local Engine'
+                            : 'Enable Deep DINOv2'}
+                    </span>
                   </button>
                 </div>
 
@@ -1244,12 +1350,16 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
                 <div className="rounded-2xl bg-amber-50 p-5 ring-1 ring-amber-200 text-center space-y-2">
                   <AlertTriangle className="h-8 w-8 text-amber-600 mx-auto" />
                   <h3 className="font-display text-base font-bold text-amber-950">
-                    We couldn't confidently match that angle
+                    {result?.log_id.startsWith('vpr3-empty-')
+                      ? 'No reference photos uploaded for this venue yet'
+                      : "We couldn't confidently match that angle"}
                   </h3>
                   <p className="text-xs text-amber-800 max-w-md mx-auto">
-                    Try capturing a nearby room signboard, corridor intersection, or reception desk — or pick your starting spot below.
+                    {result?.log_id.startsWith('vpr3-empty-')
+                      ? 'Reference room photos have not been added yet. Scan any Door QR sticker or select your starting room below!'
+                      : 'Try capturing a nearby room signboard, corridor intersection, or reception desk — or scan a Door QR / pick your spot below.'}
                   </p>
-                  <div className="pt-2">
+                  <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
                     <button
                       type="button"
                       onClick={resetToUpload}
@@ -1257,6 +1367,14 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
                     >
                       <Camera className="h-3.5 w-3.5" />
                       Try Another Photo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQrOpen(true)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2.5 text-xs font-extrabold text-white shadow hover:bg-emerald-500 transition"
+                    >
+                      <QrCode className="h-3.5 w-3.5" />
+                      Scan Door QR
                     </button>
                   </div>
                 </div>
@@ -1298,6 +1416,14 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
             )}
           </div>
         </motion.div>
+
+        <QrScannerModal
+          open={qrOpen}
+          onClose={() => setQrOpen(false)}
+          venueName={venue.name}
+          nodes={nodes}
+          onDetectedRoom={(room) => handleManualSelect(room)}
+        />
       </div>
     </AnimatePresence>
   );
