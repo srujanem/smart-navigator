@@ -518,16 +518,16 @@ export const VenuePage: React.FC = () => {
             >
               <ArrowLeft className="h-4 w-4" />
             </Link>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
+            <div className="min-w-0 overflow-hidden">
+              <div className="flex items-center gap-2 min-w-0">
                 <h1 className="font-display text-sm sm:text-lg font-extrabold truncate">
                   {venue.name}
                 </h1>
-                <div className="hidden sm:block shrink-0">
+                <div className="hidden xl:block shrink-0">
                   <VenueTypeBadge type={venue.type} dark />
                 </div>
                 {venue.owner_name && (
-                  <span className="hidden lg:inline-flex items-center gap-1 rounded-md bg-white/[0.07] px-2 py-0.5 text-[10px] font-semibold text-cyan-300 ring-1 ring-white/10 shrink-0">
+                  <span className="hidden xl:inline-flex items-center gap-1 rounded-md bg-white/[0.07] px-2 py-0.5 text-[10px] font-semibold text-cyan-300 ring-1 ring-white/10 shrink-0">
                     <ShieldCheck className="h-3 w-3 text-emerald-400" />
                     Mapped by {venue.owner_name}
                   </span>
@@ -566,8 +566,8 @@ export const VenuePage: React.FC = () => {
               ) : (
                 <>
                   <Camera className="h-3.5 w-3.5 text-amber-300 shrink-0" />
-                  <span className="sm:hidden">Set Spot</span>
-                  <span className="hidden sm:inline">Location not set · Upload photo</span>
+                  <span className="lg:hidden">Set Spot</span>
+                  <span className="hidden lg:inline">Location not set · Upload photo</span>
                 </>
               )}
             </button>
