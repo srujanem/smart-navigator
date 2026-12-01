@@ -916,21 +916,21 @@ export const RoutePage: React.FC = () => {
       {/* =================================================================== */}
       {/* STICKY ROUTE COMMAND HEADER (Compact Mobile-First + Full Desktop)   */}
       {/* =================================================================== */}
-      <header className="sticky top-0 z-40 w-full border-b border-white/10 bg-[#070B18] text-white">
-        <div className="mx-auto max-w-7xl px-3 sm:px-6 lg:px-8 py-2.5 sm:py-3 space-y-2.5">
-          {/* Top Row: Back + Origin -> Destination + Compact Mobile Quick Buttons */}
-          <div className="flex items-center justify-between gap-2 min-w-0">
+      <header className="sticky top-0 z-40 w-full border-b border-white/10 bg-[#070B18] text-white safe-top-header">
+        <div className="mx-auto max-w-7xl px-3 sm:px-6 lg:px-8 py-2 sm:py-3 space-y-2">
+          {/* Top Row: Back + Origin -> Destination (full-width on phones, no title squishing!) */}
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2 min-w-0">
             <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <Link
                 to={`/v/${slug}`}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/[0.08] text-slate-200 ring-1 ring-white/10 hover:bg-white/15 transition"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/[0.08] text-slate-200 ring-1 ring-white/10 hover:bg-white/15 transition"
                 title="Back to Venue"
               >
                 <ArrowLeft className="h-4 w-4" />
               </Link>
 
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1 text-xs sm:text-base font-display font-extrabold min-w-0">
+                <div className="flex items-center gap-1.5 text-sm sm:text-base font-display font-extrabold min-w-0">
                   {isEmergency && (
                     <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-rose-600 px-1.5 py-0.5 text-[10px] uppercase tracking-wider text-white">
                       <Siren className="h-3 w-3" /> SOS
@@ -946,22 +946,22 @@ export const RoutePage: React.FC = () => {
                 </div>
 
                 {route && (
-                  <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] sm:text-xs text-slate-300">
-                    <span className="font-bold text-emerald-300">
+                  <div className="mt-0.5 flex items-center gap-1.5 text-[11px] sm:text-xs text-slate-300 truncate">
+                    <span className="font-bold text-emerald-300 shrink-0">
                       {formatEta(activeEta)}
                     </span>
                     <span>·</span>
-                    <span>{Math.round(activeDistance)} m</span>
+                    <span className="shrink-0">{Math.round(activeDistance)} m</span>
                     {totalWalkSteps > 0 && (
                       <>
                         <span>·</span>
-                        <span className="text-cyan-200 font-semibold">
+                        <span className="text-cyan-200 font-semibold shrink-0">
                           ~{totalWalkSteps} steps
                         </span>
                       </>
                     )}
                     <span className="hidden sm:inline">·</span>
-                    <span className="hidden sm:inline">
+                    <span className="hidden sm:inline truncate">
                       Floors: {route.levels.map((l) => formatLevel(l)).join(' → ')}
                     </span>
                   </div>
@@ -969,45 +969,47 @@ export const RoutePage: React.FC = () => {
               </div>
             </div>
 
-            {/* Mobile Quick Actions (Live AR + Voice + Collapsible Tools Drawer) */}
-            <div className="flex lg:hidden items-center gap-1.5 shrink-0">
-              {route && (
+            {/* Mobile Quick Actions Row (Full-width 3-column thumb bar — zero overlap) */}
+            <div className="grid grid-cols-3 gap-1.5 lg:hidden">
+              {route ? (
                 <button
                   type="button"
                   onClick={() => setLiveArOpen(true)}
-                  className="inline-flex h-9 items-center gap-1 rounded-xl bg-emerald-500 px-2.5 text-xs font-extrabold text-slate-950 shadow"
+                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-2.5 text-xs font-extrabold text-slate-950 shadow active:scale-95 transition"
                   aria-label="Open Live Camera AR Wayfinding"
                 >
-                  <Camera className="h-3.5 w-3.5" />
-                  <span>AR</span>
+                  <Camera className="h-4 w-4 shrink-0" />
+                  <span>Live AR</span>
                 </button>
+              ) : (
+                <div />
               )}
               <button
                 type="button"
                 onClick={handlePlayNarration}
                 disabled={!route}
-                className={`inline-flex h-9 items-center gap-1 rounded-xl px-2.5 text-xs font-bold transition ${
+                className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-extrabold transition active:scale-95 ${
                   speaking
                     ? 'bg-rose-600 text-white'
                     : 'bg-indigo-600 text-white'
                 }`}
                 aria-label="Toggle voice narration"
               >
-                {speaking ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                {speaking ? <VolumeX className="h-4 w-4 shrink-0" /> : <Volume2 className="h-4 w-4 shrink-0" />}
                 <span>{speaking ? 'Stop' : 'Voice'}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setMobileToolsOpen((v) => !v)}
-                className={`inline-flex h-9 items-center gap-1 rounded-xl px-2.5 text-xs font-bold ring-1 transition ${
+                className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-extrabold ring-1 transition active:scale-95 ${
                   mobileToolsOpen
                     ? 'bg-cyan-400 text-slate-950 ring-cyan-300'
-                    : 'bg-white/10 text-slate-200 ring-white/15'
+                    : 'bg-white/10 text-slate-100 ring-white/15'
                 }`}
                 aria-label="More route tools"
               >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-                <span>Tools</span>
+                <SlidersHorizontal className="h-4 w-4 shrink-0" />
+                <span>{mobileToolsOpen ? 'Hide' : 'Tools'}</span>
               </button>
             </div>
 
@@ -1139,9 +1141,9 @@ export const RoutePage: React.FC = () => {
           </div>
 
           {/* Collapsible Mobile Tools & Accessibility Drawer (hidden on desktop, expands cleanly on tap) */}
-          <div className={`${mobileToolsOpen ? 'block' : 'hidden'} lg:block space-y-2.5 pt-2 border-t border-white/10`}>
+          <div className={`${mobileToolsOpen ? 'block' : 'hidden'} lg:block space-y-2.5 pt-2 border-t border-white/10 max-h-[62dvh] overflow-y-auto lg:max-h-none lg:overflow-visible`}>
             {/* Mobile-only Quick Utility Grid */}
-            <div className="grid grid-cols-2 gap-1.5 lg:hidden">
+            <div className="grid grid-cols-2 gap-2 lg:hidden">
               {!isEmergency && (
                 <button
                   type="button"
@@ -1149,9 +1151,9 @@ export const RoutePage: React.FC = () => {
                     setMobileToolsOpen(false);
                     void handleEmergencyFromHere();
                   }}
-                  className="flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-2.5 py-2 text-xs font-extrabold text-white"
+                  className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3 py-2 text-xs font-extrabold text-white"
                 >
-                  <Siren className="h-3.5 w-3.5" />
+                  <Siren className="h-4 w-4 shrink-0" />
                   Emergency Exit
                 </button>
               )}
@@ -1161,9 +1163,9 @@ export const RoutePage: React.FC = () => {
                   setMobileToolsOpen(false);
                   setRecheckOpen(true);
                 }}
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-cyan-500/20 px-2.5 py-2 text-xs font-bold text-cyan-200 ring-1 ring-cyan-400/35"
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-cyan-500/20 px-3 py-2 text-xs font-bold text-cyan-200 ring-1 ring-cyan-400/35"
               >
-                <Camera className="h-3.5 w-3.5" />
+                <Camera className="h-4 w-4 shrink-0" />
                 Re-check Spot
               </button>
               <button
@@ -1172,22 +1174,22 @@ export const RoutePage: React.FC = () => {
                   setMobileToolsOpen(false);
                   setHelpCardOpen(true);
                 }}
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-indigo-500/20 px-2.5 py-2 text-xs font-bold text-indigo-200 ring-1 ring-indigo-400/35"
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-indigo-500/20 px-3 py-2 text-xs font-bold text-indigo-200 ring-1 ring-indigo-400/35"
               >
                 🙋 Ask Passerby
               </button>
               <button
                 type="button"
                 onClick={() => void handleShareRoute(true)}
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600/90 px-2.5 py-2 text-xs font-bold text-white"
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600/90 px-3 py-2 text-xs font-bold text-white"
               >
-                <Share2 className="h-3.5 w-3.5" />
+                <Share2 className="h-4 w-4 shrink-0" />
                 WhatsApp Share
               </button>
               <button
                 type="button"
                 onClick={() => setHapticsEnabled((v) => !v)}
-                className={`flex items-center justify-center gap-1 rounded-xl px-2.5 py-2 text-xs font-bold ring-1 ${
+                className={`flex min-h-[42px] items-center justify-center gap-1 rounded-xl px-3 py-2 text-xs font-bold ring-1 ${
                   hapticsEnabled
                     ? 'bg-amber-500/20 text-amber-200 ring-amber-400/35'
                     : 'bg-white/10 text-slate-300 ring-white/15'
@@ -1195,8 +1197,8 @@ export const RoutePage: React.FC = () => {
               >
                 {hapticsEnabled ? '📳 Haptics ON' : '📴 Haptics OFF'}
               </button>
-              <div className="flex items-center rounded-xl bg-white/10 px-2 py-1 ring-1 ring-white/15">
-                <Languages className="h-3.5 w-3.5 text-cyan-300 mr-1.5 shrink-0" />
+              <div className="flex min-h-[42px] items-center rounded-xl bg-white/10 px-2.5 py-1 ring-1 ring-white/15">
+                <Languages className="h-4 w-4 text-cyan-300 mr-1.5 shrink-0" />
                 <select
                   value={voiceLang}
                   onChange={(e) => setVoiceLang(e.target.value as VoiceLang)}
@@ -1221,9 +1223,9 @@ export const RoutePage: React.FC = () => {
               </div>
             )}
 
-            {/* Mobility Profiles + Avoid Crowds + Alternative Pills */}
+            {/* Mobility Profiles + Avoid Crowds + Alternative Pills (Clean wrapping — zero off-screen clipping!) */}
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full py-0.5">
+              <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
                 <button
                   type="button"
                   onClick={async () => {
@@ -1241,69 +1243,30 @@ export const RoutePage: React.FC = () => {
                     }
                     setPedometerActive((v) => !v);
                   }}
-                  className={`shrink-0 inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-extrabold ring-1 transition ${
+                  className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-extrabold ring-1 transition ${
                     pedometerActive
                       ? 'bg-emerald-500 text-slate-950 ring-emerald-300 shadow'
                       : 'bg-white/[0.08] text-cyan-200 ring-white/15 hover:bg-white/15'
                   }`}
                   title="Hands-free accelerometer step counter — auto-advances turns & speaks directions as you walk!"
                 >
-                  <Footprints className="h-3.5 w-3.5" />
+                  <Footprints className="h-3.5 w-3.5 shrink-0" />
                   <span>
                     {pedometerActive
-                      ? `Auto-Walk ON (${stepFootsteps} steps)`
-                      : '👣 Auto-Walk Sensor'}
+                      ? `Auto-Walk ON (${stepFootsteps})`
+                      : 'Auto-Walk'}
                   </span>
                 </button>
                 {pedometerActive && route && activeStepIdx < route.steps.length - 1 && (
                   <button
                     type="button"
                     onClick={advanceOneFootstep}
-                    className="shrink-0 rounded-xl bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-emerald-300 ring-1 ring-emerald-400/35 hover:bg-white/20"
+                    className="inline-flex min-h-[40px] items-center justify-center rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-emerald-300 ring-1 ring-emerald-400/35 hover:bg-white/20"
                     title="Simulate 1 walking step"
                   >
                     +1 Step
                   </button>
                 )}
-
-                <div className="flex shrink-0 items-center gap-1 rounded-xl bg-white/[0.06] p-1 ring-1 ring-white/10">
-                  <button
-                    type="button"
-                    onClick={() => updateRouteParams(effectiveFromId, effectiveToId, 'walk')}
-                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold whitespace-nowrap transition ${
-                      profileParam === 'walk'
-                        ? 'bg-white text-slate-950 shadow-sm'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    <Footprints className="h-3.5 w-3.5 text-cyan-500" />
-                    Walk
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => updateRouteParams(effectiveFromId, effectiveToId, 'wheelchair')}
-                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold whitespace-nowrap transition ${
-                      profileParam === 'wheelchair'
-                        ? 'bg-emerald-500 text-slate-950 shadow-sm'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    <Accessibility className="h-3.5 w-3.5" />
-                    Wheelchair
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => updateRouteParams(effectiveFromId, effectiveToId, 'stretcher')}
-                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold whitespace-nowrap transition ${
-                      profileParam === 'stretcher'
-                        ? 'bg-amber-400 text-slate-950 shadow-sm'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    <Bed className="h-3.5 w-3.5" />
-                    Stretcher
-                  </button>
-                </div>
 
                 <button
                   type="button"
@@ -1312,26 +1275,65 @@ export const RoutePage: React.FC = () => {
                       avoidCrowds: !avoidCrowdsParam,
                     })
                   }
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-bold ring-1 whitespace-nowrap transition ${
+                  className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold ring-1 whitespace-nowrap transition ${
                     avoidCrowdsParam
                       ? 'bg-violet-500/25 text-violet-200 ring-violet-400/50'
-                      : 'bg-white/[0.05] text-slate-300 ring-white/10 hover:text-white'
+                      : 'bg-white/[0.06] text-slate-200 ring-white/15 hover:text-white'
                   }`}
                 >
-                  <Users className="h-3.5 w-3.5 text-violet-400" />
+                  <Users className="h-3.5 w-3.5 text-violet-400 shrink-0" />
                   {avoidCrowdsParam ? 'Quiet ✓' : 'Avoid Crowds'}
                 </button>
+
+                <div className="grid grid-cols-3 sm:inline-flex w-full sm:w-auto items-center gap-1 rounded-xl bg-white/[0.06] p-1 ring-1 ring-white/10">
+                  <button
+                    type="button"
+                    onClick={() => updateRouteParams(effectiveFromId, effectiveToId, 'walk')}
+                    className={`inline-flex min-h-[38px] items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-bold whitespace-nowrap transition ${
+                      profileParam === 'walk'
+                        ? 'bg-white text-slate-950 shadow-sm'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Footprints className="h-3.5 w-3.5 text-cyan-500 shrink-0" />
+                    Walk
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateRouteParams(effectiveFromId, effectiveToId, 'wheelchair')}
+                    className={`inline-flex min-h-[38px] items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-bold whitespace-nowrap transition ${
+                      profileParam === 'wheelchair'
+                        ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Accessibility className="h-3.5 w-3.5 shrink-0" />
+                    Wheelchair
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateRouteParams(effectiveFromId, effectiveToId, 'stretcher')}
+                    className={`inline-flex min-h-[38px] items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-bold whitespace-nowrap transition ${
+                      profileParam === 'stretcher'
+                        ? 'bg-amber-400 text-slate-950 shadow-sm'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Bed className="h-3.5 w-3.5 shrink-0" />
+                    Stretcher
+                  </button>
+                </div>
               </div>
 
               {route && route.alternatives.length > 0 && (
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full">
+                <div className="flex flex-wrap items-center gap-1.5 w-full lg:w-auto">
                   <button
                     type="button"
                     onClick={() => setAltIndex(-1)}
-                    className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                    className={`min-h-[36px] rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                       altIndex === -1
                         ? 'bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-400/50'
-                        : 'bg-white/[0.05] text-slate-400 hover:text-white'
+                        : 'bg-white/[0.06] text-slate-300 hover:text-white'
                     }`}
                   >
                     Fastest ({Math.round(route.distance_m)}m · {formatEta(route.eta_s)})
@@ -1341,10 +1343,10 @@ export const RoutePage: React.FC = () => {
                       key={i}
                       type="button"
                       onClick={() => setAltIndex(i)}
-                      className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                      className={`min-h-[36px] rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                         altIndex === i
                           ? 'bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-400/50'
-                          : 'bg-white/[0.05] text-slate-400 hover:text-white'
+                          : 'bg-white/[0.06] text-slate-300 hover:text-white'
                       }`}
                     >
                       {alt.label} ({Math.round(alt.distance_m)}m · {formatEta(alt.eta_s)})
@@ -1594,24 +1596,24 @@ export const RoutePage: React.FC = () => {
                   setMobileViewMode('street');
                   setShowStreetStage(true);
                 }}
-                className={`py-2.5 text-xs font-extrabold rounded-xl transition ${
+                className={`min-h-[42px] py-2 text-xs font-extrabold rounded-xl transition ${
                   mobileViewMode === 'street'
                     ? 'bg-blue-600 text-white shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                🚶 Street View
+                🚶 Street
               </button>
               <button
                 type="button"
                 onClick={() => setMobileViewMode('guide')}
-                className={`py-2.5 text-xs font-extrabold rounded-xl transition ${
+                className={`min-h-[42px] py-2 text-xs font-extrabold rounded-xl transition ${
                   mobileViewMode === 'guide'
                     ? 'bg-slate-900 text-white shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                🧭 Easy Guide
+                🧭 Guide
               </button>
               <button
                 type="button"
@@ -1619,7 +1621,7 @@ export const RoutePage: React.FC = () => {
                   setMobileViewMode('map');
                   setShowStreetStage(false);
                 }}
-                className={`py-2.5 text-xs font-extrabold rounded-xl transition ${
+                className={`min-h-[42px] py-2 text-xs font-extrabold rounded-xl transition ${
                   mobileViewMode === 'map'
                     ? 'bg-slate-900 text-white shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
@@ -1858,11 +1860,11 @@ export const RoutePage: React.FC = () => {
 
                 {/* Mobile 2D / 3D Sub-Switcher (Only shown when Map tab is active on phones) */}
                 {mobileViewMode === 'map' && !showStreetStage && (
-                  <div className="lg:hidden flex items-center justify-between rounded-xl bg-white px-3 py-1.5 ring-1 ring-slate-200/80">
-                    <span className="text-[11px] font-bold text-slate-600">
-                      Floor Blueprint & 3D Twin
+                  <div className="lg:hidden flex items-center justify-between gap-2 rounded-xl bg-white px-3 py-1.5 ring-1 ring-slate-200/80">
+                    <span className="text-xs font-bold text-slate-700 truncate">
+                      Floor Blueprint &amp; 3D
                     </span>
-                    <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-0.5">
+                    <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-0.5 shrink-0">
                       <button
                         type="button"
                         onClick={() => {
@@ -1871,7 +1873,7 @@ export const RoutePage: React.FC = () => {
                             setSelectedLevel(activeStep?.level ?? route.levels[0] ?? 0);
                           }
                         }}
-                        className={`rounded-md px-2.5 py-1 text-[11px] font-extrabold transition ${
+                        className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-extrabold transition ${
                           twinMode === '2d'
                             ? 'bg-slate-900 text-white'
                             : 'text-slate-600'
@@ -1882,7 +1884,7 @@ export const RoutePage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setTwinMode('3d')}
-                        className={`rounded-md px-2.5 py-1 text-[11px] font-extrabold transition ${
+                        className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-extrabold transition ${
                           twinMode === '3d'
                             ? 'bg-indigo-600 text-white'
                             : 'text-slate-600'
@@ -1895,7 +1897,7 @@ export const RoutePage: React.FC = () => {
                 )}
 
                 {/* FULL-BLEED WORKSPACE STAGE (Sized so Mobile Header + Tabs + Stage + Bottom Thumb Dock fit in 1 screen) */}
-                <div className="relative h-[calc(100dvh-13.75rem)] min-h-[370px] max-h-[520px] sm:h-[540px] lg:h-[calc(100dvh-14.5rem)] lg:max-h-[680px] w-full overflow-hidden rounded-3xl bg-[#060A16] ring-1 ring-slate-900/15 shadow-2xl">
+                <div className="relative h-[calc(100dvh-16.5rem)] min-h-[340px] max-h-[500px] sm:h-[540px] lg:h-[calc(100dvh-14.5rem)] lg:max-h-[680px] w-full overflow-hidden rounded-3xl bg-[#060A16] ring-1 ring-slate-900/15 shadow-2xl">
                   {showStreetStage ? (
                     <GoogleStreetViewStage
                       venue={venue}
@@ -2505,11 +2507,11 @@ export const RoutePage: React.FC = () => {
         {route && activeStep && (
           <aside
             aria-label="Mobile Navigation Controls"
-            className="lg:hidden fixed bottom-0 inset-x-0 z-40 border-t border-white/15 bg-[#070B18]/95 px-4 pt-2.5 pb-3.5 backdrop-blur-xl text-white shadow-[0_-10px_35px_rgba(0,0,0,0.6)] safe-bottom"
+            className="lg:hidden fixed bottom-0 inset-x-0 z-40 border-t border-white/15 bg-[#070B18]/98 px-3.5 pt-2 backdrop-blur-xl text-white shadow-[0_-10px_35px_rgba(0,0,0,0.6)] safe-bottom-bar"
           >
-            <div className="mx-auto max-w-md space-y-2.5">
+            <div className="mx-auto max-w-md space-y-2">
               {/* Active Step Mini Bar */}
-              <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-white/10 ring-1 ring-white/15 text-cyan-300">
                   {renderStepIcon(activeStep.icon)}
                 </div>
@@ -2517,8 +2519,8 @@ export const RoutePage: React.FC = () => {
                   <div className="text-xs font-extrabold text-white truncate">
                     {activeStep.instruction}
                   </div>
-                  <div className="text-[11px] text-cyan-200/80 truncate">
-                    {activeStep.name} · Step {activeStepIdx + 1} of {route.steps.length}
+                  <div className="text-[11px] text-cyan-200/85 truncate">
+                    {activeStep.name} · Step {activeStepIdx + 1}/{route.steps.length}
                     {activeStep.distance_m > 0 ? ` · ${Math.round(activeStep.distance_m)}m` : ''}
                   </div>
                 </div>
@@ -2533,7 +2535,7 @@ export const RoutePage: React.FC = () => {
                     const prev = Math.max(0, activeStepIdx - 1);
                     handleStepClick(route.steps[prev], prev);
                   }}
-                  className="flex-1 inline-flex items-center justify-center gap-1 rounded-xl bg-white/10 py-3 text-xs font-bold text-white ring-1 ring-white/15 disabled:opacity-30 active:scale-95 transition"
+                  className="flex-1 inline-flex h-11 items-center justify-center gap-1 rounded-xl bg-white/10 text-xs font-bold text-white ring-1 ring-white/15 disabled:opacity-30 active:scale-95 transition"
                 >
                   <ChevronLeft className="h-4 w-4" />
                   Prev
@@ -2542,7 +2544,7 @@ export const RoutePage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => speakSingleStep(activeStep)}
-                  className="inline-flex items-center justify-center rounded-xl bg-indigo-600 px-3.5 py-3 text-xs font-extrabold text-white active:scale-95 transition"
+                  className="inline-flex h-11 w-12 items-center justify-center rounded-xl bg-indigo-600 text-xs font-extrabold text-white active:scale-95 transition"
                   aria-label="Speak current step"
                   title="Speak current step"
                 >
@@ -2556,7 +2558,7 @@ export const RoutePage: React.FC = () => {
                     const nxt = Math.min(route.steps.length - 1, activeStepIdx + 1);
                     handleStepClick(route.steps[nxt], nxt);
                   }}
-                  className="flex-[1.6] inline-flex items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-cyan-400 to-emerald-400 py-3 text-xs font-extrabold text-slate-950 shadow-lg shadow-cyan-500/30 active:scale-95 transition disabled:opacity-35"
+                  className="flex-[1.6] inline-flex h-11 items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-cyan-400 to-emerald-400 text-xs font-extrabold text-slate-950 shadow-lg shadow-cyan-500/30 active:scale-95 transition disabled:opacity-35"
                 >
                   <span>
                     {activeStepIdx >= route.steps.length - 1 ? 'Arrived ✓' : 'Next Step'}
@@ -2600,7 +2602,7 @@ export const RoutePage: React.FC = () => {
       {/* FULL-SCREEN SIMPLE PHOTO STORY WALKING MODE */}
       {storyModeOpen && route && activeStep && (
         <div
-          className={`fixed inset-0 z-50 flex flex-col justify-between bg-[#050914] text-white p-4 sm:p-6 ${
+          className={`fixed inset-0 z-50 flex flex-col justify-between bg-[#050914] text-white p-4 sm:p-6 safe-top-header safe-bottom-bar ${
             torchActive ? 'ring-8 ring-inset ring-amber-300' : ''
           }`}
         >
@@ -2836,11 +2838,11 @@ export const RoutePage: React.FC = () => {
       {helpCardOpen && (
         <div
           onClick={() => setHelpCardOpen(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/92 p-4 backdrop-blur-lg"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/92 p-0 sm:p-4 backdrop-blur-lg"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-3xl bg-white p-6 text-slate-900 shadow-2xl ring-4 ring-cyan-400 space-y-4"
+            className="w-full max-w-lg max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-white p-5 sm:p-6 text-slate-900 shadow-2xl ring-2 sm:ring-4 ring-cyan-400 space-y-4 safe-bottom-bar"
           >
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-100 px-3 py-1 text-xs font-extrabold uppercase tracking-wider text-indigo-800">
@@ -2849,7 +2851,7 @@ export const RoutePage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setHelpCardOpen(false)}
-                className="rounded-xl bg-slate-100 p-2 text-slate-600 hover:bg-slate-200"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600 hover:bg-slate-200"
                 aria-label="Close help card"
               >
                 <X className="h-5 w-5" />

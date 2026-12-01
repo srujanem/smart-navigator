@@ -204,11 +204,11 @@ export const AdminClosuresPage: React.FC = () => {
               return (
                 <div
                   key={c.id}
-                  className="flex items-center justify-between gap-3 rounded-2xl bg-rose-50/70 p-4 ring-1 ring-rose-200"
+                  className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 rounded-2xl bg-rose-50/70 p-4 ring-1 ring-rose-200"
                 >
-                  <div className="min-w-0 space-y-1">
+                  <div className="min-w-0 space-y-1 flex-1">
                     <div className="flex items-center gap-2">
-                      <span className="rounded-md bg-rose-600 px-2 py-0.5 text-[10px] font-bold uppercase text-white">
+                      <span className="rounded-md bg-rose-600 px-2 py-0.5 text-[10px] font-bold uppercase text-white shrink-0">
                         {edgeMeta?.kind || 'Blocked'}
                       </span>
                       <span className="text-sm font-extrabold text-slate-900 truncate">
@@ -224,7 +224,7 @@ export const AdminClosuresPage: React.FC = () => {
                     type="button"
                     disabled={reopeningId === c.id}
                     onClick={() => void handleReopen(c.id)}
-                    className="shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-bold text-emerald-700 ring-1 ring-emerald-300 hover:bg-emerald-600 hover:text-white transition shadow-sm"
+                    className="w-full sm:w-auto min-h-[40px] shrink-0 inline-flex items-center justify-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-bold text-emerald-700 ring-1 ring-emerald-300 hover:bg-emerald-600 hover:text-white transition shadow-sm"
                   >
                     {reopeningId === c.id ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -249,11 +249,11 @@ export const AdminClosuresPage: React.FC = () => {
               Visual Corridor & Lift Map
             </h2>
             <p className="text-xs text-slate-500">
-              Click any corridor line on the blueprint (or pick from the list on the right) to select it for closure
+              Tap any corridor line on the blueprint (or pick from the list below) to select it for closure
             </p>
           </div>
 
-          <div className="h-[420px] w-full">
+          <div className="h-[350px] sm:h-[420px] w-full">
             <FloorPlan2D
               venue={venue}
               graph={graph}
@@ -286,16 +286,16 @@ export const AdminClosuresPage: React.FC = () => {
               />
             </div>
 
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+            <div className="flex flex-wrap items-center gap-1.5">
               {(['all', 'lift', 'stairs', 'walk', 'door', 'outdoor'] as const).map(
                 (k) => (
                   <button
                     key={k}
                     type="button"
                     onClick={() => setKindFilter(k)}
-                    className={`rounded-lg px-2.5 py-1 text-[11px] font-bold uppercase transition ${
+                    className={`min-h-[38px] rounded-xl px-3 py-1.5 text-xs font-bold uppercase transition ${
                       kindFilter === k
-                        ? 'bg-slate-900 text-white'
+                        ? 'bg-slate-900 text-white shadow-sm'
                         : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                     }`}
                   >
@@ -318,7 +318,7 @@ export const AdminClosuresPage: React.FC = () => {
                     setSelectedEdgeId(e.id);
                     setSelectedLevel(e.level);
                   }}
-                  className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs transition ${
+                  className={`w-full min-h-[44px] flex items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs transition ${
                     active
                       ? 'bg-amber-50 text-amber-950 font-bold'
                       : 'bg-white hover:bg-slate-50 text-slate-800'
@@ -371,7 +371,7 @@ export const AdminClosuresPage: React.FC = () => {
                     key={pr}
                     type="button"
                     onClick={() => setReason(pr)}
-                    className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-200"
+                    className="min-h-[36px] rounded-full bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-200 transition"
                   >
                     {pr}
                   </button>
@@ -382,7 +382,7 @@ export const AdminClosuresPage: React.FC = () => {
             <button
               type="submit"
               disabled={!selectedEdgeId || submitting}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-extrabold text-white shadow-sm hover:bg-rose-500 disabled:opacity-50 transition"
+              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-extrabold text-white shadow-sm hover:bg-rose-500 disabled:opacity-50 transition"
             >
               {submitting ? (
                 <Loader2 className="h-4 w-4 animate-spin" />

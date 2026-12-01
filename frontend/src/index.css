@@ -16,12 +16,22 @@ html {
   }
 }
 
-/* Prevent unwanted auto-zoom on mobile when focusing inputs/selects */
+/* Prevent unwanted auto-zoom on mobile when focusing inputs/selects & ensure 44px phone ergonomics */
 @media (max-width: 767px) {
   input:not([type="checkbox"]):not([type="radio"]),
   select,
   textarea {
-    font-size: 16px;
+    font-size: 16px !important;
+  }
+
+  .btn,
+  .btn-primary,
+  .btn-indigo,
+  .btn-ghost,
+  .btn-dark,
+  .input,
+  .input-dark {
+    min-height: 44px;
   }
 
   /* Eliminate expensive per-frame mobile GPU backdrop blur readbacks & giant blur orbs */
@@ -49,7 +59,13 @@ html {
   }
 }
 
-/* Mobile Safe Area & Touch Optimizations */
+/* Mobile Safe Area & Touch Optimizations (iOS Notch / Dynamic Island + Android Gesture Bar) */
+.safe-top-header {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.safe-bottom-bar {
+  padding-bottom: max(0.65rem, env(safe-area-inset-bottom, 0px));
+}
 @supports (padding: env(safe-area-inset-bottom)) {
   .safe-bottom {
     padding-bottom: calc(0.85rem + env(safe-area-inset-bottom));

@@ -305,7 +305,7 @@ export const AdminProfilePage: React.FC = () => {
               You haven't created a venue map yet
             </h3>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
-              Use the <strong>"+ New Venue Map"</strong> button in the left sidebar to create a clean blank venue, drop pins on your floorplan, and upload your real photos!
+              Tap <strong>"+ New Place"</strong> in the top bar to create a clean blank venue, drop pins on your floorplan, and upload your real photos!
             </p>
           </div>
         ) : (
@@ -343,7 +343,7 @@ export const AdminProfilePage: React.FC = () => {
                   <Link
                     to={`/admin/map-editor?venue=${encodeURIComponent(v.slug)}`}
                     onClick={() => setSelectedSlug(v.slug)}
-                    className="flex-1 inline-flex items-center justify-center gap-1 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-600 transition"
+                    className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-600 transition"
                   >
                     <MapIcon className="h-3.5 w-3.5" />
                     Edit Map
@@ -351,17 +351,18 @@ export const AdminProfilePage: React.FC = () => {
                   <Link
                     to={`/admin/dataset?venue=${encodeURIComponent(v.slug)}`}
                     onClick={() => setSelectedSlug(v.slug)}
-                    className="inline-flex items-center justify-center gap-1 rounded-xl bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-100 transition"
+                    className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-2 text-xs font-bold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-100 transition"
                   >
                     <Camera className="h-3.5 w-3.5 text-cyan-600" />
                     Photos
                   </Link>
                   <Link
                     to={`/v/${v.slug}`}
-                    className="inline-flex items-center justify-center rounded-xl bg-white p-1.5 text-slate-600 ring-1 ring-slate-200 hover:text-indigo-600"
+                    className="h-10 w-10 inline-flex items-center justify-center rounded-xl bg-white text-slate-600 ring-1 ring-slate-200 hover:text-indigo-600"
                     title="Open public navigator"
+                    aria-label={`Open ${v.name}`}
                   >
-                    <ExternalLink className="h-3.5 w-3.5" />
+                    <ExternalLink className="h-4 w-4" />
                   </Link>
                 </div>
               </div>
@@ -431,17 +432,17 @@ export const AdminProfilePage: React.FC = () => {
 
           <div>
             <label className="label">Avatar Badge Color</label>
-            <div className="flex items-center gap-2 pt-1">
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
               {AVATAR_SWATCHES.map((hex) => (
                 <button
                   key={hex}
                   type="button"
                   onClick={() => setAvatarColor(hex)}
                   style={{ backgroundColor: hex }}
-                  className={`h-7 w-7 rounded-full transition ${
+                  className={`h-10 w-10 rounded-full transition ${
                     avatarColor === hex
-                      ? 'ring-2 ring-offset-2 ring-slate-900 scale-110'
-                      : 'opacity-75 hover:opacity-100'
+                      ? 'ring-2 ring-offset-2 ring-slate-900 scale-105'
+                      : 'opacity-80 hover:opacity-100'
                   }`}
                   aria-label={`Select color ${hex}`}
                 />

@@ -16,6 +16,7 @@ import {
   Plus,
   RotateCcw,
   Save,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Upload,
@@ -154,6 +155,7 @@ export const AdminMapBuilderPage: React.FC = () => {
 
   const [busyAction, setBusyAction] = useState(false);
   const [camera360Open, setCamera360Open] = useState(false);
+  const [mobileMapToolsOpen, setMobileMapToolsOpen] = useState(false);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -700,50 +702,82 @@ export const AdminMapBuilderPage: React.FC = () => {
     : null;
 
   return (
-    <div className="max-w-7xl mx-auto space-y-5">
-      {/* Compact Studio Bar (Mobile-friendly — keeps floorplan high on screen!) */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="font-display text-lg sm:text-2xl font-extrabold text-slate-950 truncate">
-              Map Builder · {venue.name}
-            </h1>
-            <span className="chip bg-cyan-50 text-cyan-800 ring-1 ring-cyan-200">
-              {graph.nodes.length} Pins · {graph.edges.length} Paths
-            </span>
+    <div className="max-w-7xl mx-auto space-y-3 sm:space-y-5">
+      {/* Compact Studio Bar (Keeps 2D Interactive Map immediately above the fold on 360px phones!) */}
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <h1 className="font-display text-base sm:text-2xl font-extrabold text-slate-950 truncate">
+                Map · {venue.name}
+              </h1>
+              <span className="chip bg-cyan-50 text-cyan-800 ring-1 ring-cyan-200 text-[11px]">
+                {graph.nodes.length} Pins · {graph.edges.length} Paths
+              </span>
+            </div>
+            <p className="hidden sm:block text-xs text-slate-500 mt-0.5">
+              Upload floorplan blueprints, drag pins, and connect walkable/lift paths.
+            </p>
           </div>
-          <p className="hidden sm:block text-xs text-slate-500 mt-0.5">
-            Upload floorplan blueprints, drag pins, and connect walkable/lift paths.
-          </p>
+
+          {/* Mobile Compact Quick Controls (360° Camera + Collapsible Building/Venue Controls) */}
+          <div className="flex lg:hidden items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={() => setCamera360Open(true)}
+              className="inline-flex h-10 items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-3 text-xs font-extrabold text-white shadow-sm"
+            >
+              <Globe className="h-3.5 w-3.5 shrink-0" />
+              <span>360°</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileMapToolsOpen((v) => !v)}
+              className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-extrabold ring-1 transition ${
+                mobileMapToolsOpen
+                  ? 'bg-slate-900 text-white ring-slate-900'
+                  : 'bg-white text-slate-800 ring-slate-300'
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+              <span>{mobileMapToolsOpen ? 'Hide' : 'Setup'}</span>
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <input
+          ref={coverInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => {
+            void handleUploadCover(e.target.files?.[0]);
+            e.target.value = '';
+          }}
+        />
+
+        <div
+          className={`${
+            mobileMapToolsOpen ? 'grid grid-cols-2' : 'hidden'
+          } lg:flex lg:flex-wrap items-center gap-1.5`}
+        >
           <button
             type="button"
             disabled={busyAction}
             onClick={() => setCamera360Open(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-3 py-2 text-xs font-extrabold text-white shadow-sm hover:from-cyan-400 hover:to-indigo-500 transition"
+            className="hidden lg:inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-3 py-2 text-xs font-extrabold text-white shadow-sm hover:from-cyan-400 hover:to-indigo-500 transition"
           >
             <Globe className="h-3.5 w-3.5" />
             <span>360° Camera</span>
           </button>
 
-          <input
-            ref={coverInputRef}
-            type="file"
-            accept="image/*"
-            className="hidden"
-            onChange={(e) => {
-              void handleUploadCover(e.target.files?.[0]);
-              e.target.value = '';
-            }}
-          />
           <button
             type="button"
             onClick={() => coverInputRef.current?.click()}
-            className="btn-ghost text-xs py-2 px-2.5"
+            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-2 text-xs font-bold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 transition"
           >
-            <ImageIcon className="h-3.5 w-3.5 text-indigo-600" />
+            <ImageIcon className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
             <span>Cover Photo</span>
           </button>
 
@@ -770,20 +804,20 @@ export const AdminMapBuilderPage: React.FC = () => {
                 setBusyAction(false);
               }
             }}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white shadow-sm hover:bg-emerald-500 transition"
+            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white shadow-sm hover:bg-emerald-500 transition"
           >
-            <GitCommit className="h-3.5 w-3.5" />
-            <span>Auto-Connect Paths</span>
+            <GitCommit className="h-3.5 w-3.5 shrink-0" />
+            <span>Auto-Connect</span>
           </button>
 
           <button
             type="button"
             disabled={busyAction}
             onClick={() => void handleCleanVenueMapData()}
-            className="inline-flex items-center gap-1 rounded-xl bg-amber-50 px-2.5 py-2 text-xs font-bold text-amber-800 ring-1 ring-amber-200 hover:bg-amber-500 hover:text-white transition"
+            className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800 ring-1 ring-amber-200 hover:bg-amber-500 hover:text-white transition"
             title="Reset added pins, paths & uploaded photos"
           >
-            <RotateCcw className="h-3.5 w-3.5" />
+            <RotateCcw className="h-3.5 w-3.5 shrink-0" />
             <span>Reset Data</span>
           </button>
 
@@ -791,10 +825,10 @@ export const AdminMapBuilderPage: React.FC = () => {
             type="button"
             disabled={busyAction}
             onClick={() => void handleDeleteCurrentVenue()}
-            className="inline-flex items-center gap-1 rounded-xl bg-rose-50 px-2.5 py-2 text-xs font-bold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-600 hover:text-white transition"
+            className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-600 hover:text-white transition"
             title="Delete venue"
           >
-            <Trash2 className="h-3.5 w-3.5" />
+            <Trash2 className="h-3.5 w-3.5 shrink-0" />
             <span>Delete Venue</span>
           </button>
         </div>
@@ -807,12 +841,18 @@ export const AdminMapBuilderPage: React.FC = () => {
         </div>
       )}
 
-      {/* Building, Floor & Blueprint Management Bar */}
-      <div className="card p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
+      {/* Building, Floor & Blueprint Management Bar (Collapsible on Phones so Map stays above the fold!) */}
+      <div
+        className={`${
+          mobileMapToolsOpen || showEditBuilding || showAddBuilding || showAddFloor
+            ? 'flex'
+            : 'hidden'
+        } lg:flex card p-3.5 sm:p-4 flex-wrap items-center justify-between gap-3`}
+      >
+        <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
           {/* Building Selector */}
-          <div className="flex items-center gap-1.5">
-            <Building2 className="h-4 w-4 text-indigo-600" />
+          <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
+            <Building2 className="h-4 w-4 text-indigo-600 shrink-0 hidden sm:block" />
             <select
               value={activeBuilding?.id || ''}
               onChange={(e) => {
@@ -820,11 +860,11 @@ export const AdminMapBuilderPage: React.FC = () => {
                 setSelectedBuildingId(e.target.value);
                 if (b && b.floors[0]) setSelectedLevel(b.floors[0].level);
               }}
-              className="rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-900 ring-1 ring-slate-200"
+              className="flex-1 sm:flex-none min-w-0 min-h-[40px] rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-900 ring-1 ring-slate-200"
             >
               {venue.buildings.map((b) => (
                 <option key={b.id} value={b.id}>
-                  Building: {b.name} ({b.w}m × {b.d}m)
+                  {b.name} ({b.w}m × {b.d}m)
                 </option>
               ))}
             </select>
@@ -834,10 +874,10 @@ export const AdminMapBuilderPage: React.FC = () => {
                 setShowEditBuilding((v) => !v);
                 setShowAddBuilding(false);
               }}
-              className="inline-flex items-center gap-1 rounded-xl bg-slate-100 px-2.5 py-1.5 text-xs font-bold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-200"
+              className="inline-flex min-h-[40px] items-center gap-1 rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-200"
               title="Edit building name & dimensions"
             >
-              <Pencil className="h-3 w-3" />
+              <Pencil className="h-3.5 w-3.5" />
               <span>Edit</span>
             </button>
             <button
@@ -846,7 +886,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                 setShowAddBuilding((v) => !v);
                 setShowEditBuilding(false);
               }}
-              className="rounded-xl bg-indigo-50 px-2.5 py-1.5 text-xs font-bold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100"
+              className="min-h-[40px] rounded-xl bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100"
             >
               + Building
             </button>
@@ -854,12 +894,12 @@ export const AdminMapBuilderPage: React.FC = () => {
 
           {/* Floor Selector */}
           {activeBuilding && (
-            <div className="flex items-center gap-1.5">
-              <Layers className="h-4 w-4 text-cyan-600" />
+            <div className="flex items-center gap-1.5 w-full sm:w-auto">
+              <Layers className="h-4 w-4 text-cyan-600 shrink-0 hidden sm:block" />
               <select
                 value={String(selectedLevel)}
                 onChange={(e) => setSelectedLevel(Number(e.target.value))}
-                className="rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-900 ring-1 ring-slate-200"
+                className="flex-1 sm:flex-none min-h-[40px] rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-900 ring-1 ring-slate-200"
               >
                 {activeBuilding.floors
                   .slice()
@@ -874,7 +914,7 @@ export const AdminMapBuilderPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowAddFloor((v) => !v)}
-                className="rounded-xl bg-cyan-50 px-2.5 py-1.5 text-xs font-bold text-cyan-800 ring-1 ring-cyan-200 hover:bg-cyan-100"
+                className="min-h-[40px] shrink-0 rounded-xl bg-cyan-50 px-3 py-2 text-xs font-bold text-cyan-800 ring-1 ring-cyan-200 hover:bg-cyan-100"
               >
                 + Floor
               </button>
@@ -897,7 +937,7 @@ export const AdminMapBuilderPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => blueprintInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
+                className="w-full sm:w-auto min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800"
               >
                 <Upload className="h-3.5 w-3.5 text-cyan-400" />
                 {activeFloor.blueprint_url
@@ -909,13 +949,13 @@ export const AdminMapBuilderPage: React.FC = () => {
         </div>
 
         {/* Entrance / Emergency Default Selectors */}
-        <div className="flex flex-wrap items-center gap-2 text-xs">
+        <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 text-xs w-full lg:w-auto">
           <select
             value={venue.entrance_node_id || ''}
             onChange={(e) =>
               void handleSetSpecialVenueNode('entrance_node_id', e.target.value)
             }
-            className="rounded-xl bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 ring-1 ring-slate-200"
+            className="min-h-[40px] rounded-xl bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 ring-1 ring-slate-200"
             title="Default Main Entrance"
           >
             <option value="">Main Entrance: Auto</option>
@@ -931,7 +971,7 @@ export const AdminMapBuilderPage: React.FC = () => {
             onChange={(e) =>
               void handleSetSpecialVenueNode('emergency_node_id', e.target.value)
             }
-            className="rounded-xl bg-rose-50/70 px-2.5 py-1.5 text-xs font-semibold text-rose-800 ring-1 ring-rose-200"
+            className="min-h-[40px] rounded-xl bg-rose-50/70 px-3 py-2 text-xs font-semibold text-rose-800 ring-1 ring-rose-200"
             title="Emergency SOS Destination"
           >
             <option value="">SOS Target: None</option>
@@ -1123,10 +1163,10 @@ export const AdminMapBuilderPage: React.FC = () => {
       {/* Main Split: Left 2D Interactive Map Canvas + Right Inspector / Creator Drawer */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* LEFT: Interactive 2D Map Canvas */}
-        <div className="lg:col-span-8 card p-4 space-y-3">
+        <div className="lg:col-span-8 card p-3 sm:p-4 space-y-3">
           {/* 3-Mode Editor Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-            <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-100 p-1">
+            <div className="grid grid-cols-3 sm:flex w-full sm:w-auto items-center gap-1 rounded-xl bg-slate-100 p-1">
               <button
                 type="button"
                 onClick={() => {
@@ -1134,14 +1174,15 @@ export const AdminMapBuilderPage: React.FC = () => {
                   setConnectFromNodeId(null);
                   setPendingCoords(null);
                 }}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 sm:px-3 py-1.5 text-xs font-bold transition ${
                   editorMode === 'select'
                     ? 'bg-slate-900 text-white shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <MousePointer className="h-3.5 w-3.5" />
-                1. Select / Drag Pins
+                <MousePointer className="h-3.5 w-3.5 shrink-0" />
+                <span className="sm:hidden">Select</span>
+                <span className="hidden sm:inline">1. Select / Drag Pins</span>
               </button>
               <button
                 type="button"
@@ -1149,14 +1190,15 @@ export const AdminMapBuilderPage: React.FC = () => {
                   setEditorMode('add_node');
                   setConnectFromNodeId(null);
                 }}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 sm:px-3 py-1.5 text-xs font-bold transition ${
                   editorMode === 'add_node'
                     ? 'bg-emerald-600 text-white shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <Crosshair className="h-3.5 w-3.5" />
-                2. Click to Drop Pin + Photo
+                <Crosshair className="h-3.5 w-3.5 shrink-0" />
+                <span className="sm:hidden">Drop Pin</span>
+                <span className="hidden sm:inline">2. Click to Drop Pin + Photo</span>
               </button>
               <button
                 type="button"
@@ -1164,14 +1206,15 @@ export const AdminMapBuilderPage: React.FC = () => {
                   setEditorMode('connect');
                   setPendingCoords(null);
                 }}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 sm:px-3 py-1.5 text-xs font-bold transition ${
                   editorMode === 'connect'
                     ? 'bg-indigo-600 text-white shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <GitCommit className="h-3.5 w-3.5" />
-                3. Connect Walk / Lift Paths
+                <GitCommit className="h-3.5 w-3.5 shrink-0" />
+                <span className="sm:hidden">Connect</span>
+                <span className="hidden sm:inline">3. Connect Walk / Lift Paths</span>
               </button>
             </div>
 
@@ -1180,7 +1223,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                 <select
                   value={edgeKind}
                   onChange={(e) => setEdgeKind(e.target.value as EdgeKind)}
-                  className="rounded-lg bg-indigo-50 px-2.5 py-1 font-bold text-indigo-800 ring-1 ring-indigo-200"
+                  className="min-h-[40px] rounded-lg bg-indigo-50 px-2.5 py-1.5 font-bold text-indigo-800 ring-1 ring-indigo-200"
                 >
                   <option value="walk">Corridor Walk</option>
                   <option value="door">Room Doorway</option>
@@ -1189,7 +1232,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                   <option value="outdoor">Outdoor Walkway</option>
                 </select>
 
-                <label className="inline-flex items-center gap-1 font-semibold text-slate-700 cursor-pointer">
+                <label className="inline-flex min-h-[36px] items-center gap-1 font-semibold text-slate-700 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={edgeAccessible}
@@ -1199,7 +1242,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                   ♿ Accessible
                 </label>
 
-                <label className="inline-flex items-center gap-1 font-semibold text-slate-700 cursor-pointer">
+                <label className="inline-flex min-h-[36px] items-center gap-1 font-semibold text-slate-700 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={edgeStretcherOk}
@@ -1213,7 +1256,7 @@ export const AdminMapBuilderPage: React.FC = () => {
           </div>
 
           {/* Interactive SVG Canvas */}
-          <div className="h-[490px] w-full">
+          <div className="h-[390px] sm:h-[490px] w-full">
             <FloorPlan2D
               venue={venue}
               graph={graph}

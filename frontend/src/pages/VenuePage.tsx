@@ -507,13 +507,13 @@ export const VenuePage: React.FC = () => {
       {/* =================================================================== */}
       {/* STICKY TOP VENUE HUB BAR                                            */}
       {/* =================================================================== */}
-      <header className="sticky top-0 z-40 border-b border-white/10 bg-[#070B18] sm:bg-[#070B18]/95 sm:backdrop-blur-md text-white">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2.5 sm:gap-3 px-3.5 sm:px-6 lg:px-8 py-2.5 sm:py-3">
+      <header className="sticky top-0 z-40 border-b border-white/10 bg-[#070B18] sm:bg-[#070B18]/95 sm:backdrop-blur-md text-white safe-top-header">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 sm:gap-3 px-3 sm:px-6 lg:px-8 py-2.5 sm:py-3">
           {/* Left: Back + Venue Identity */}
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
             <Link
               to="/venues"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/[0.07] text-slate-300 ring-1 ring-white/10 hover:bg-white/15 hover:text-white transition"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/[0.07] text-slate-300 ring-1 ring-white/10 hover:bg-white/15 hover:text-white transition"
               title="All Venues"
             >
               <ArrowLeft className="h-4 w-4" />
@@ -549,7 +549,7 @@ export const VenuePage: React.FC = () => {
                 setDroppedFile(null);
                 setLocateOpen(true);
               }}
-              className={`inline-flex items-center gap-1.5 sm:gap-2 rounded-xl px-2.5 sm:px-3 py-1.5 text-xs font-semibold transition ring-1 ${
+              className={`inline-flex h-10 items-center justify-center gap-1.5 sm:gap-2 rounded-xl px-3 text-xs font-semibold transition ring-1 ${
                 visitorLoc
                   ? 'bg-emerald-500/15 text-emerald-200 ring-emerald-400/35 hover:bg-emerald-500/25'
                   : 'bg-amber-500/15 text-amber-200 ring-amber-400/35 hover:bg-amber-500/25'
@@ -558,7 +558,7 @@ export const VenuePage: React.FC = () => {
               {visitorLoc ? (
                 <>
                   <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0" />
-                  <span className="max-w-[96px] sm:max-w-[160px] truncate">
+                  <span className="max-w-[92px] sm:max-w-[160px] truncate">
                     {visitorLoc.name}
                   </span>
                   <span className="hidden sm:inline text-[10px] underline opacity-80">Change</span>
@@ -575,26 +575,27 @@ export const VenuePage: React.FC = () => {
             <button
               type="button"
               onClick={() => void handleSaveCampusOffline()}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 sm:px-3 py-1.5 text-xs font-semibold transition ring-1 ${
+              className={`inline-flex h-10 min-w-[40px] items-center justify-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs font-semibold transition ring-1 ${
                 savedOfflineReady
                   ? 'bg-emerald-500/15 text-emerald-200 ring-emerald-400/35'
                   : 'bg-white/[0.07] text-cyan-200 ring-white/10 hover:bg-white/15'
               }`}
               title="Download this venue's photos & map for zero-internet basement offline use"
+              aria-label="Save venue offline"
             >
               {savingOfflinePct !== null ? (
                 <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-300" />
+                  <Loader2 className="h-4 w-4 animate-spin text-cyan-300" />
                   <span>{savingOfflinePct}%</span>
                 </>
               ) : savedOfflineReady ? (
                 <>
-                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  <Check className="h-4 w-4 text-emerald-400" />
                   <span className="hidden sm:inline">Offline Ready</span>
                 </>
               ) : (
                 <>
-                  <Download className="h-3.5 w-3.5 text-cyan-300" />
+                  <Download className="h-4 w-4 text-cyan-300" />
                   <span className="hidden sm:inline">Save Offline</span>
                 </>
               )}
@@ -603,7 +604,7 @@ export const VenuePage: React.FC = () => {
             <button
               type="button"
               onClick={() => setQrSheetOpen(true)}
-              className="hidden sm:inline-flex items-center gap-1.5 rounded-xl bg-white/[0.07] px-2.5 py-1.5 text-xs font-semibold text-slate-200 ring-1 ring-white/10 hover:bg-white/15 transition"
+              className="hidden sm:inline-flex h-10 items-center gap-1.5 rounded-xl bg-white/[0.07] px-2.5 text-xs font-semibold text-slate-200 ring-1 ring-white/10 hover:bg-white/15 transition"
               title="Printable QR Checkpoints"
             >
               <QrCode className="h-3.5 w-3.5 text-emerald-400" />
@@ -612,10 +613,11 @@ export const VenuePage: React.FC = () => {
 
             <Link
               to={`/v/${slug}/people`}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-white/[0.07] px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-slate-200 ring-1 ring-white/10 hover:bg-white/15 hover:text-white transition"
+              className="inline-flex h-10 min-w-[40px] items-center justify-center gap-1.5 rounded-xl bg-white/[0.07] px-2.5 sm:px-3 text-xs font-semibold text-slate-200 ring-1 ring-white/10 hover:bg-white/15 hover:text-white transition"
               title={venue.type === 'hospital' ? 'Doctors Directory' : 'People Directory'}
+              aria-label={venue.type === 'hospital' ? 'Doctors Directory' : 'People Directory'}
             >
-              <Users className="h-3.5 w-3.5 text-cyan-400" />
+              <Users className="h-4 w-4 text-cyan-400" />
               <span className="hidden sm:inline">
                 {venue.type === 'hospital' ? 'Doctors' : 'People'}
               </span>
@@ -866,7 +868,7 @@ export const VenuePage: React.FC = () => {
                 </div>
 
                 {/* 3-Second Quick Door Number Pad (Zero-Camera Instant Spot Lock) */}
-                <div className="rounded-2xl bg-white/[0.06] p-3 ring-1 ring-white/15 space-y-2">
+                <div className="rounded-2xl bg-white/[0.06] p-3 ring-1 ring-white/15 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-extrabold uppercase tracking-wider text-cyan-300">
                       🔢 3-Sec Door Number Locator
@@ -874,7 +876,7 @@ export const VenuePage: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setShowDoorKeypad((v) => !v)}
-                      className="rounded-lg bg-white/10 px-2 py-0.5 text-[10px] font-bold text-cyan-200 hover:bg-white/20 transition"
+                      className="min-h-[36px] rounded-xl bg-white/10 px-3 py-1.5 text-xs font-bold text-cyan-200 hover:bg-white/20 transition"
                     >
                       {showDoorKeypad ? 'Hide Keypad' : '0–9 Keypad'}
                     </button>
@@ -886,29 +888,30 @@ export const VenuePage: React.FC = () => {
                       inputMode="numeric"
                       value={doorPadQuery}
                       onChange={(e) => setDoorPadQuery(e.target.value)}
-                      placeholder="Type nearby door # (e.g. 309, 201)..."
-                      className="w-full rounded-xl bg-slate-950/70 px-3 py-2 text-xs font-bold text-white ring-1 ring-white/15 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-cyan-400"
+                      placeholder="Door # (e.g. 308, 201)"
+                      className="w-full min-h-[44px] rounded-xl bg-slate-950/70 px-3 py-2 text-sm font-bold text-white ring-1 ring-white/15 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-cyan-400"
                     />
                     {doorPadQuery && (
                       <button
                         type="button"
                         onClick={() => setDoorPadQuery('')}
-                        className="rounded-lg bg-white/10 p-1.5 text-slate-300 hover:text-white"
+                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/10 text-slate-300 hover:text-white"
                         title="Clear number"
+                        aria-label="Clear door number"
                       >
-                        <X className="h-3.5 w-3.5" />
+                        <X className="h-4 w-4" />
                       </button>
                     )}
                   </div>
 
                   {showDoorKeypad && (
-                    <div className="grid grid-cols-6 gap-1 pt-0.5">
+                    <div className="grid grid-cols-5 gap-1.5 pt-0.5">
                       {['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'].map((d) => (
                         <button
                           key={d}
                           type="button"
                           onClick={() => setDoorPadQuery((prev) => (prev + d).slice(0, 6))}
-                          className="rounded-lg bg-white/10 py-1.5 text-xs font-extrabold text-white hover:bg-cyan-500 hover:text-slate-950 active:scale-95 transition"
+                          className="h-11 rounded-xl bg-white/12 text-sm font-extrabold text-white hover:bg-cyan-500 hover:text-slate-950 active:scale-95 transition"
                         >
                           {d}
                         </button>
@@ -916,9 +919,16 @@ export const VenuePage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setDoorPadQuery((prev) => prev.slice(0, -1))}
-                        className="col-span-2 rounded-lg bg-rose-500/20 py-1.5 text-xs font-bold text-rose-200 hover:bg-rose-500/35 transition"
+                        className="col-span-3 h-11 rounded-xl bg-rose-500/20 text-xs font-extrabold text-rose-200 hover:bg-rose-500/35 active:scale-95 transition"
                       >
-                        ⌫ Back
+                        ⌫ Backspace
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDoorPadQuery('')}
+                        className="col-span-2 h-11 rounded-xl bg-white/10 text-xs font-bold text-slate-200 hover:bg-white/20 active:scale-95 transition"
+                      >
+                        Clear
                       </button>
                     </div>
                   )}
@@ -936,7 +946,7 @@ export const VenuePage: React.FC = () => {
                               {formatLevel(m.level, m.floor_name)}
                             </div>
                           </div>
-                          <div className="flex items-center gap-1 shrink-0">
+                          <div className="flex items-center gap-1.5 shrink-0">
                             <button
                               type="button"
                               onClick={() => {
@@ -952,9 +962,9 @@ export const VenuePage: React.FC = () => {
                                 });
                                 setDoorPadQuery('');
                               }}
-                              className="rounded-lg bg-emerald-500 px-2 py-1 text-[10px] font-extrabold text-slate-950 hover:bg-emerald-400 transition"
+                              className="min-h-[38px] rounded-xl bg-emerald-500 px-2.5 py-1.5 text-[11px] font-extrabold text-slate-950 hover:bg-emerald-400 transition"
                             >
-                              📍 I'm Here
+                              📍 Here
                             </button>
                             <button
                               type="button"
@@ -962,9 +972,9 @@ export const VenuePage: React.FC = () => {
                                 setDoorPadQuery('');
                                 handleNavigateToDestination(m.id, m.name);
                               }}
-                              className="rounded-lg bg-cyan-500/20 px-2 py-1 text-[10px] font-bold text-cyan-200 ring-1 ring-cyan-400/40 hover:bg-cyan-500 hover:text-slate-950 transition"
+                              className="min-h-[38px] rounded-xl bg-cyan-500/20 px-2.5 py-1.5 text-[11px] font-bold text-cyan-200 ring-1 ring-cyan-400/40 hover:bg-cyan-500 hover:text-slate-950 transition"
                             >
-                              🚶 Route
+                              🚶 Go
                             </button>
                           </div>
                         </div>
@@ -1056,8 +1066,8 @@ export const VenuePage: React.FC = () => {
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder={
                         venue.type === 'hospital'
-                          ? 'Search rooms, doctors, or symptoms ("heart doctor", "X-Ray")...'
-                          : 'Search room, Exam USN ("4MT23CS024"), event, or faculty...'
+                          ? 'Room, doctor, or symptom...'
+                          : 'Room, USN ("4MT23CS024"), or staff...'
                       }
                       className="w-full rounded-2xl bg-slate-50 pl-11 pr-10 py-3.5 text-sm font-medium text-slate-900 ring-1 ring-slate-200/90 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     />
@@ -1156,7 +1166,7 @@ export const VenuePage: React.FC = () => {
                           key={eq}
                           type="button"
                           onClick={() => setSearchQuery(eq)}
-                          className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition"
+                          className="min-h-[38px] rounded-full bg-slate-100 px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition"
                         >
                           "{eq}"
                         </button>
@@ -1581,10 +1591,10 @@ export const VenuePage: React.FC = () => {
                       onClick={() =>
                         handleNavigateToDestination(p.target_node_id, p.name)
                       }
-                      className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 shrink-0 transition"
+                      className="inline-flex min-h-[40px] items-center gap-1 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-indigo-500 shrink-0 transition"
                     >
                       Navigate
-                      <ArrowRight className="h-3 w-3" />
+                      <ArrowRight className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>
@@ -1607,12 +1617,12 @@ export const VenuePage: React.FC = () => {
             </div>
           </div>
 
-          {/* Category Filter Chips */}
-          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+          {/* Category Filter Chips (Clean multi-line wrap — zero clipping on narrow phones) */}
+          <div className="flex flex-wrap items-center gap-2 pb-1">
             <button
               type="button"
               onClick={() => setActiveCategory('all')}
-              className={`whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
+              className={`min-h-[40px] whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-bold transition ${
                 activeCategory === 'all'
                   ? 'bg-slate-900 text-white shadow-sm'
                   : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100'
@@ -1625,7 +1635,7 @@ export const VenuePage: React.FC = () => {
                 key={cat.key}
                 type="button"
                 onClick={() => setActiveCategory(cat.key)}
-                className={`whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
+                className={`min-h-[40px] whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-bold transition ${
                   activeCategory === cat.key
                     ? 'bg-indigo-600 text-white shadow-sm'
                     : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100'
@@ -1696,7 +1706,7 @@ export const VenuePage: React.FC = () => {
                       onClick={() =>
                         handleNavigateToDestination(place.id, place.name)
                       }
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-600 transition"
+                      className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-600 transition"
                     >
                       <Navigation className="h-3.5 w-3.5" />
                       Route
@@ -1705,7 +1715,7 @@ export const VenuePage: React.FC = () => {
                       type="button"
                       onClick={() => toggleTripStop(place)}
                       title="Add/Remove from Multi-Stop Visit Checklist"
-                      className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-bold ring-1 transition ${
+                      className={`min-h-[42px] inline-flex items-center gap-1 rounded-xl px-3 py-2 text-xs font-bold ring-1 transition ${
                         inTrip
                           ? 'bg-emerald-600 text-white ring-emerald-600'
                           : 'bg-slate-50 text-slate-700 ring-slate-200 hover:bg-indigo-50 hover:text-indigo-700'
@@ -1737,7 +1747,7 @@ export const VenuePage: React.FC = () => {
 
       {/* MOBILE THUMB-FRIENDLY BOTTOM QUICK ACTION BAR */}
       {tripStops.length === 0 && (
-        <div className="sm:hidden fixed bottom-0 inset-x-0 z-30 border-t border-slate-200 bg-white px-3 pt-2 pb-2.5 safe-bottom shadow-[0_-4px_20px_rgba(15,23,42,0.08)]">
+        <div className="sm:hidden fixed bottom-0 inset-x-0 z-30 border-t border-slate-200 bg-white/98 backdrop-blur-md px-3 pt-2 safe-bottom-bar shadow-[0_-4px_20px_rgba(15,23,42,0.08)]">
           <div className="grid grid-cols-3 gap-2">
             <button
               type="button"
@@ -1746,7 +1756,7 @@ export const VenuePage: React.FC = () => {
                 setDroppedFile(null);
                 setLocateOpen(true);
               }}
-              className="flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-2.5 py-2.5 text-xs font-extrabold text-white shadow-sm active:scale-[0.98]"
+              className="flex h-11 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-2.5 text-xs font-extrabold text-white shadow-sm active:scale-[0.98]"
             >
               <Camera className="h-4 w-4 shrink-0" />
               <span>Snap Spot</span>
@@ -1757,7 +1767,7 @@ export const VenuePage: React.FC = () => {
                 setShowDoorKeypad((prev) => !prev);
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
-              className="flex items-center justify-center gap-1.5 rounded-xl bg-slate-100 px-2.5 py-2.5 text-xs font-extrabold text-slate-800 ring-1 ring-slate-200 active:scale-[0.98]"
+              className="flex h-11 items-center justify-center gap-1.5 rounded-xl bg-slate-100 px-2.5 text-xs font-extrabold text-slate-800 ring-1 ring-slate-200 active:scale-[0.98]"
             >
               <Hash className="h-4 w-4 shrink-0 text-indigo-600" />
               <span>Door #</span>
@@ -1765,7 +1775,7 @@ export const VenuePage: React.FC = () => {
             <button
               type="button"
               onClick={handleEmergencyRoute}
-              className="flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-2.5 py-2.5 text-xs font-extrabold text-white shadow-sm active:scale-[0.98]"
+              className="flex h-11 items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-2.5 text-xs font-extrabold text-white shadow-sm active:scale-[0.98]"
             >
               <Siren className="h-4 w-4 shrink-0" />
               <span>Emergency</span>

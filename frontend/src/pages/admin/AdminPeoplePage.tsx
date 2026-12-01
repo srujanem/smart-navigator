@@ -269,7 +269,7 @@ export const AdminPeoplePage: React.FC = () => {
                       .toUpperCase()}
                   </div>
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                       <h3 className="font-display text-base font-bold text-slate-900 truncate">
                         {person.name}
                       </h3>
@@ -292,7 +292,7 @@ export const AdminPeoplePage: React.FC = () => {
                 </div>
 
                 {/* Inline Live Status Switcher */}
-                <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-100 p-1">
+                <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 rounded-xl bg-slate-100 p-1 w-full lg:w-auto">
                   {STATUS_OPTIONS.map((opt) => {
                     const active = person.status === opt.value;
                     return (
@@ -308,7 +308,7 @@ export const AdminPeoplePage: React.FC = () => {
                                 : person.target_node_id,
                           })
                         }
-                        className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                        className={`min-h-[40px] rounded-lg px-3 py-2 text-xs font-bold transition ${
                           active
                             ? 'bg-slate-900 text-white shadow-sm'
                             : 'text-slate-600 hover:text-slate-900'
@@ -384,11 +384,11 @@ export const AdminPeoplePage: React.FC = () => {
 
       {/* Add Doctor / Staff Modal */}
       {addOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-3xl bg-white p-6 shadow-2xl ring-1 ring-slate-900/10 space-y-5">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/70 p-0 sm:p-4 backdrop-blur-sm">
+          <div className="w-full max-w-lg max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-white p-5 sm:p-6 shadow-2xl ring-1 ring-slate-900/10 space-y-5 safe-bottom-bar">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white">
                   <UserPlus className="h-4 w-4" />
                 </div>
                 <h2 className="font-display text-lg font-extrabold text-slate-900">
@@ -398,7 +398,8 @@ export const AdminPeoplePage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setAddOpen(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-500 hover:bg-slate-200"
+                aria-label="Close modal"
               >
                 <X className="h-4 w-4" />
               </button>

@@ -398,7 +398,7 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl p-2 text-slate-400 hover:bg-white/10 hover:text-white transition"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10 text-slate-200 hover:bg-white/20 hover:text-white transition"
               aria-label="Close modal"
             >
               <X className="h-5 w-5" />
@@ -596,7 +596,7 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
                       const res = await warmupProgressiveWebGpuModel();
                       setWebGpuState(res.ready ? 'ready' : 'unavailable');
                     }}
-                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-extrabold transition ${
+                    className={`inline-flex min-h-[40px] sm:min-h-[32px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-extrabold transition ${
                       webGpuState === 'ready'
                         ? 'bg-emerald-100 text-emerald-800'
                         : 'bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-60'

@@ -104,7 +104,7 @@ export const AdminOverviewPage: React.FC = () => {
       </div>
 
       {/* KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
+      <div className="grid grid-cols-2 xl:grid-cols-5 gap-3 sm:gap-4">
         <div className="card p-5 space-y-2">
           <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-slate-500">
             <span>Total Routes</span>
@@ -518,7 +518,7 @@ export const AdminOverviewPage: React.FC = () => {
           </div>
           <Link
             to="/admin/dataset"
-            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-50 px-3.5 py-2 text-xs font-extrabold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100 transition"
+            className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-indigo-50 px-3.5 py-2 text-xs font-extrabold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100 transition"
           >
             Open Dataset & Print QR Checkpoints →
           </Link>

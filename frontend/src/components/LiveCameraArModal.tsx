@@ -128,21 +128,21 @@ export const LiveCameraArModal: React.FC<LiveCameraArModalProps> = ({
       <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/75 via-transparent to-black/85" />
 
       {/* Top AR HUD Bar */}
-      <div className="relative z-20 p-3.5 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 rounded-full bg-black/80 px-3.5 py-2 ring-1 ring-cyan-400/40 backdrop-blur-md">
+      <div className="relative z-20 p-3.5 safe-top-header flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0 rounded-full bg-black/80 px-3.5 py-2 ring-1 ring-cyan-400/40 backdrop-blur-md">
           <Camera className="h-4 w-4 text-cyan-400 shrink-0" />
-          <div>
-            <div className="text-xs font-extrabold text-white">
-              {camActive ? 'Live Camera AR Wayfinding' : 'AR Wayfinding HUD'}
+          <div className="min-w-0">
+            <div className="text-xs font-extrabold text-white truncate">
+              {camActive ? 'Live Camera AR' : 'AR Wayfinding HUD'}
             </div>
-            <div className="text-[10px] text-cyan-200">
+            <div className="text-[10px] text-cyan-200 truncate">
               {venue.name} · {formatLevel(activeStep.level)}
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <span className="inline-flex items-center gap-1 rounded-full bg-black/80 px-2.5 py-1.5 text-[11px] font-bold text-emerald-300 ring-1 ring-white/20">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="inline-flex min-h-[40px] items-center gap-1 rounded-full bg-black/80 px-2.5 py-1.5 text-xs font-bold text-emerald-300 ring-1 ring-white/20">
             <Compass className="h-3.5 w-3.5" />
             {heading}°
           </span>
@@ -150,7 +150,7 @@ export const LiveCameraArModal: React.FC<LiveCameraArModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close Live AR"
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-black/85 text-white ring-1 ring-white/25 hover:bg-rose-600 transition"
+            className="flex h-10 w-10 items-center justify-center rounded-full bg-black/85 text-white ring-1 ring-white/25 hover:bg-rose-600 transition"
           >
             <X className="h-5 w-5" />
           </button>

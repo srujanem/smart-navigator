@@ -187,7 +187,7 @@ export const AdminLoginPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#070B18] text-white flex flex-col justify-between p-4 sm:p-6 spatial-grid-dark relative overflow-hidden">
+    <div className="min-h-[100dvh] bg-[#070B18] text-white flex flex-col justify-between p-4 sm:p-6 spatial-grid-dark relative overflow-hidden safe-top-header safe-bottom-bar">
       <div className="pointer-events-none absolute -top-32 left-1/3 h-96 w-96 rounded-full bg-cyan-500/15 blur-[130px]" />
       <div className="pointer-events-none absolute bottom-0 right-1/4 h-96 w-96 rounded-full bg-indigo-600/20 blur-[140px]" />
 
@@ -195,7 +195,7 @@ export const AdminLoginPage: React.FC = () => {
       <div className="mx-auto w-full max-w-6xl flex items-center justify-between z-10">
         <Link
           to="/"
-          className="inline-flex items-center gap-2 text-xs font-semibold text-slate-300 hover:text-white transition"
+          className="inline-flex min-h-[40px] items-center gap-2 rounded-xl px-2 text-xs font-semibold text-slate-300 hover:text-white transition"
         >
           <ArrowLeft className="h-4 w-4" />
           Back to Navigator

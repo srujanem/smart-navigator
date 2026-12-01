@@ -64,23 +64,23 @@ export const CorridorWalkVideoModal: React.FC<CorridorWalkVideoModalProps> = ({
   return (
     <div
       onClick={() => !running && onClose()}
-      className="fixed inset-0 !m-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 overflow-y-auto backdrop-blur-md"
+      className="fixed inset-0 !m-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/85 p-0 sm:p-4 overflow-y-auto backdrop-blur-md"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg rounded-3xl bg-white p-5 sm:p-6 text-slate-900 shadow-2xl ring-1 ring-slate-200 space-y-4"
+        className="w-full max-w-lg max-h-[92dvh] overflow-y-auto smooth-scroll rounded-t-3xl sm:rounded-3xl bg-white p-5 sm:p-6 text-slate-900 shadow-2xl ring-1 ring-slate-200 space-y-4 safe-bottom-bar"
       >
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-600 to-cyan-500 text-white shadow">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-600 to-cyan-500 text-white shadow">
               <Film className="h-5 w-5" />
             </div>
-            <div>
-              <h2 className="font-display text-base sm:text-lg font-extrabold text-slate-950">
-                1-Walk Corridor Video Auto-Mapper
+            <div className="min-w-0">
+              <h2 className="font-display text-base sm:text-lg font-extrabold text-slate-950 truncate">
+                1-Walk Video Auto-Mapper
               </h2>
-              <p className="text-xs text-slate-500">
-                {venueName} · Walk down a hallway once to map rooms, door numbers &amp; paths
+              <p className="text-xs text-slate-500 truncate">
+                {venueName} · Walk hallway once to map rooms &amp; paths
               </p>
             </div>
           </div>
@@ -88,7 +88,8 @@ export const CorridorWalkVideoModal: React.FC<CorridorWalkVideoModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100"
+              aria-label="Close video auto-mapper"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600 hover:bg-slate-200"
             >
               <X className="h-5 w-5" />
             </button>

@@ -174,7 +174,7 @@ export const VenuesPage: React.FC = () => {
               )}
             </div>
 
-            <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 py-1">
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 py-1">
               {TYPE_FILTERS.map((f) => {
                 const active = typeFilter === f.key;
                 return (
@@ -182,7 +182,7 @@ export const VenuesPage: React.FC = () => {
                     key={f.key}
                     type="button"
                     onClick={() => setTypeFilter(f.key)}
-                    className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                    className={`inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
                       active
                         ? 'bg-gradient-to-r from-cyan-500 to-indigo-600 text-white shadow-md'
                         : 'bg-white/[0.06] text-slate-300 ring-1 ring-white/10 hover:bg-white/[0.12] hover:text-white'

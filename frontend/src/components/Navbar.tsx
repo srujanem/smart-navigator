@@ -18,7 +18,7 @@ export const Navbar: React.FC<NavbarProps> = ({ variant = 'dark' }) => {
 
   return (
     <header
-      className={`sticky top-0 z-40 transition-colors ${
+      className={`sticky top-0 z-40 safe-top-header transition-colors ${
         isDark
           ? 'bg-[#070B18] sm:bg-[#070B18]/85 sm:backdrop-blur-xl border-b border-white/[0.08] text-white'
           : 'bg-white sm:bg-white/90 sm:backdrop-blur-xl border-b border-slate-200/80 text-slate-900'
@@ -158,11 +158,11 @@ export const Navbar: React.FC<NavbarProps> = ({ variant = 'dark' }) => {
         </div>
 
         {/* Mobile / Tablet Menu Toggle */}
-        <div className="flex items-center gap-1.5 lg:hidden">
+        <div className="flex items-center gap-2 lg:hidden">
           <button
             type="button"
             onClick={toggleSeniorMode}
-            className={`rounded-lg px-2 py-1.5 text-xs font-bold ${
+            className={`inline-flex min-h-[40px] min-w-[44px] items-center justify-center rounded-xl px-3 text-xs font-extrabold transition ${
               seniorMode
                 ? 'bg-amber-400 text-slate-950'
                 : isDark
@@ -176,8 +176,8 @@ export const Navbar: React.FC<NavbarProps> = ({ variant = 'dark' }) => {
           <button
             type="button"
             onClick={() => setMobileOpen((v) => !v)}
-            className={`rounded-lg p-2 ${
-              isDark ? 'text-slate-300 hover:bg-white/10' : 'text-slate-600 hover:bg-slate-100'
+            className={`inline-flex h-10 w-10 items-center justify-center rounded-xl transition ${
+              isDark ? 'text-slate-200 bg-white/10 hover:bg-white/15' : 'text-slate-700 bg-slate-100 hover:bg-slate-200'
             }`}
             aria-label="Toggle Menu"
           >
@@ -191,43 +191,43 @@ export const Navbar: React.FC<NavbarProps> = ({ variant = 'dark' }) => {
         <div
           className={`lg:hidden border-t px-4 py-4 space-y-2 ${
             isDark
-              ? 'border-white/10 bg-[#070B18]/95 text-white'
+              ? 'border-white/10 bg-[#070B18]/98 text-white'
               : 'border-slate-200 bg-white text-slate-900'
           }`}
         >
           <Link
             to="/venues"
             onClick={() => setMobileOpen(false)}
-            className="block rounded-lg px-3 py-2 text-sm font-semibold hover:bg-cyan-500/10"
+            className="flex min-h-[44px] items-center rounded-xl px-3.5 py-2.5 text-sm font-semibold hover:bg-cyan-500/10"
           >
             Explore Live Venues
           </Link>
           <Link
             to="/admin/map-editor"
             onClick={() => setMobileOpen(false)}
-            className="block rounded-lg px-3 py-2 text-sm font-medium opacity-80 hover:opacity-100"
+            className="flex min-h-[44px] items-center rounded-xl px-3.5 py-2.5 text-sm font-medium opacity-85 hover:opacity-100"
           >
             Create & Upload Your Own Map
           </Link>
           <a
             href="/#how-it-works"
             onClick={() => setMobileOpen(false)}
-            className="block rounded-lg px-3 py-2 text-sm font-medium opacity-80 hover:opacity-100"
+            className="flex min-h-[44px] items-center rounded-xl px-3.5 py-2.5 text-sm font-medium opacity-85 hover:opacity-100"
           >
             How It Works
           </a>
-          <div className="pt-2 flex gap-2">
+          <div className="pt-2 grid grid-cols-2 gap-2">
             <Link
               to={studioUser ? '/admin/profile' : '/admin/login?mode=register'}
               onClick={() => setMobileOpen(false)}
-              className="flex-1 text-center rounded-xl py-2.5 text-xs font-semibold ring-1 ring-slate-400/30"
+              className="flex min-h-[44px] items-center justify-center text-center rounded-xl px-3 py-2.5 text-xs font-bold ring-1 ring-slate-400/35"
             >
-              {studioUser ? `${studioUser.name} (Studio)` : 'Uploader Sign Up / Login'}
+              {studioUser ? `${studioUser.name} (Studio)` : 'Studio Login'}
             </Link>
             <Link
               to="/venues"
               onClick={() => setMobileOpen(false)}
-              className="flex-1 text-center rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 py-2.5 text-xs font-semibold text-white"
+              className="flex min-h-[44px] items-center justify-center text-center rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-3 py-2.5 text-xs font-extrabold text-white"
             >
               Explore Venues
             </Link>

@@ -535,12 +535,13 @@ export const AdminDatasetPage: React.FC = () => {
     <div className="space-y-4 pb-12">
       {/* Non-blocking Toast Banner */}
       {toast && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 max-w-sm w-[calc(100%-1.5rem)] rounded-2xl bg-slate-950 px-4 py-3 text-xs font-extrabold text-emerald-300 ring-1 ring-emerald-400/50 shadow-2xl flex items-center justify-between gap-2">
+        <div className="fixed bottom-20 sm:bottom-4 left-1/2 -translate-x-1/2 z-40 max-w-sm w-[calc(100%-1.5rem)] rounded-2xl bg-slate-950 px-4 py-3 text-xs font-extrabold text-emerald-300 ring-1 ring-emerald-400/50 shadow-2xl flex items-center justify-between gap-2">
           <span className="truncate">✅ {toast}</span>
           <button
             type="button"
             onClick={() => setToast(null)}
-            className="text-slate-400 hover:text-white shrink-0"
+            className="flex h-8 w-8 items-center justify-center text-slate-400 hover:text-white shrink-0"
+            aria-label="Dismiss toast"
           >
             <X className="h-4 w-4" />
           </button>
@@ -572,7 +573,7 @@ export const AdminDatasetPage: React.FC = () => {
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto">
             <input
               ref={importPackageRef}
               type="file"
@@ -586,54 +587,54 @@ export const AdminDatasetPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setCloudModalOpen(true)}
-              className="inline-flex items-center gap-1 rounded-xl bg-cyan-500/15 px-2.5 py-2 text-[11px] font-bold text-cyan-200 ring-1 ring-cyan-400/35 hover:bg-cyan-500/25 transition"
+              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-cyan-500/15 px-3 py-2 text-xs font-bold text-cyan-200 ring-1 ring-cyan-400/35 hover:bg-cyan-500/25 transition"
               title="Configure Cloud Sync across all devices"
             >
-              <Cloud className="h-3.5 w-3.5 text-cyan-300" />
+              <Cloud className="h-3.5 w-3.5 text-cyan-300 shrink-0" />
               <span>Cloud Sync</span>
             </button>
             <button
               type="button"
               onClick={() => setExamModalOpen(true)}
-              className="inline-flex items-center gap-1 rounded-xl bg-indigo-500/20 px-2.5 py-2 text-[11px] font-bold text-indigo-200 ring-1 ring-indigo-400/35 hover:bg-indigo-500/30 transition"
+              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-indigo-500/20 px-3 py-2 text-xs font-bold text-indigo-200 ring-1 ring-indigo-400/35 hover:bg-indigo-500/30 transition"
               title="Upload Exam USN or Event Hall CSV mapping"
             >
-              <GraduationCap className="h-3.5 w-3.5 text-indigo-300" />
+              <GraduationCap className="h-3.5 w-3.5 text-indigo-300 shrink-0" />
               <span>Exams / USN</span>
             </button>
             <button
               type="button"
               onClick={() => setQrModalOpen(true)}
-              className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-2.5 py-2 text-[11px] font-bold text-slate-200 ring-1 ring-white/15 hover:bg-white/15 transition"
+              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-slate-200 ring-1 ring-white/15 hover:bg-white/15 transition"
               title="Generate Printable Wall QR Stickers"
             >
-              <QrCode className="h-3.5 w-3.5 text-emerald-300" />
+              <QrCode className="h-3.5 w-3.5 text-emerald-300 shrink-0" />
               <span>QR Sheet</span>
             </button>
             <button
               type="button"
               onClick={() => void exportVenuePackage(selectedSlug)}
-              className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-2.5 py-2 text-[11px] font-bold text-slate-200 ring-1 ring-white/15 hover:bg-white/15 transition"
+              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-slate-200 ring-1 ring-white/15 hover:bg-white/15 transition"
               title="Export portable venue file"
             >
-              <Download className="h-3.5 w-3.5" />
+              <Download className="h-3.5 w-3.5 shrink-0" />
               <span>Export</span>
             </button>
             <button
               type="button"
               onClick={() => importPackageRef.current?.click()}
-              className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-2.5 py-2 text-[11px] font-bold text-slate-200 ring-1 ring-white/15 hover:bg-white/15 transition"
+              className="col-span-2 sm:col-span-1 inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-slate-200 ring-1 ring-white/15 hover:bg-white/15 transition"
               title="Import a venue package"
             >
-              <FolderUp className="h-3.5 w-3.5" />
-              <span>Import</span>
+              <FolderUp className="h-3.5 w-3.5 shrink-0" />
+              <span>Import Package</span>
             </button>
             <button
               type="button"
               onClick={() => void handleFinalPublishVenue()}
-              className="inline-flex items-center gap-1.5 rounded-2xl bg-gradient-to-r from-emerald-400 to-cyan-400 px-4 py-2 text-xs font-black text-slate-950 shadow-lg hover:brightness-105 active:scale-95 transition"
+              className="col-span-2 sm:col-span-1 inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-2xl bg-gradient-to-r from-emerald-400 to-cyan-400 px-4 py-2.5 text-xs font-black text-slate-950 shadow-lg hover:brightness-105 active:scale-95 transition"
             >
-              <Rocket className="h-4 w-4" />
+              <Rocket className="h-4 w-4 shrink-0" />
               <span>{step3Done ? 'Update Venue' : 'Publish Live'}</span>
             </button>
           </div>
@@ -698,7 +699,7 @@ export const AdminDatasetPage: React.FC = () => {
           </div>
 
           {/* 1-Tap Bulk Auto-Importer + 1-Walk Corridor Video Auto-Mapper */}
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
             <input
               ref={bulkPhotosRef}
               type="file"
@@ -714,20 +715,20 @@ export const AdminDatasetPage: React.FC = () => {
               type="button"
               disabled={Boolean(busyBulk)}
               onClick={() => setWalkVideoModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-50 px-3 py-1.5 text-[11px] font-extrabold text-indigo-800 ring-1 ring-indigo-200 hover:bg-indigo-100 transition"
+              className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-indigo-50 px-3.5 py-2 text-xs font-extrabold text-indigo-800 ring-1 ring-indigo-200 hover:bg-indigo-100 transition"
               title="Record or upload a single hallway walk video to auto-map rooms & door numbers!"
             >
-              <Film className="h-3.5 w-3.5 text-indigo-600" />
+              <Film className="h-4 w-4 text-indigo-600 shrink-0" />
               <span>1-Walk Video Auto-Map</span>
             </button>
             <button
               type="button"
               disabled={Boolean(busyBulk)}
               onClick={() => bulkPhotosRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-1.5 text-[11px] font-extrabold text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100 transition"
+              className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-emerald-50 px-3.5 py-2 text-xs font-extrabold text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100 transition"
               title="Pick multiple room photos at once — creates rooms automatically from filenames!"
             >
-              <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
+              <Sparkles className="h-4 w-4 text-emerald-600 shrink-0" />
               <span>Bulk Upload Room Photos</span>
             </button>
           </div>
@@ -776,7 +777,7 @@ export const AdminDatasetPage: React.FC = () => {
                 type="button"
                 disabled={addingFloorQuick}
                 onClick={() => void handleQuickAddNextFloor()}
-                className="shrink-0 inline-flex items-center gap-1 rounded-xl bg-cyan-50 px-2.5 py-2.5 text-xs font-extrabold text-cyan-800 ring-1 ring-cyan-200 hover:bg-cyan-100"
+                className="shrink-0 inline-flex min-h-[44px] items-center justify-center gap-1 rounded-xl bg-cyan-50 px-3 py-2.5 text-xs font-extrabold text-cyan-800 ring-1 ring-cyan-200 hover:bg-cyan-100"
                 title="Add next floor (1st Floor, 2nd Floor...)"
               >
                 <Layers className="h-3.5 w-3.5" />
@@ -828,7 +829,7 @@ export const AdminDatasetPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => addRoomFileRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-2 text-xs font-extrabold text-slate-800 ring-1 ring-slate-200 hover:bg-slate-200 transition"
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-100 px-3.5 py-2.5 text-xs font-extrabold text-slate-800 ring-1 ring-slate-200 hover:bg-slate-200 transition"
               >
                 <ImageIcon className="h-4 w-4 text-indigo-600" />
                 <span>
@@ -839,7 +840,7 @@ export const AdminDatasetPage: React.FC = () => {
               </button>
 
               {newRoomFiles.length >= 2 && (
-                <label className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-50 px-3 py-2 text-xs font-extrabold text-cyan-900 ring-1 ring-cyan-200 cursor-pointer">
+                <label className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-cyan-50 px-3 py-2 text-xs font-extrabold text-cyan-900 ring-1 ring-cyan-200 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={stitchNewRoomAs360}
@@ -854,7 +855,7 @@ export const AdminDatasetPage: React.FC = () => {
             <button
               type="submit"
               disabled={addingRoom || !newRoomName.trim()}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-extrabold text-white shadow hover:bg-indigo-500 disabled:opacity-50 active:scale-95 transition"
+              className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-extrabold text-white shadow hover:bg-indigo-500 disabled:opacity-50 active:scale-95 transition"
             >
               {addingRoom ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -949,7 +950,7 @@ export const AdminDatasetPage: React.FC = () => {
                   key={tab.id}
                   type="button"
                   onClick={() => setFilterMode(tab.id)}
-                  className={`flex-1 sm:flex-none rounded-xl px-3 py-1.5 text-xs font-extrabold whitespace-nowrap transition ${
+                  className={`flex-1 sm:flex-none min-h-[40px] rounded-xl px-2.5 sm:px-3 py-2 text-xs font-extrabold whitespace-nowrap transition ${
                     filterMode === tab.id
                       ? 'bg-slate-900 text-white shadow'
                       : 'text-slate-600 hover:bg-slate-100'
@@ -1001,10 +1002,11 @@ export const AdminDatasetPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => void handleDeleteRoom(rm)}
-                        className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition"
+                        className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition"
                         title={`Delete ${rm.name}`}
+                        aria-label={`Delete ${rm.name}`}
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Trash2 className="h-4 w-4" />
                       </button>
                     )}
                   </div>
@@ -1168,13 +1170,13 @@ export const AdminDatasetPage: React.FC = () => {
                     type="button"
                     disabled={Boolean(activeUpload)}
                     onClick={() => setCameraRoom(rm)}
-                    className="inline-flex items-center justify-center gap-1 rounded-xl bg-emerald-600 px-2 py-2.5 text-[11px] font-extrabold text-white shadow-sm hover:bg-emerald-500 active:scale-95 transition"
+                    className="min-h-[44px] inline-flex items-center justify-center gap-1 rounded-xl bg-emerald-600 px-2 py-2.5 text-[11px] font-extrabold text-white shadow-sm hover:bg-emerald-500 active:scale-95 transition"
                   >
                     <Camera className="h-3.5 w-3.5 shrink-0" />
                     <span>Camera</span>
                   </button>
 
-                  <label className="cursor-pointer inline-flex items-center justify-center gap-1 rounded-xl bg-indigo-600 px-2 py-2.5 text-[11px] font-extrabold text-white shadow-sm hover:bg-indigo-500 active:scale-95 transition">
+                  <label className="cursor-pointer min-h-[44px] inline-flex items-center justify-center gap-1 rounded-xl bg-indigo-600 px-2 py-2.5 text-[11px] font-extrabold text-white shadow-sm hover:bg-indigo-500 active:scale-95 transition">
                     <Upload className="h-3.5 w-3.5 shrink-0" />
                     <span>+ Photo</span>
                     <input
@@ -1192,7 +1194,7 @@ export const AdminDatasetPage: React.FC = () => {
                   </label>
 
                   <label
-                    className="cursor-pointer inline-flex items-center justify-center gap-1 rounded-xl bg-cyan-50 px-2 py-2.5 text-[11px] font-extrabold text-cyan-900 ring-1 ring-cyan-200 hover:bg-cyan-100 active:scale-95 transition"
+                    className="cursor-pointer min-h-[44px] inline-flex items-center justify-center gap-1 rounded-xl bg-cyan-50 px-2 py-2.5 text-[11px] font-extrabold text-cyan-900 ring-1 ring-cyan-200 hover:bg-cyan-100 active:scale-95 transition"
                     title="Select 2 to 8 wall photos to stitch into one seamless 360° panorama"
                   >
                     <Sparkles className="h-3.5 w-3.5 text-cyan-600 shrink-0" />
@@ -1221,22 +1223,22 @@ export const AdminDatasetPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setHotspotRoom(rm)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-1 text-[10px] font-extrabold text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100 transition"
+                        className="min-h-[38px] inline-flex items-center gap-1 rounded-xl bg-emerald-50 px-2.5 py-1.5 text-[11px] font-extrabold text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100 transition"
                         title="Tap doors inside this photo to create clickable Street View portals"
                       >
-                        <MousePointerClick className="h-3 w-3 text-emerald-600" />
-                        <span>Link Door Hotspots</span>
+                        <MousePointerClick className="h-3.5 w-3.5 text-emerald-600" />
+                        <span>Door Hotspots</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => setExpandedRoomId(isExpanded ? null : rm.node_id)}
-                        className="flex items-center justify-end gap-1 text-[11px] font-bold text-slate-600 hover:text-slate-950 py-1"
+                        className="min-h-[38px] flex items-center justify-end gap-1 rounded-xl px-2 text-xs font-bold text-slate-600 hover:text-slate-950"
                       >
                         <span>Manage ({rm.photos.length})</span>
                         {isExpanded ? (
-                          <ChevronUp className="h-3.5 w-3.5" />
+                          <ChevronUp className="h-4 w-4" />
                         ) : (
-                          <ChevronDown className="h-3.5 w-3.5" />
+                          <ChevronDown className="h-4 w-4" />
                         )}
                       </button>
                     </div>

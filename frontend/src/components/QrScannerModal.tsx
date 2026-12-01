@@ -150,26 +150,26 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 !m-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-md"
+      className="fixed inset-0 !m-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/85 p-0 sm:p-4 backdrop-blur-md"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md overflow-hidden rounded-3xl bg-[#0B1226] text-white shadow-2xl ring-1 ring-white/15 space-y-4 p-5"
+        className="w-full max-w-md max-h-[92dvh] overflow-y-auto smooth-scroll rounded-t-3xl sm:rounded-3xl bg-[#0B1226] text-white shadow-2xl ring-1 ring-white/15 space-y-4 p-4 sm:p-5 safe-bottom-bar"
       >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/40">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/40">
               <QrCode className="h-5 w-5" />
             </div>
-            <div>
-              <h2 className="font-display text-base font-extrabold">Scan Door QR Sticker</h2>
-              <p className="text-[11px] text-slate-400">{venueName} · Instant zero-typing lock</p>
+            <div className="min-w-0">
+              <h2 className="font-display text-base font-extrabold truncate">Scan Door QR Sticker</h2>
+              <p className="text-[11px] text-slate-400 truncate">{venueName} · Instant zero-typing lock</p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-xl p-2 text-slate-400 hover:bg-white/10 hover:text-white"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10 text-slate-200 hover:bg-white/20 hover:text-white"
             aria-label="Close QR scanner"
           >
             <X className="h-5 w-5" />
@@ -202,8 +202,8 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-2 rounded-xl bg-white/[0.06] px-3.5 py-2.5 text-xs text-cyan-200 ring-1 ring-white/10">
-          <span className="truncate">{statusMsg}</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white/[0.06] px-3.5 py-2.5 text-xs text-cyan-200 ring-1 ring-white/10">
+          <span className="leading-snug flex-1 min-w-[160px]">{statusMsg}</span>
           <input
             ref={fileInputRef}
             type="file"
@@ -217,20 +217,20 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-white/15 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/25"
+            className="shrink-0 inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-white/15 px-3 py-2 text-xs font-bold text-white hover:bg-white/25"
           >
-            <ImageIcon className="h-3.5 w-3.5 text-cyan-300" />
+            <ImageIcon className="h-4 w-4 text-cyan-300" />
             <span>QR Photo</span>
           </button>
         </div>
 
         {/* Quick Tap Fallback Room List */}
         {nodes.length > 0 && (
-          <div className="space-y-1.5 pt-1 border-t border-white/10">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+          <div className="space-y-2 pt-1 border-t border-white/10">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
               Or tap nearest doorway directly:
             </div>
-            <div className="max-h-32 overflow-y-auto grid grid-cols-2 gap-1.5 pr-1 thin-scrollbar">
+            <div className="max-h-44 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2 pr-1 thin-scrollbar smooth-scroll">
               {nodes
                 .filter((n) => n.is_place)
                 .slice(0, 12)
@@ -243,11 +243,11 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
                       onDetectedRoom(n);
                       onClose();
                     }}
-                    className="flex items-center gap-1.5 rounded-xl bg-white/[0.06] px-2.5 py-2 text-left text-xs font-bold text-slate-200 hover:bg-emerald-500/20 hover:text-emerald-200 ring-1 ring-white/10 truncate transition"
+                    className="flex min-h-[44px] items-center gap-2 rounded-xl bg-white/[0.07] px-3 py-2.5 text-left text-xs font-bold text-slate-100 hover:bg-emerald-500/20 hover:text-emerald-200 ring-1 ring-white/10 transition"
                   >
-                    <MapPin className="h-3 w-3 text-emerald-400 shrink-0" />
+                    <MapPin className="h-4 w-4 text-emerald-400 shrink-0" />
                     <span className="truncate">
-                      {n.name} ({formatLevel(n.level)})
+                      {n.name} · {formatLevel(n.level)}
                     </span>
                   </button>
                 ))}

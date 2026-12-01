@@ -323,7 +323,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             : 'border-slate-200/80 bg-white/90 backdrop-blur-md'
         }`}
       >
-        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           {levels.map((lvl) => {
             const active = lvl === selectedLevel;
             return (
@@ -331,7 +331,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
                 key={lvl}
                 type="button"
                 onClick={() => onChangeLevel?.(lvl)}
-                className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                className={`min-h-[40px] sm:min-h-[32px] rounded-xl px-3 py-1.5 text-xs font-bold whitespace-nowrap transition ${
                   active
                     ? 'bg-gradient-to-r from-cyan-500 to-indigo-600 text-white shadow-sm'
                     : dark
@@ -345,12 +345,12 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
           })}
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
           {!isEditing && (
             <button
               type="button"
               onClick={() => setMobilePanUnlocked((v) => !v)}
-              className={`sm:hidden rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+              className={`sm:hidden min-h-[40px] rounded-xl px-3 py-1.5 text-xs font-bold whitespace-nowrap transition ${
                 allowSingleTouchPan
                   ? 'bg-cyan-500 text-slate-950'
                   : dark
@@ -363,37 +363,40 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             </button>
           )}
           {isEditing && cursorWorld && (
-            <span className="mr-2 rounded-md bg-slate-900/80 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
+            <span className="hidden sm:inline mr-2 rounded-md bg-slate-900/80 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
               x:{cursorWorld.x.toFixed(1)}, y:{cursorWorld.y.toFixed(1)}
             </span>
           )}
           <button
             type="button"
             onClick={() => setZoom((z) => Math.min(3.4, +(z + 0.25).toFixed(2)))}
-            className={`rounded-lg p-1.5 transition ${
-              dark ? 'hover:bg-white/10 text-slate-300' : 'hover:bg-slate-100 text-slate-600'
+            className={`flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-xl transition ${
+              dark ? 'bg-white/[0.06] hover:bg-white/10 text-slate-200' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
             }`}
             title="Zoom in"
+            aria-label="Zoom in"
           >
             <ZoomIn className="h-4 w-4" />
           </button>
           <button
             type="button"
             onClick={() => setZoom((z) => Math.max(0.65, +(z - 0.25).toFixed(2)))}
-            className={`rounded-lg p-1.5 transition ${
-              dark ? 'hover:bg-white/10 text-slate-300' : 'hover:bg-slate-100 text-slate-600'
+            className={`flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-xl transition ${
+              dark ? 'bg-white/[0.06] hover:bg-white/10 text-slate-200' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
             }`}
             title="Zoom out"
+            aria-label="Zoom out"
           >
             <ZoomOut className="h-4 w-4" />
           </button>
           <button
             type="button"
             onClick={resetView}
-            className={`rounded-lg p-1.5 transition ${
-              dark ? 'hover:bg-white/10 text-slate-300' : 'hover:bg-slate-100 text-slate-600'
+            className={`flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-xl transition ${
+              dark ? 'bg-white/[0.06] hover:bg-white/10 text-slate-200' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
             }`}
             title="Reset view"
+            aria-label="Reset view"
           >
             <Maximize2 className="h-4 w-4" />
           </button>

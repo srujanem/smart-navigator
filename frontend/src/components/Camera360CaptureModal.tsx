@@ -525,11 +525,11 @@ export const Camera360CaptureModal: React.FC<Camera360CaptureModalProps> = ({
       <div className="pointer-events-none absolute inset-x-0 bottom-0 h-56 z-10 bg-gradient-to-t from-black/95 via-black/65 to-transparent" />
 
       {/* 2. TOP BAR (z-40 SO CLOSE BUTTON IS ALWAYS ACCESSIBLE!) */}
-      <div className="absolute top-3 inset-x-3 z-40 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0 rounded-full bg-black/80 px-3.5 py-2 ring-1 ring-white/20">
+      <div className="absolute top-3 inset-x-3 z-40 safe-top-header flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0 flex-1 rounded-full bg-black/80 px-3 py-2 ring-1 ring-white/20">
           <span className="h-2.5 w-2.5 rounded-full bg-emerald-400 shrink-0" />
           <div className="min-w-0">
-            <div className="text-xs font-extrabold text-white truncate max-w-[155px] sm:max-w-xs">
+            <div className="text-xs font-extrabold text-white truncate">
               {targetLabel}
             </div>
             <div className="text-[10px] text-slate-300 truncate">{venueName}</div>
@@ -542,29 +542,32 @@ export const Camera360CaptureModal: React.FC<Camera360CaptureModalProps> = ({
               <button
                 type="button"
                 onClick={() => nativePhotoInputRef.current?.click()}
-                className="inline-flex items-center gap-1 rounded-full bg-amber-400 px-3 py-2 text-[11px] font-black text-slate-950 shadow"
+                className="inline-flex h-10 items-center gap-1 rounded-full bg-amber-400 px-3 text-xs font-black text-slate-950 shadow"
                 title="Open native phone camera app"
               >
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>Phone Cam</span>
+                <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                <span className="sm:hidden">Cam</span>
+                <span className="hidden sm:inline">Phone Cam</span>
               </button>
               <button
                 type="button"
                 onClick={() => void toggleTorch()}
-                className={`flex h-9 w-9 items-center justify-center rounded-full ring-1 transition ${
+                className={`flex h-10 w-10 items-center justify-center rounded-full ring-1 transition ${
                   torchOn
                     ? 'bg-amber-400 text-slate-950 ring-amber-200'
                     : 'bg-black/80 text-white ring-white/20'
                 }`}
                 title="Flashlight"
+                aria-label="Toggle flashlight"
               >
                 <Zap className="h-4 w-4" />
               </button>
               <button
                 type="button"
                 onClick={() => setFacingMode((m) => (m === 'environment' ? 'user' : 'environment'))}
-                className="flex h-9 w-9 items-center justify-center rounded-full bg-black/80 text-white ring-1 ring-white/20"
+                className="flex h-10 w-10 items-center justify-center rounded-full bg-black/80 text-white ring-1 ring-white/20"
                 title="Flip Camera"
+                aria-label="Flip camera"
               >
                 <FlipHorizontal className="h-4 w-4" />
               </button>
@@ -574,7 +577,7 @@ export const Camera360CaptureModal: React.FC<Camera360CaptureModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close Camera"
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-black/85 text-white ring-1 ring-white/25 hover:bg-rose-600 transition"
+            className="flex h-10 w-10 items-center justify-center rounded-full bg-black/85 text-white ring-1 ring-white/25 hover:bg-rose-600 transition"
             title="Close Camera"
           >
             <X className="h-5 w-5" />
