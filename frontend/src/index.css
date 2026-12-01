@@ -18,12 +18,6 @@ html {
 
 /* Prevent unwanted auto-zoom on mobile when focusing inputs/selects & ensure 44px phone ergonomics */
 @media (max-width: 767px) {
-  input:not([type="checkbox"]):not([type="radio"]),
-  select,
-  textarea {
-    font-size: 16px !important;
-  }
-
   .btn,
   .btn-primary,
   .btn-indigo,
@@ -375,4 +369,13 @@ body {
   background-image: linear-gradient(rgba(34, 211, 238, 0.14) 1px, transparent 1px),
     linear-gradient(90deg, rgba(34, 211, 238, 0.14) 1px, transparent 1px);
   background-size: 20px 20px;
+}
+
+/* Guaranteed final-cascade 16px mobile input/select font-size to prevent iOS Safari focus zoom */
+@media (max-width: 767px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
 }

@@ -1512,7 +1512,7 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
 
       {/* FIXED ANCHOR INSPECTOR PANEL & LANDMARK CAROUSEL (Never overlaps 3D scene) */}
       {inspectedNode && (
-        <div className="absolute bottom-3 right-3 sm:bottom-4 sm:right-4 z-20 w-[calc(100%-1.5rem)] sm:w-80 rounded-2xl bg-slate-950/92 p-3 text-white ring-1 ring-white/20 shadow-2xl backdrop-blur-xl transition-all">
+        <div className="absolute bottom-3 right-3 sm:bottom-4 sm:right-4 z-20 w-[calc(100%-1.5rem)] sm:w-80 rounded-2xl bg-slate-950/95 p-3 text-white ring-1 ring-white/20 shadow-2xl backdrop-blur-xl transition-all">
           <div className="flex items-center justify-between mb-2">
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="h-2 w-2 rounded-full bg-cyan-400 shrink-0 animate-pulse" />

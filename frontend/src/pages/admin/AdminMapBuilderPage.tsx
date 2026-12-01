@@ -850,7 +850,7 @@ export const AdminMapBuilderPage: React.FC = () => {
         } lg:flex card p-3.5 sm:p-4 flex-wrap items-center justify-between gap-3`}
       >
         <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
-          {/* Building Selector */}
+          {/* Building Selector (Full-width single-line select on phones, buttons neatly paired beneath) */}
           <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
             <Building2 className="h-4 w-4 text-indigo-600 shrink-0 hidden sm:block" />
             <select
@@ -860,7 +860,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                 setSelectedBuildingId(e.target.value);
                 if (b && b.floors[0]) setSelectedLevel(b.floors[0].level);
               }}
-              className="flex-1 sm:flex-none min-w-0 min-h-[40px] rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-900 ring-1 ring-slate-200"
+              className="w-full sm:w-auto min-w-0 min-h-[40px] rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-900 ring-1 ring-slate-200"
             >
               {venue.buildings.map((b) => (
                 <option key={b.id} value={b.id}>
@@ -874,7 +874,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                 setShowEditBuilding((v) => !v);
                 setShowAddBuilding(false);
               }}
-              className="inline-flex min-h-[40px] items-center gap-1 rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-200"
+              className="flex-1 sm:flex-none inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-200"
               title="Edit building name & dimensions"
             >
               <Pencil className="h-3.5 w-3.5" />
@@ -886,7 +886,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                 setShowAddBuilding((v) => !v);
                 setShowEditBuilding(false);
               }}
-              className="min-h-[40px] rounded-xl bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100"
+              className="flex-1 sm:flex-none min-h-[40px] inline-flex items-center justify-center rounded-xl bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100"
             >
               + Building
             </button>

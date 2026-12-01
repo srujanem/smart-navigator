@@ -191,7 +191,7 @@ export const Navbar: React.FC<NavbarProps> = ({ variant = 'dark' }) => {
         <div
           className={`lg:hidden border-t px-4 py-4 space-y-2 ${
             isDark
-              ? 'border-white/10 bg-[#070B18]/98 text-white'
+              ? 'border-white/10 bg-[#070B18] text-white'
               : 'border-slate-200 bg-white text-slate-900'
           }`}
         >

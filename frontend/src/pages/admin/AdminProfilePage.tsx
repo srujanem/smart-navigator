@@ -557,7 +557,7 @@ export const AdminProfilePage: React.FC = () => {
               type="button"
               disabled={revoking}
               onClick={() => void handleRevokeSessions()}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-rose-50 px-4 py-2.5 text-xs font-extrabold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-600 hover:text-white transition"
+              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-rose-50 px-4 py-2.5 text-xs font-extrabold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-600 hover:text-white transition"
             >
               {revoking ? (
                 <Loader2 className="h-4 w-4 animate-spin" />

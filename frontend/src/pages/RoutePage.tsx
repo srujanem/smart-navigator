@@ -2507,7 +2507,7 @@ export const RoutePage: React.FC = () => {
         {route && activeStep && (
           <aside
             aria-label="Mobile Navigation Controls"
-            className="lg:hidden fixed bottom-0 inset-x-0 z-40 border-t border-white/15 bg-[#070B18]/98 px-3.5 pt-2 backdrop-blur-xl text-white shadow-[0_-10px_35px_rgba(0,0,0,0.6)] safe-bottom-bar"
+            className="lg:hidden fixed bottom-0 inset-x-0 z-40 border-t border-white/15 bg-[#070B18] px-3.5 pt-2 text-white shadow-[0_-10px_35px_rgba(0,0,0,0.65)] safe-bottom-bar"
           >
             <div className="mx-auto max-w-md space-y-2">
               {/* Active Step Mini Bar */}
@@ -2838,7 +2838,7 @@ export const RoutePage: React.FC = () => {
       {helpCardOpen && (
         <div
           onClick={() => setHelpCardOpen(false)}
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/92 p-0 sm:p-4 backdrop-blur-lg"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/90 p-0 sm:p-4 backdrop-blur-lg"
         >
           <div
             onClick={(e) => e.stopPropagation()}

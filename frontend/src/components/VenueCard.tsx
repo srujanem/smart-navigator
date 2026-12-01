@@ -399,7 +399,7 @@ export const VenueCard: React.FC<VenueCardProps> = ({ venue, dark = false }) => 
             </h3>
           </div>
           {venue.owner_name && (
-            <span className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-white/12 backdrop-blur-md px-2 py-0.5 text-[10px] font-bold text-cyan-200 ring-1 ring-white/20">
+            <span className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-white/15 backdrop-blur-md px-2 py-0.5 text-[10px] font-bold text-cyan-200 ring-1 ring-white/20">
               <ShieldCheck className="h-3 w-3 text-emerald-400" />
               {venue.owner_name}
             </span>

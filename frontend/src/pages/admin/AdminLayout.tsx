@@ -275,7 +275,7 @@ export const AdminLayout: React.FC = () => {
                     value={selectedSlug}
                     onChange={(e) => setSelectedSlug(e.target.value)}
                     aria-label="Select your campus"
-                    className="min-h-[40px] min-w-0 max-w-[140px] sm:max-w-xs truncate rounded-xl bg-[#0F172A] px-2.5 py-1.5 text-xs sm:text-sm font-extrabold text-white ring-1 ring-white/20 focus:outline-none focus:ring-2 focus:ring-cyan-400"
+                    className="h-10 min-w-0 max-w-[140px] sm:max-w-xs truncate rounded-xl bg-[#0F172A] px-2.5 py-0 text-sm font-extrabold leading-normal text-white ring-1 ring-white/20 focus:outline-none focus:ring-2 focus:ring-cyan-400"
                   >
                     {venues.map((v) => (
                       <option key={v.slug} value={v.slug}>
@@ -408,7 +408,7 @@ export const AdminLayout: React.FC = () => {
         {selectedSlug && (
           <nav
             aria-label="Admin Studio Mobile Navigation"
-            className="sm:hidden fixed bottom-0 inset-x-0 z-40 border-t border-white/15 bg-[#070B18]/98 backdrop-blur-xl px-1.5 pt-1.5 shadow-[0_-8px_28px_rgba(0,0,0,0.45)] safe-bottom-bar"
+            className="sm:hidden fixed bottom-0 inset-x-0 z-40 border-t border-white/15 bg-[#070B18] px-1.5 pt-1.5 shadow-[0_-8px_28px_rgba(0,0,0,0.55)] safe-bottom-bar"
           >
             <div className="grid grid-cols-5 gap-1">
               {DIRECT_TABS.map((tab) => {

@@ -889,7 +889,7 @@ export const VenuePage: React.FC = () => {
                       value={doorPadQuery}
                       onChange={(e) => setDoorPadQuery(e.target.value)}
                       placeholder="Door # (e.g. 308, 201)"
-                      className="w-full min-h-[44px] rounded-xl bg-slate-950/70 px-3 py-2 text-sm font-bold text-white ring-1 ring-white/15 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-cyan-400"
+                      className="w-full min-h-[44px] rounded-xl bg-slate-950/70 px-3 py-2 text-base sm:text-sm font-bold text-white ring-1 ring-white/15 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-cyan-400"
                     />
                     {doorPadQuery && (
                       <button
@@ -911,7 +911,7 @@ export const VenuePage: React.FC = () => {
                           key={d}
                           type="button"
                           onClick={() => setDoorPadQuery((prev) => (prev + d).slice(0, 6))}
-                          className="h-11 rounded-xl bg-white/12 text-sm font-extrabold text-white hover:bg-cyan-500 hover:text-slate-950 active:scale-95 transition"
+                          className="h-11 rounded-xl bg-white/15 text-sm font-extrabold text-white hover:bg-cyan-500 hover:text-slate-950 active:scale-95 transition"
                         >
                           {d}
                         </button>
@@ -1747,7 +1747,7 @@ export const VenuePage: React.FC = () => {
 
       {/* MOBILE THUMB-FRIENDLY BOTTOM QUICK ACTION BAR */}
       {tripStops.length === 0 && (
-        <div className="sm:hidden fixed bottom-0 inset-x-0 z-30 border-t border-slate-200 bg-white/98 backdrop-blur-md px-3 pt-2 safe-bottom-bar shadow-[0_-4px_20px_rgba(15,23,42,0.08)]">
+        <div className="sm:hidden fixed bottom-0 inset-x-0 z-30 border-t border-slate-200 bg-white px-3 pt-2 safe-bottom-bar shadow-[0_-4px_20px_rgba(15,23,42,0.12)]">
           <div className="grid grid-cols-3 gap-2">
             <button
               type="button"
