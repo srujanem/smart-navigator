@@ -16,7 +16,6 @@ import type { GNode, Graph, Route, Step, VenueDetail } from '../lib/types';
 import { mediaUrl } from '../lib/api';
 import { getVenueHotspots } from '../lib/examStore';
 import { formatLevel } from '../lib/locationStore';
-import { IsometricVenueArt } from './VenueCard';
 
 export interface GoogleStreetViewStageProps {
   venue: VenueDetail;
@@ -582,11 +581,219 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
             </div>
           )
         ) : (
-          <IsometricVenueArt
-            accent={venue.accent || '#0ea5e9'}
-            buildings={venue.buildings.length}
-            floors={Math.max(2, route.levels.length)}
-          />
+          /* INTERACTIVE 3D PERSPECTIVE ARCHITECTURAL CORRIDOR STAGE (Zero-Photo Fallback!) */
+          (() => {
+            const vpX = clamp(200 - yaw * 1.45 + turnDeflectionDeg * 0.85, 75, 325);
+            const vpY = clamp(106 + pitch * 1.65, 68, 142);
+            const isLiftOrStair =
+              activeStep?.icon === 'lift' ||
+              activeStep?.icon === 'up' ||
+              activeStep?.icon === 'down';
+            const portalW = 68;
+            const portalH = 74;
+            const pLeft = vpX - portalW / 2;
+            const pRight = vpX + portalW / 2;
+            const pTop = vpY - portalH * 0.48;
+            const pBot = vpY + portalH * 0.52;
+            const accentHex = isFinalStep ? '#10b981' : '#38bdf8';
+
+            return (
+              <div
+                style={{
+                  transform: `scale(${
+                    (signboardZoom ? 1.42 : fovZoom) * (dollyTransition ? 1.15 : 1)
+                  })`,
+                  transition: isDraggingLook
+                    ? 'none'
+                    : dollyTransition
+                      ? 'transform 400ms cubic-bezier(0.22, 1, 0.36, 1)'
+                      : 'transform 160ms ease-out',
+                }}
+                className="relative h-full w-full overflow-hidden bg-[#050A18]"
+              >
+                <svg
+                  viewBox="0 0 400 240"
+                  preserveAspectRatio="xMidYMid slice"
+                  className="h-full w-full block"
+                  aria-hidden="true"
+                >
+                  <defs>
+                    <linearGradient id="corridorCeil" x1="0%" y1="0%" x2="0%" y2="100%">
+                      <stop offset="0%" stopColor="#091328" />
+                      <stop offset="100%" stopColor="#0F2042" />
+                    </linearGradient>
+                    <linearGradient id="corridorFloor" x1="0%" y1="0%" x2="0%" y2="100%">
+                      <stop offset="0%" stopColor="#0B1730" />
+                      <stop offset="100%" stopColor="#050914" />
+                    </linearGradient>
+                    <linearGradient id="corridorWallL" x1="0%" y1="0%" x2="100%" y2="0%">
+                      <stop offset="0%" stopColor="#081226" />
+                      <stop offset="100%" stopColor="#102347" />
+                    </linearGradient>
+                    <linearGradient id="corridorWallR" x1="100%" y1="0%" x2="0%" y2="0%">
+                      <stop offset="0%" stopColor="#081226" />
+                      <stop offset="100%" stopColor="#102347" />
+                    </linearGradient>
+                    <radialGradient id="portalGlow" cx="50%" cy="50%" r="60%">
+                      <stop offset="0%" stopColor={accentHex} stopOpacity="0.38" />
+                      <stop offset="100%" stopColor="#070E20" stopOpacity="0.95" />
+                    </radialGradient>
+                  </defs>
+
+                  {/* 3D Perspective Ceiling, Floor, Left & Right Architectural Corridor Walls */}
+                  <polygon points={`0,0 400,0 ${pRight},${pTop} ${pLeft},${pTop}`} fill="url(#corridorCeil)" />
+                  <polygon points={`0,240 400,240 ${pRight},${pBot} ${pLeft},${pBot}`} fill="url(#corridorFloor)" />
+                  <polygon points={`0,0 ${pLeft},${pTop} ${pLeft},${pBot} 0,240`} fill="url(#corridorWallL)" />
+                  <polygon points={`400,0 ${pRight},${pTop} ${pRight},${pBot} 400,240`} fill="url(#corridorWallR)" />
+
+                  {/* Perspective Floor Tile Grid Lines */}
+                  {[-0.75, -0.45, -0.18, 0.18, 0.45, 0.75].map((f, idx) => (
+                    <line
+                      key={`fl-${idx}`}
+                      x1={vpX + f * (portalW * 0.48)}
+                      y1={pBot}
+                      x2={200 + f * 240}
+                      y2={240}
+                      stroke="#38bdf8"
+                      strokeOpacity="0.14"
+                      strokeWidth="0.9"
+                    />
+                  ))}
+                  {[0.22, 0.48, 0.76].map((t, idx) => {
+                    const y = pBot + (240 - pBot) * t;
+                    const xl = pLeft * (1 - t);
+                    const xr = pRight + (400 - pRight) * t;
+                    return (
+                      <line
+                        key={`ft-${idx}`}
+                        x1={xl}
+                        y1={y}
+                        x2={xr}
+                        y2={y}
+                        stroke="#38bdf8"
+                        strokeOpacity={0.1 + t * 0.12}
+                        strokeWidth="0.9"
+                      />
+                    );
+                  })}
+
+                  {/* Linear Ceiling Skylight LED Strips */}
+                  {[0.18, 0.46, 0.78].map((t, idx) => {
+                    const y = pTop * (1 - t);
+                    const halfW = (portalW * 0.28) * (1 - t) + 64 * t;
+                    const cx = vpX * (1 - t) + 200 * t;
+                    return (
+                      <line
+                        key={`led-${idx}`}
+                        x1={cx - halfW}
+                        y1={y}
+                        x2={cx + halfW}
+                        y2={y}
+                        stroke="#bae6fd"
+                        strokeOpacity={0.55 - t * 0.15}
+                        strokeWidth={2.2 + t * 2}
+                        strokeLinecap="round"
+                      />
+                    );
+                  })}
+
+                  {/* Glowing Architectural Cove & Baseboard Neon Trim */}
+                  <line x1="0" y1="0" x2={pLeft} y2={pTop} stroke="#38bdf8" strokeOpacity="0.45" strokeWidth="1.4" />
+                  <line x1="400" y1="0" x2={pRight} y2={pTop} stroke="#38bdf8" strokeOpacity="0.45" strokeWidth="1.4" />
+                  <line x1="0" y1="240" x2={pLeft} y2={pBot} stroke={accentHex} strokeOpacity="0.72" strokeWidth="2" />
+                  <line x1="400" y1="240" x2={pRight} y2={pBot} stroke={accentHex} strokeOpacity="0.72" strokeWidth="2" />
+
+                  {/* Receding Left & Right Glass Room Doorway Frames */}
+                  {[0.28, 0.64].map((t, idx) => {
+                    const xL1 = pLeft * (1 - t);
+                    const xL2 = pLeft * (1 - (t + 0.16));
+                    const yB1 = pBot + (240 - pBot) * t;
+                    const yB2 = pBot + (240 - pBot) * (t + 0.16);
+                    const yT1 = pTop * (1 - t) + 18 * t;
+                    const yT2 = pTop * (1 - (t + 0.16)) + 18 * (t + 0.16);
+
+                    const xR1 = pRight + (400 - pRight) * t;
+                    const xR2 = pRight + (400 - pRight) * (t + 0.16);
+                    return (
+                      <React.Fragment key={`doors-${idx}`}>
+                        <polygon
+                          points={`${xL1},${yT1 + 14} ${xL2},${yT2 + 16} ${xL2},${yB2} ${xL1},${yB1}`}
+                          fill="rgba(14, 165, 233, 0.08)"
+                          stroke="#38bdf8"
+                          strokeOpacity="0.42"
+                          strokeWidth="1.1"
+                        />
+                        <polygon
+                          points={`${xR1},${yT1 + 14} ${xR2},${yT2 + 16} ${xR2},${yB2} ${xR1},${yB1}`}
+                          fill="rgba(99, 102, 241, 0.08)"
+                          stroke="#818cf8"
+                          strokeOpacity="0.42"
+                          strokeWidth="1.1"
+                        />
+                      </React.Fragment>
+                    );
+                  })}
+
+                  {/* End-of-Corridor 3D Glass Atrium / Lift / Destination Portal */}
+                  <rect
+                    x={pLeft}
+                    y={pTop}
+                    width={portalW}
+                    height={portalH}
+                    rx="4"
+                    fill="url(#portalGlow)"
+                    stroke={accentHex}
+                    strokeWidth="1.8"
+                  />
+                  {isLiftOrStair ? (
+                    <g>
+                      <line
+                        x1={vpX}
+                        y1={pTop + 8}
+                        x2={vpX}
+                        y2={pBot}
+                        stroke="#22d3ee"
+                        strokeWidth="1.4"
+                      />
+                      <rect
+                        x={vpX - 18}
+                        y={pTop + 10}
+                        width="36"
+                        height={portalH - 12}
+                        fill="rgba(34,211,238,0.14)"
+                        stroke="#67e8f9"
+                        strokeWidth="1"
+                      />
+                    </g>
+                  ) : (
+                    <g>
+                      <rect
+                        x={vpX - 16}
+                        y={pTop + 16}
+                        width="32"
+                        height={portalH - 16}
+                        rx="2"
+                        fill="rgba(15, 23, 42, 0.72)"
+                        stroke={accentHex}
+                        strokeOpacity="0.7"
+                        strokeWidth="1.2"
+                      />
+                      <rect
+                        x={vpX - 22}
+                        y={pTop + 5}
+                        width="44"
+                        height="8"
+                        rx="2"
+                        fill="rgba(16, 185, 129, 0.25)"
+                        stroke="#34d399"
+                        strokeWidth="0.9"
+                      />
+                    </g>
+                  )}
+                </svg>
+              </div>
+            );
+          })()
         )}
 
         {/* Previous frame dolly-zoom cross-fade overlay (matches frame_2.jpg forward motion transition!) */}

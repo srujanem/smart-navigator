@@ -13,6 +13,7 @@ import {
   Navigation,
   Orbit,
   Radar,
+  ScanLine,
   Sun,
   X,
 } from 'lucide-react';
@@ -22,6 +23,7 @@ import { formatLevel } from '../lib/locationStore';
 
 export type Camera3DMode = 'orbit' | 'chase' | 'first_person' | 'top_down';
 export type Radar3DFilter = 'none' | 'emergency' | 'lift' | 'washroom';
+export type TwinRenderStyle = 'cyber' | 'daylight' | 'xray';
 
 export interface Venue3DProps {
   venue: VenueDetail;
@@ -157,6 +159,60 @@ const AnimatedLiftCab: React.FC<{
         opacity={0.86}
       />
     </mesh>
+  );
+};
+
+const HolographicTurntableRings: React.FC<{ daylight: boolean; xray: boolean }> = ({
+  daylight,
+  xray,
+}) => {
+  const outerRef = useRef<THREE.Group>(null);
+  const innerRef = useRef<THREE.Mesh>(null);
+  useFrame((state) => {
+    const t = state.clock.getElapsedTime();
+    if (outerRef.current) outerRef.current.rotation.y = -t * 0.05;
+    if (innerRef.current) innerRef.current.rotation.z = t * 0.08;
+  });
+  return (
+    <group>
+      <group ref={outerRef}>
+        <mesh rotation={[-Math.PI / 2, 0, 0]}>
+          <ringGeometry args={[36.4, 37.0, 64]} />
+          <meshBasicMaterial
+            color={xray ? '#22d3ee' : daylight ? '#0284c7' : '#38bdf8'}
+            transparent
+            opacity={daylight ? 0.2 : 0.32}
+            side={THREE.DoubleSide}
+          />
+        </mesh>
+        {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((i) => {
+          const ang = (i * Math.PI) / 6;
+          return (
+            <mesh
+              key={i}
+              position={[Math.cos(ang) * 38.2, 0.08, Math.sin(ang) * 38.2]}
+              rotation={[0, -ang, 0]}
+            >
+              <boxGeometry args={[i % 3 === 0 ? 1.5 : 0.85, 0.08, 0.24]} />
+              <meshBasicMaterial
+                color={i % 3 === 0 ? '#34d399' : '#38bdf8'}
+                transparent
+                opacity={daylight ? 0.45 : 0.65}
+              />
+            </mesh>
+          );
+        })}
+      </group>
+      <mesh ref={innerRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]}>
+        <ringGeometry args={[28.2, 28.55, 64]} />
+        <meshBasicMaterial
+          color="#818cf8"
+          transparent
+          opacity={daylight ? 0.16 : 0.26}
+          side={THREE.DoubleSide}
+        />
+      </mesh>
+    </group>
   );
 };
 
@@ -462,7 +518,7 @@ function matchesRadarFilter(node: GNode, filter: Radar3DFilter): boolean {
 const SceneContent: React.FC<
   Venue3DProps & {
     cameraMode: Camera3DMode;
-    daylight: boolean;
+    renderStyle: TwinRenderStyle;
     explodeFactor: number;
     showRoomVolumes: boolean;
     radarFilter: Radar3DFilter;
@@ -480,13 +536,29 @@ const SceneContent: React.FC<
   isPlayingWalker = true,
   onSelectNode,
   cameraMode,
-  daylight,
+  renderStyle,
   explodeFactor,
   showRoomVolumes,
   radarFilter,
   onHoverNode,
 }) => {
+  const daylight = renderStyle === 'daylight';
+  const xray = renderStyle === 'xray';
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+
+  const ambientDust = useMemo(() => {
+    const count = 140;
+    const arr = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const s1 = Math.sin(i * 12.9898) * 43758.5453;
+      const s2 = Math.sin(i * 78.233 + 1.9) * 43758.5453;
+      const s3 = Math.sin(i * 41.123 + 3.4) * 43758.5453;
+      arr[i * 3] = (s1 - Math.floor(s1) - 0.5) * 76;
+      arr[i * 3 + 1] = (s2 - Math.floor(s2)) * 34 - 4;
+      arr[i * 3 + 2] = (s3 - Math.floor(s3) - 0.5) * 76;
+    }
+    return arr;
+  }, []);
 
   const tf = useMemo(
     () => computeTransform(venue, graph, explodeFactor),
@@ -596,20 +668,21 @@ const SceneContent: React.FC<
         args={[
           92,
           46,
-          daylight ? '#94a3b8' : '#1e293b',
-          daylight ? '#cbd5e1' : '#0f172a',
+          xray ? '#0891b2' : daylight ? '#94a3b8' : '#1e293b',
+          xray ? '#083344' : daylight ? '#cbd5e1' : '#0f172a',
         ]}
         position={[0, baseFloorY - 2.2, 0]}
       />
 
-      {/* 3D Architectural Ground Compass Rose (Zero-Lag Orientation Ring + North Pointer) */}
+      {/* 3D Architectural Ground Compass Rose + Rotating Holographic Turntable */}
       <group position={[0, baseFloorY - 2.12, 0]}>
+        <HolographicTurntableRings daylight={daylight} xray={xray} />
         <mesh rotation={[-Math.PI / 2, 0, 0]}>
           <ringGeometry args={[32.5, 33.1, 64]} />
           <meshBasicMaterial
             color={daylight ? '#0284c7' : '#38bdf8'}
             transparent
-            opacity={daylight ? 0.25 : 0.22}
+            opacity={daylight ? 0.25 : 0.28}
             side={THREE.DoubleSide}
           />
         </mesh>
@@ -636,6 +709,22 @@ const SceneContent: React.FC<
           />
         )}
       </group>
+
+      {/* Ambient Spatial Hologram Particles in Night / X-Ray Modes */}
+      {!daylight && (
+        <points>
+          <bufferGeometry>
+            <bufferAttribute attach="attributes-position" args={[ambientDust, 3]} />
+          </bufferGeometry>
+          <pointsMaterial
+            size={0.28}
+            color={xray ? '#22d3ee' : '#7dd3fc'}
+            transparent
+            opacity={0.48}
+            sizeAttenuation
+          />
+        </points>
+      )}
 
       {/* Architectural Buildings: Slabs + Glass Curtain Walls + Structural Columns */}
       {venue.buildings.map((b: Building) => {
@@ -693,33 +782,57 @@ const SceneContent: React.FC<
                     <boxGeometry args={[sw, 0.32, sd]} />
                     <meshStandardMaterial
                       color={
-                        daylight
-                          ? isFocused
-                            ? '#f1f5f9'
-                            : '#e2e8f0'
-                          : isFocused
-                            ? '#111c38'
-                            : '#090e1c'
+                        xray
+                          ? '#082f49'
+                          : daylight
+                            ? isFocused
+                              ? '#f1f5f9'
+                              : '#e2e8f0'
+                            : isFocused
+                              ? '#111c38'
+                              : '#090e1c'
                       }
+                      wireframe={xray}
                       transparent
-                      opacity={isFocused ? (daylight ? 0.92 : 0.75) : 0.16}
-                      roughness={0.4}
-                      metalness={0.1}
+                      opacity={
+                        xray
+                          ? isFocused
+                            ? 0.45
+                            : 0.14
+                          : isFocused
+                            ? daylight
+                              ? 0.92
+                              : 0.78
+                            : 0.16
+                      }
+                      roughness={0.35}
+                      metalness={0.15}
                     />
                   </mesh>
 
-                  {/* Translucent Glass Curtain Wall */}
+                  {/* Translucent Glass Curtain Wall + Mid-Height Louver Band */}
                   {isFocused && (
-                    <mesh position={[0, wallH / 2 + 0.16, 0]}>
-                      <boxGeometry args={[sw - 0.14, wallH, sd - 0.14]} />
-                      <meshStandardMaterial
-                        color={daylight ? '#bae6fd' : '#1e3a8a'}
+                    <>
+                      <mesh position={[0, wallH / 2 + 0.16, 0]}>
+                        <boxGeometry args={[sw - 0.14, wallH, sd - 0.14]} />
+                        <meshStandardMaterial
+                          color={xray ? '#06b6d4' : daylight ? '#bae6fd' : '#1e3a8a'}
+                          wireframe={xray}
+                          transparent
+                          opacity={xray ? 0.2 : daylight ? 0.12 : 0.07}
+                          roughness={0.2}
+                          depthWrite={false}
+                        />
+                      </mesh>
+                      <Line
+                        points={border}
+                        position={[0, wallH * 0.52 + 0.16, 0]}
+                        color={xray ? '#22d3ee' : daylight ? '#0284c7' : '#38bdf8'}
+                        lineWidth={0.85}
                         transparent
-                        opacity={daylight ? 0.11 : 0.06}
-                        roughness={0.2}
-                        depthWrite={false}
+                        opacity={xray ? 0.5 : 0.24}
                       />
-                    </mesh>
+                    </>
                   )}
 
                   <Line
@@ -1155,7 +1268,8 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
   const [explodeFactor, setExplodeFactor] = useState<number>(1);
   const [showRoomVolumes, setShowRoomVolumes] = useState<boolean>(() => !isSmallScreen);
   const [radarFilter, setRadarFilter] = useState<Radar3DFilter>('none');
-  const [daylight, setDaylight] = useState(false);
+  const [renderStyle, setRenderStyle] = useState<TwinRenderStyle>('cyber');
+  const daylight = renderStyle === 'daylight';
   const [mobileTouchOrbit, setMobileTouchOrbit] = useState(() => !isSmallScreen);
   const [inspectedNode, setInspectedNode] = useState<GNode | null>(null);
   const [hoveredNode, setHoveredNode] = useState<GNode | null>(null);
@@ -1292,7 +1406,25 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
         >
         <color
           attach="background"
-          args={[daylight ? '#eef4fb' : '#060A16']}
+          args={[
+            daylight
+              ? '#eef4fb'
+              : renderStyle === 'xray'
+                ? '#020B16'
+                : '#060A16',
+          ]}
+        />
+        <fog
+          attach="fog"
+          args={[
+            daylight
+              ? '#eef4fb'
+              : renderStyle === 'xray'
+                ? '#020B16'
+                : '#060A16',
+            75,
+            165,
+          ]}
         />
         <ambientLight intensity={daylight ? 1.35 : 0.95} />
         <directionalLight
@@ -1313,7 +1445,7 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
         <SceneContent
           {...props}
           cameraMode={cameraMode}
-          daylight={daylight}
+          renderStyle={renderStyle}
           explodeFactor={explodeFactor}
           showRoomVolumes={showRoomVolumes}
           radarFilter={radarFilter}
@@ -1481,14 +1613,35 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
 
         <button
           type="button"
-          onClick={() => setDaylight((v) => !v)}
-          className="rounded-lg p-1 text-slate-300 hover:bg-white/10 transition"
-          title="Toggle Daylight / Night mode"
+          onClick={() =>
+            setRenderStyle((cur) =>
+              cur === 'cyber' ? 'daylight' : cur === 'daylight' ? 'xray' : 'cyber',
+            )
+          }
+          className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+            renderStyle === 'xray'
+              ? 'bg-indigo-500 text-white shadow-sm'
+              : renderStyle === 'daylight'
+                ? 'bg-amber-400 text-slate-950 shadow-sm'
+                : 'text-slate-300 hover:bg-white/10'
+          }`}
+          title="Cycle 3D Visual Style: Cyber Hologram → Daylight → X-Ray Wireframe"
         >
-          {daylight ? (
-            <Moon className="h-3.5 w-3.5 text-cyan-400" />
+          {renderStyle === 'cyber' ? (
+            <>
+              <Sun className="h-3.5 w-3.5 text-amber-300" />
+              <span className="hidden sm:inline">Day</span>
+            </>
+          ) : renderStyle === 'daylight' ? (
+            <>
+              <ScanLine className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">X-Ray</span>
+            </>
           ) : (
-            <Sun className="h-3.5 w-3.5 text-amber-300" />
+            <>
+              <Moon className="h-3.5 w-3.5 text-cyan-300" />
+              <span className="hidden sm:inline">Cyber</span>
+            </>
           )}
         </button>
       </div>

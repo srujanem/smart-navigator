@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowUpRight,
@@ -14,6 +14,79 @@ import {
 import type { VenueSummary } from '../lib/types';
 import { mediaUrl } from '../lib/api';
 import { VenueTypeBadge } from './StatusChip';
+
+/**
+ * Desktop-only 3D Perspective Tilt + Cursor Spotlight Wrapper.
+ * Automatically stays flat on touch devices so mobile scrolling remains 100% native & zero-lag.
+ */
+export const Tilt3DCard: React.FC<{
+  children: React.ReactNode;
+  className?: string;
+  glowColor?: string;
+  maxTiltDeg?: number;
+}> = ({
+  children,
+  className = '',
+  glowColor = 'rgba(56, 189, 248, 0.18)',
+  maxTiltDeg = 6,
+}) => {
+  const ref = useRef<HTMLDivElement>(null);
+  const [style, setStyle] = useState<React.CSSProperties>({});
+  const [glare, setGlare] = useState<{ x: number; y: number; active: boolean }>({
+    x: 50,
+    y: 50,
+    active: false,
+  });
+
+  const handleMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (
+      typeof window !== 'undefined' &&
+      !window.matchMedia('(hover: hover) and (pointer: fine)').matches
+    ) {
+      return;
+    }
+    const el = ref.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const px = (e.clientX - rect.left) / Math.max(1, rect.width);
+    const py = (e.clientY - rect.top) / Math.max(1, rect.height);
+    const rotY = (px - 0.5) * maxTiltDeg * 2;
+    const rotX = (0.5 - py) * maxTiltDeg * 2;
+    setStyle({
+      transform: `perspective(980px) rotateX(${rotX.toFixed(2)}deg) rotateY(${rotY.toFixed(2)}deg) translateZ(0)`,
+      transition: 'transform 90ms ease-out',
+    });
+    setGlare({ x: Math.round(px * 100), y: Math.round(py * 100), active: true });
+  };
+
+  const handleLeave = () => {
+    setStyle({
+      transform: 'perspective(980px) rotateX(0deg) rotateY(0deg) translateZ(0)',
+      transition: 'transform 320ms cubic-bezier(0.22, 1, 0.36, 1)',
+    });
+    setGlare((g) => ({ ...g, active: false }));
+  };
+
+  return (
+    <div
+      ref={ref}
+      onMouseMove={handleMove}
+      onMouseLeave={handleLeave}
+      style={style}
+      className={`relative will-change-transform ${className}`}
+    >
+      {children}
+      <div
+        aria-hidden="true"
+        style={{
+          opacity: glare.active ? 1 : 0,
+          background: `radial-gradient(360px circle at ${glare.x}% ${glare.y}%, ${glowColor}, transparent 68%)`,
+        }}
+        className="pointer-events-none absolute inset-0 z-20 rounded-[inherit] transition-opacity duration-300"
+      />
+    </div>
+  );
+};
 
 interface IsometricVenueArtProps {
   accent?: string;
@@ -203,18 +276,43 @@ export const IsometricVenueArt: React.FC<IsometricVenueArtProps> = ({
                 </React.Fragment>
               ))}
 
-              {/* Stacked Interior Floor Slabs */}
+              {/* Stacked Interior Floor Slabs + Illuminated Isometric Window Accents */}
               {Array.from({ length: t.levels }).map((_, lvl) => {
                 const y = t.cy - lvl * stepH;
                 return (
-                  <polyline
-                    key={lvl}
-                    points={`${t.cx - t.rx},${y} ${t.cx},${y + t.ry} ${t.cx + t.rx},${y}`}
-                    fill="none"
-                    stroke="#bae6fd"
-                    strokeOpacity={lvl === t.levels - 1 ? 0.72 : 0.34}
-                    strokeWidth="0.95"
-                  />
+                  <React.Fragment key={lvl}>
+                    <polyline
+                      points={`${t.cx - t.rx},${y} ${t.cx},${y + t.ry} ${t.cx + t.rx},${y}`}
+                      fill="none"
+                      stroke="#bae6fd"
+                      strokeOpacity={lvl === t.levels - 1 ? 0.78 : 0.38}
+                      strokeWidth="0.95"
+                    />
+                    {lvl < t.levels - 1 && (
+                      <>
+                        <line
+                          x1={t.cx - t.rx * 0.72}
+                          y1={y - stepH * 0.45 + t.ry * 0.28}
+                          x2={t.cx - t.rx * 0.28}
+                          y2={y - stepH * 0.45 + t.ry * 0.72}
+                          stroke="#7dd3fc"
+                          strokeOpacity="0.45"
+                          strokeWidth="1.8"
+                          strokeDasharray="4 3"
+                        />
+                        <line
+                          x1={t.cx + t.rx * 0.28}
+                          y1={y - stepH * 0.45 + t.ry * 0.72}
+                          x2={t.cx + t.rx * 0.72}
+                          y2={y - stepH * 0.45 + t.ry * 0.28}
+                          stroke="#38bdf8"
+                          strokeOpacity="0.36"
+                          strokeWidth="1.8"
+                          strokeDasharray="4 3"
+                        />
+                      </>
+                    )}
+                  </React.Fragment>
                 );
               })}
 
@@ -278,7 +376,7 @@ export const IsometricVenueArt: React.FC<IsometricVenueArtProps> = ({
                 </g>
               )}
 
-              {/* Glowing Lift Core Shaft */}
+              {/* Glowing Lift Core Shaft + Animated Gliding Glass Elevator Bead */}
               <line
                 x1={t.cx}
                 y1={t.cy + 4}
@@ -288,8 +386,16 @@ export const IsometricVenueArt: React.FC<IsometricVenueArtProps> = ({
                 strokeWidth="2.2"
                 strokeOpacity="0.85"
               />
+              <circle cx={t.cx} cy={t.cy - 4} r="2.8" fill="#ffffff">
+                <animate
+                  attributeName="cy"
+                  values={`${t.cy};${topY + 2};${t.cy}`}
+                  dur={`${3.4 + ti * 0.9}s`}
+                  repeatCount="indefinite"
+                />
+              </circle>
               <circle cx={t.cx} cy={topY - 6} r="3" fill="#22d3ee" />
-              <circle cx={t.cx} cy={topY - 6} r="6.5" fill="#22d3ee" opacity="0.22" />
+              <circle cx={t.cx} cy={topY - 6} r="7.5" fill="#22d3ee" opacity="0.25" />
             </g>
           );
         })}
@@ -335,14 +441,15 @@ export const VenueCard: React.FC<VenueCardProps> = ({ venue, dark = false }) => 
         : 'Staff';
 
   return (
-    <Link
-      to={`/v/${venue.slug}`}
-      className={`group relative flex flex-col overflow-hidden rounded-3xl transition-transform duration-200 hover:-translate-y-1 ${
-        dark
-          ? 'bg-[#0B1326]/95 ring-1 ring-white/10 hover:ring-cyan-400/55 shadow-2xl shadow-black/45'
-          : 'bg-white ring-1 ring-slate-900/[0.08] hover:ring-indigo-500/45 shadow-soft hover:shadow-2xl'
-      }`}
-    >
+    <Tilt3DCard className="h-full rounded-3xl" maxTiltDeg={5}>
+      <Link
+        to={`/v/${venue.slug}`}
+        className={`group relative flex h-full flex-col overflow-hidden rounded-3xl transition-all duration-200 hover:-translate-y-1 ${
+          dark
+            ? 'bg-[#0B1326]/95 ring-1 ring-white/10 hover:ring-cyan-400/55 shadow-2xl shadow-black/45'
+            : 'bg-white ring-1 ring-slate-900/[0.08] hover:ring-indigo-500/45 shadow-soft hover:shadow-2xl'
+        }`}
+      >
 
       {/* Cinema HDR Cover Visual */}
       <div className="relative h-52 w-full overflow-hidden bg-[#060A16]">
@@ -503,6 +610,7 @@ export const VenueCard: React.FC<VenueCardProps> = ({ venue, dark = false }) => 
           </div>
         </div>
       </div>
-    </Link>
+      </Link>
+    </Tilt3DCard>
   );
 };

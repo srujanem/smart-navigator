@@ -26,7 +26,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { Navbar } from '../components/Navbar';
-import { IsometricVenueArt, VenueCard } from '../components/VenueCard';
+import { IsometricVenueArt, Tilt3DCard, VenueCard } from '../components/VenueCard';
 import { ErrorState, Skeleton3D } from '../components/ErrorState';
 import { Canvas3DErrorBoundary } from '../components/ErrorBoundary';
 import { getHealth, getVenues } from '../lib/api';
@@ -358,69 +358,118 @@ export const LandingPage: React.FC = () => {
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             {/* Large Bento 1: Cinema Street-View & 3D Glass Twin */}
-            <div className="lg:col-span-7 relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#0F1B3D] via-[#0A1228] to-[#060A16] p-6 sm:p-8 ring-1 ring-white/12 shadow-2xl flex flex-col justify-between">
-              <div className="aurora-orb pointer-events-none absolute -right-16 -top-16 h-60 w-60 rounded-full bg-cyan-500/20 blur-3xl" />
-              <div className="relative z-10 space-y-3">
-                <span className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500/15 px-2.5 py-1 text-[11px] font-bold text-cyan-300 ring-1 ring-cyan-400/30">
-                  <Cuboid className="h-3.5 w-3.5" />
-                  3D Glass Architecture + Street-View HUD
-                </span>
-                <h3 className="font-display text-2xl font-extrabold text-white">
-                  Walk through real HDR corridor photos with 3D perspective turn chevrons
-                </h3>
-                <p className="text-sm text-slate-300 leading-relaxed max-w-xl">
-                  Switch effortlessly between Daylight Architectural Twin and Night Hologram modes, watch glass elevators glide across floors, inspect floating room photo billboards in 3D space, and follow glowing AR-style floor chevrons step by step.
-                </p>
-              </div>
+            <Tilt3DCard className="lg:col-span-7 rounded-3xl" maxTiltDeg={4}>
+              <div className="h-full relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#0F1B3D] via-[#0A1228] to-[#060A16] p-6 sm:p-8 ring-1 ring-white/15 shadow-2xl flex flex-col justify-between">
+                <div className="aurora-orb pointer-events-none absolute -right-16 -top-16 h-60 w-60 rounded-full bg-cyan-500/20 blur-3xl" />
+                <div className="relative z-10 grid grid-cols-1 sm:grid-cols-12 gap-5 items-center">
+                  <div className="sm:col-span-7 space-y-3">
+                    <span className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500/15 px-2.5 py-1 text-[11px] font-bold text-cyan-300 ring-1 ring-cyan-400/30">
+                      <Cuboid className="h-3.5 w-3.5" />
+                      3D Glass Architecture + Street-View HUD
+                    </span>
+                    <h3 className="font-display text-2xl font-extrabold text-white">
+                      Walk through real HDR corridor photos &amp; exploded 3D glass floors
+                    </h3>
+                    <p className="text-sm text-slate-300 leading-relaxed">
+                      Switch live between Cyber Hologram, Daylight Twin, and X-Ray Wireframe modes, watch glass elevators glide across floors, and follow 3D perspective turn chevrons step by step.
+                    </p>
+                  </div>
 
-              <div className="relative z-10 mt-6 grid grid-cols-3 gap-2.5 pt-4 border-t border-white/10 text-xs">
-                <div className="rounded-2xl bg-white/[0.05] p-3 ring-1 ring-white/10">
-                  <div className="font-extrabold text-cyan-300">Day / Night 3D</div>
-                  <div className="text-[11px] text-slate-400 mt-0.5">Glass facades & lift shafts</div>
+                  {/* Floating 3D Exploded Multi-Floor Hologram Diagram */}
+                  <div className="sm:col-span-5 relative h-44 rounded-2xl bg-[#050A18]/90 ring-1 ring-cyan-400/25 overflow-hidden p-2 shadow-inner">
+                    <svg viewBox="0 0 220 175" className="h-full w-full" aria-hidden="true">
+                      <defs>
+                        <linearGradient id="bentoSlabTop" x1="0%" y1="0%" x2="100%" y2="100%">
+                          <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.42" />
+                          <stop offset="100%" stopColor="#6366f1" stopOpacity="0.18" />
+                        </linearGradient>
+                        <linearGradient id="bentoSlabMid" x1="0%" y1="0%" x2="100%" y2="100%">
+                          <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.32" />
+                          <stop offset="100%" stopColor="#0ea5e9" stopOpacity="0.12" />
+                        </linearGradient>
+                      </defs>
+                      {/* Floor 0 Isometric Slab */}
+                      <polygon points="110,118 196,138 110,158 24,138" fill="rgba(30,58,138,0.45)" stroke="#38bdf8" strokeOpacity="0.55" strokeWidth="1.2" />
+                      {/* Floor 1 Isometric Slab */}
+                      <polygon points="110,74 190,93 110,112 30,93" fill="url(#bentoSlabMid)" stroke="#22d3ee" strokeOpacity="0.7" strokeWidth="1.2" />
+                      {/* Floor 2 Penthouse Slab */}
+                      <polygon points="110,28 182,46 110,64 38,46" fill="url(#bentoSlabTop)" stroke="#67e8f9" strokeWidth="1.4" />
+                      {/* Glowing Lift Shaft Pillar */}
+                      <line x1="110" y1="142" x2="110" y2="44" stroke="#22d3ee" strokeWidth="5" strokeOpacity="0.24" />
+                      <line x1="110" y1="142" x2="110" y2="44" stroke="#67e8f9" strokeWidth="1.6" strokeDasharray="3 3" />
+                      {/* Animated 3D Multi-Floor Path */}
+                      <path
+                        d="M 56 138 L 110 138 L 110 46 L 156 46"
+                        fill="none"
+                        stroke="#34d399"
+                        strokeWidth="2.6"
+                        strokeDasharray="5 4"
+                        strokeLinecap="round"
+                        className="route-dash"
+                      />
+                      <circle r="3.6" fill="#ffffff">
+                        <animateMotion dur="3s" repeatCount="indefinite" path="M 56 138 L 110 138 L 110 46 L 156 46" />
+                      </circle>
+                      <circle cx="56" cy="138" r="4.2" fill="#38bdf8" stroke="#fff" strokeWidth="1.2" />
+                      <circle cx="156" cy="46" r="4.8" fill="#10b981" stroke="#fff" strokeWidth="1.2" />
+                      <text x="18" y="20" fill="#7dd3fc" fontSize="8" fontFamily="monospace" fontWeight="700">
+                        3D EXPLODED STACK
+                      </text>
+                    </svg>
+                  </div>
                 </div>
-                <div className="rounded-2xl bg-white/[0.05] p-3 ring-1 ring-white/10">
-                  <div className="font-extrabold text-indigo-300">3D Photo Cards</div>
-                  <div className="text-[11px] text-slate-400 mt-0.5">Hovering room previews</div>
-                </div>
-                <div className="rounded-2xl bg-white/[0.05] p-3 ring-1 ring-white/10">
-                  <div className="font-extrabold text-emerald-300">AR Chevrons</div>
-                  <div className="text-[11px] text-slate-400 mt-0.5">Projected onto real photos</div>
+
+                <div className="relative z-10 mt-6 grid grid-cols-3 gap-2.5 pt-4 border-t border-white/10 text-xs">
+                  <div className="rounded-2xl bg-white/[0.05] p-3 ring-1 ring-white/10">
+                    <div className="font-extrabold text-cyan-300">Cyber · Day · X-Ray</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">3 live 3D render styles</div>
+                  </div>
+                  <div className="rounded-2xl bg-white/[0.05] p-3 ring-1 ring-white/10">
+                    <div className="font-extrabold text-indigo-300">Orbital LiDAR</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">Live 3D rooms &amp; lifts</div>
+                  </div>
+                  <div className="rounded-2xl bg-white/[0.05] p-3 ring-1 ring-white/10">
+                    <div className="font-extrabold text-emerald-300">3D Corridor View</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">AR turn chevrons</div>
+                  </div>
                 </div>
               </div>
-            </div>
+            </Tilt3DCard>
 
             {/* Large Bento 2: Secure Uploader Vault & Visual Map Builder */}
-            <div className="lg:col-span-5 relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#0D2528] via-[#091824] to-[#060B17] p-6 sm:p-8 ring-1 ring-emerald-400/25 shadow-2xl flex flex-col justify-between">
-              <div className="pointer-events-none absolute -left-12 -bottom-12 h-52 w-52 rounded-full bg-emerald-500/15 blur-3xl" />
-              <div className="relative z-10 space-y-3">
-                <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-300 ring-1 ring-emerald-400/30">
-                  <MapIcon className="h-3.5 w-3.5" />
-                  Secure Map Creator Studio
-                </span>
-                <h3 className="font-display text-2xl font-extrabold text-white">
-                  Build your own indoor map by clicking blueprints & uploading photos
-                </h3>
-                <p className="text-sm text-slate-300 leading-relaxed">
-                  Create a PBKDF2-secured uploader account, generate a blank venue, click to place rooms & lifts on your floor plan, and upload reference photos — isolated strictly to your profile vault.
-                </p>
-              </div>
+            <Tilt3DCard className="lg:col-span-5 rounded-3xl" glowColor="rgba(16, 185, 129, 0.18)" maxTiltDeg={4}>
+              <div className="h-full relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#0D2528] via-[#091824] to-[#060B17] p-6 sm:p-8 ring-1 ring-emerald-400/25 shadow-2xl flex flex-col justify-between">
+                <div className="pointer-events-none absolute -left-12 -bottom-12 h-52 w-52 rounded-full bg-emerald-500/15 blur-3xl" />
+                <div className="relative z-10 space-y-3">
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-300 ring-1 ring-emerald-400/30">
+                    <MapIcon className="h-3.5 w-3.5" />
+                    Secure Map Creator Studio
+                  </span>
+                  <h3 className="font-display text-2xl font-extrabold text-white">
+                    Build your own indoor map by clicking blueprints &amp; uploading photos
+                  </h3>
+                  <p className="text-sm text-slate-300 leading-relaxed">
+                    Create a PBKDF2-secured uploader account, generate a blank venue, click to place rooms &amp; lifts on your floor plan, and upload reference photos — isolated strictly to your profile vault.
+                  </p>
+                </div>
 
-              <div className="relative z-10 mt-6 flex flex-wrap items-center gap-2.5 pt-4 border-t border-white/10">
-                <Link
-                  to="/admin/login?mode=register"
-                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 transition shadow-lg shadow-emerald-500/20"
-                >
-                  Create Uploader Account
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </Link>
-                <Link
-                  to="/admin/map-editor"
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-3.5 py-2.5 text-xs font-bold text-white ring-1 ring-white/15 hover:bg-white/15 transition"
-                >
-                  Visual Map Builder
-                </Link>
+                <div className="relative z-10 mt-6 flex flex-wrap items-center gap-2.5 pt-4 border-t border-white/10">
+                  <Link
+                    to="/admin/login?mode=register"
+                    className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 transition shadow-lg shadow-emerald-500/20"
+                  >
+                    Create Uploader Account
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                  <Link
+                    to="/admin/map-editor"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-3.5 py-2.5 text-xs font-bold text-white ring-1 ring-white/15 hover:bg-white/15 transition"
+                  >
+                    Visual Map Builder
+                  </Link>
+                </div>
               </div>
-            </div>
+            </Tilt3DCard>
 
             {/* Bottom Row: 3 Compact Flagship Cards */}
             <div className="lg:col-span-4 rounded-3xl bg-[#0B1326] p-6 ring-1 ring-white/10 space-y-2.5">
@@ -724,45 +773,46 @@ export const LandingPage: React.FC = () => {
             {INDOOR_WORLDS.map((w) => {
               const Icon = w.icon;
               return (
-                <div
-                  key={w.title}
-                  className={`relative overflow-hidden rounded-3xl bg-[#0C1328] p-6 sm:p-7 ring-1 ring-white/10 transition-all duration-300 ${w.border}`}
-                >
+                <Tilt3DCard key={w.title} className="rounded-3xl" maxTiltDeg={4.5}>
                   <div
-                    className={`pointer-events-none absolute inset-0 bg-gradient-to-br ${w.gradient}`}
-                  />
-                  <div className="relative z-10 space-y-4">
-                    <div className="flex items-center justify-between">
-                      <div
-                        className={`flex h-12 w-12 items-center justify-center rounded-2xl ring-1 ${w.iconBg}`}
-                      >
-                        <Icon className="h-6 w-6" />
-                      </div>
-                      <span className="rounded-full bg-white/[0.06] px-3 py-1 text-xs font-semibold text-slate-300 ring-1 ring-white/10">
-                        {w.badge}
-                      </span>
-                    </div>
-
-                    <h3 className="font-display text-xl font-bold text-white">
-                      {w.title}
-                    </h3>
-                    <p className="text-sm text-slate-300 leading-relaxed">
-                      {w.description}
-                    </p>
-
-                    <div className="pt-2 space-y-2 border-t border-white/[0.08]">
-                      {w.features.map((f, idx) => (
+                    className={`h-full relative overflow-hidden rounded-3xl bg-[#0C1328] p-6 sm:p-7 ring-1 ring-white/10 transition-all duration-300 ${w.border}`}
+                  >
+                    <div
+                      className={`pointer-events-none absolute inset-0 bg-gradient-to-br ${w.gradient}`}
+                    />
+                    <div className="relative z-10 space-y-4">
+                      <div className="flex items-center justify-between">
                         <div
-                          key={idx}
-                          className="flex items-center gap-2 text-xs text-slate-300"
+                          className={`flex h-12 w-12 items-center justify-center rounded-2xl ring-1 ${w.iconBg}`}
                         >
-                          <CheckCircle2 className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
-                          <span>{f}</span>
+                          <Icon className="h-6 w-6" />
                         </div>
-                      ))}
+                        <span className="rounded-full bg-white/[0.06] px-3 py-1 text-xs font-semibold text-slate-300 ring-1 ring-white/10">
+                          {w.badge}
+                        </span>
+                      </div>
+
+                      <h3 className="font-display text-xl font-bold text-white">
+                        {w.title}
+                      </h3>
+                      <p className="text-sm text-slate-300 leading-relaxed">
+                        {w.description}
+                      </p>
+
+                      <div className="pt-2 space-y-2 border-t border-white/[0.08]">
+                        {w.features.map((f, idx) => (
+                          <div
+                            key={idx}
+                            className="flex items-center gap-2 text-xs text-slate-300"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
+                            <span>{f}</span>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   </div>
-                </div>
+                </Tilt3DCard>
               );
             })}
           </div>

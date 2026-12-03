@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
 import { Float, Line, OrbitControls } from '@react-three/drei';
-import { Moon, Sun } from 'lucide-react';
+import { Cpu, Moon, ScanLine, Sun } from 'lucide-react';
 import * as THREE from 'three';
+
+export type HeroVisualMode = 'cyber' | 'daylight' | 'xray';
 
 interface SlabSpec {
   pos: [number, number, number];
@@ -24,7 +26,7 @@ const SLABS: SlabSpec[] = [
   { pos: [0, 5.0, 0], size: [9.6, 6.1], level: 2, wallHeight: 2.5 },
   { pos: [5.4, 5.0, -1.2], size: [3.9, 4.3], level: 2, wallHeight: 2.2 },
   // Level 3 Penthouse / Specialty Atrium
-  { pos: [0.6, 7.5, -0.3], size: [6.8, 4.6], level: 3, wallHeight: 1.9 },
+  { pos: [0.6, 7.5, -0.3], size: [6.8, 4.6], level: 3, wallHeight: 2.0 },
 ];
 
 const SPATIAL_NODES: { pos: [number, number, number]; color: string }[] = [
@@ -55,6 +57,9 @@ const ROUTE_WAYPOINTS: [number, number, number][] = [
   [5.5, 5.24, -1.2], // Destination Node on L2 East Wing
 ];
 
+const HERO_FLOW_CONES = 6;
+const _heroConeTarget = new THREE.Vector3();
+
 function buildRectBorder(w: number, d: number): [number, number, number][] {
   const hw = w / 2;
   const hd = d / 2;
@@ -69,12 +74,15 @@ function buildRectBorder(w: number, d: number): [number, number, number][] {
 
 const ArchitecturalWing: React.FC<{
   slab: SlabSpec;
-  daylight: boolean;
-}> = ({ slab, daylight }) => {
+  mode: HeroVisualMode;
+}> = ({ slab, mode }) => {
   const [w, d] = slab.size;
   const wh = slab.wallHeight ?? 2.4;
+  const daylight = mode === 'daylight';
+  const xray = mode === 'xray';
+
   const borderPts = useMemo(() => buildRectBorder(w, d), [w, d]);
-  const topBorderPts = useMemo(() => buildRectBorder(w, d), [w, d]);
+  const midMullionPts = useMemo(() => buildRectBorder(w - 0.06, d - 0.06), [w, d]);
   const hw = w / 2 - 0.16;
   const hd = d / 2 - 0.16;
 
@@ -85,12 +93,15 @@ const ArchitecturalWing: React.FC<{
     [-hw, hd],
   ];
 
-  const edgeColor =
-    slab.level === 2
+  const edgeColor = xray
+    ? '#22d3ee'
+    : slab.level === 2
       ? '#38bdf8'
-      : daylight
-        ? '#0284c7'
-        : '#6366f1';
+      : slab.level === 3
+        ? '#34d399'
+        : daylight
+          ? '#0284c7'
+          : '#6366f1';
 
   return (
     <group position={slab.pos}>
@@ -98,22 +109,24 @@ const ArchitecturalWing: React.FC<{
       <mesh>
         <boxGeometry args={[w, 0.16, d]} />
         <meshStandardMaterial
-          color={daylight ? '#e2e8f0' : '#0f1f44'}
+          color={xray ? '#082f49' : daylight ? '#e2e8f0' : '#0f1f44'}
+          wireframe={xray}
           transparent
-          opacity={daylight ? 0.86 : 0.65}
-          roughness={0.35}
-          metalness={0.15}
+          opacity={xray ? 0.45 : daylight ? 0.88 : 0.68}
+          roughness={0.3}
+          metalness={0.2}
         />
       </mesh>
 
-      {/* Architectural Glass Curtain Facade (Lightweight Standard Material — Zero Extra Transmission Pass) */}
+      {/* Architectural Glass Curtain Facade */}
       <mesh position={[0, wh / 2, 0]}>
         <boxGeometry args={[w - 0.08, wh - 0.16, d - 0.08]} />
         <meshStandardMaterial
-          color={daylight ? '#bae6fd' : '#1e3a8a'}
+          color={xray ? '#06b6d4' : daylight ? '#bae6fd' : '#1e3a8a'}
+          wireframe={xray}
           transparent
-          opacity={daylight ? 0.15 : 0.09}
-          roughness={0.2}
+          opacity={xray ? 0.22 : daylight ? 0.16 : 0.1}
+          roughness={0.18}
           depthWrite={false}
         />
       </mesh>
@@ -121,46 +134,87 @@ const ArchitecturalWing: React.FC<{
       {/* 4 Structural Corner Columns */}
       {corners.map(([cx, cz], i) => (
         <mesh key={i} position={[cx, wh / 2, cz]}>
-          <boxGeometry args={[0.14, wh, 0.14]} />
+          <boxGeometry args={[0.15, wh, 0.15]} />
           <meshStandardMaterial
             color={daylight ? '#64748b' : '#38bdf8'}
             emissive={daylight ? '#0f172a' : '#0284c7'}
-            emissiveIntensity={daylight ? 0.05 : 0.35}
+            emissiveIntensity={xray ? 0.85 : daylight ? 0.05 : 0.4}
             transparent
-            opacity={0.55}
+            opacity={xray ? 0.8 : 0.6}
           />
         </mesh>
       ))}
 
-      {/* Floor & Ceiling Glowing Mullionims */}
+      {/* Floor, Mid-Height Louver & Ceiling Glowing Mullions */}
       <Line
         points={borderPts}
         position={[0, 0.09, 0]}
         color={edgeColor}
-        lineWidth={1.5}
+        lineWidth={xray ? 1.8 : 1.5}
         transparent
-        opacity={0.7}
+        opacity={xray ? 0.9 : 0.75}
       />
       <Line
-        points={topBorderPts}
+        points={midMullionPts}
+        position={[0, wh * 0.52, 0]}
+        color={edgeColor}
+        lineWidth={0.85}
+        transparent
+        opacity={xray ? 0.55 : 0.28}
+      />
+      <Line
+        points={borderPts}
         position={[0, wh - 0.05, 0]}
         color={edgeColor}
-        lineWidth={0.9}
+        lineWidth={1.0}
         transparent
-        opacity={0.35}
+        opacity={xray ? 0.7 : 0.42}
       />
+
+      {/* Penthouse Crown Skylight Atrium Dome on Level 3 */}
+      {slab.level === 3 && (
+        <group position={[0, wh + 0.02, 0]}>
+          <mesh position={[0, 0.32, 0]}>
+            <cylinderGeometry args={[1.1, 2.2, 0.65, 6]} />
+            <meshStandardMaterial
+              color={daylight ? '#38bdf8' : '#22d3ee'}
+              emissive="#0891b2"
+              emissiveIntensity={daylight ? 0.25 : 0.75}
+              wireframe={xray}
+              transparent
+              opacity={0.34}
+            />
+          </mesh>
+          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.03, 0]}>
+            <ringGeometry args={[1.8, 2.15, 32]} />
+            <meshBasicMaterial
+              color="#34d399"
+              transparent
+              opacity={0.65}
+              side={THREE.DoubleSide}
+            />
+          </mesh>
+        </group>
+      )}
     </group>
   );
 };
 
-const HologramComplex: React.FC<{ daylight: boolean }> = ({ daylight }) => {
+const HologramComplex: React.FC<{ mode: HeroVisualMode }> = ({ mode }) => {
+  const daylight = mode === 'daylight';
+  const xray = mode === 'xray';
+
   const groupRef = useRef<THREE.Group>(null);
+  const outerDialRef = useRef<THREE.Group>(null);
+  const innerDialRef = useRef<THREE.Mesh>(null);
+  const droneRef = useRef<THREE.Group>(null);
   const walkerRef = useRef<THREE.Mesh>(null);
   const walkerGlowRef = useRef<THREE.Mesh>(null);
   const elevatorCabRef = useRef<THREE.Mesh>(null);
   const pulseRing1Ref = useRef<THREE.Mesh>(null);
   const pulseRing2Ref = useRef<THREE.Mesh>(null);
   const startRingRef = useRef<THREE.Mesh>(null);
+  const flowConeRefs = useRef<(THREE.Mesh | null)[]>([]);
 
   const curve = useMemo(() => {
     const pts = ROUTE_WAYPOINTS.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
@@ -171,6 +225,16 @@ const HologramComplex: React.FC<{ daylight: boolean }> = ({ daylight }) => {
     return path;
   }, []);
 
+  const routeTubeGeo = useMemo(() => {
+    return new THREE.TubeGeometry(curve, 48, 0.085, 8, false);
+  }, [curve]);
+
+  useEffect(() => {
+    return () => {
+      routeTubeGeo.dispose();
+    };
+  }, [routeTubeGeo]);
+
   const routeColors = useMemo(() => {
     return ROUTE_WAYPOINTS.map((_, idx) => {
       const t = idx / (ROUTE_WAYPOINTS.length - 1);
@@ -180,7 +244,7 @@ const HologramComplex: React.FC<{ daylight: boolean }> = ({ daylight }) => {
   }, []);
 
   const particles = useMemo(() => {
-    const count = 130;
+    const count = 150;
     const positions = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
       const s1 = Math.sin(i * 12.9898) * 43758.5453;
@@ -190,7 +254,7 @@ const HologramComplex: React.FC<{ daylight: boolean }> = ({ daylight }) => {
       const r2 = s2 - Math.floor(s2);
       const r3 = s3 - Math.floor(s3);
       positions[i * 3] = (r1 - 0.5) * 25;
-      positions[i * 3 + 1] = r2 * 11.5 - 0.8;
+      positions[i * 3 + 1] = r2 * 12 - 0.6;
       positions[i * 3 + 2] = (r3 - 0.5) * 19;
     }
     return positions;
@@ -200,7 +264,7 @@ const HologramComplex: React.FC<{ daylight: boolean }> = ({ daylight }) => {
     const t = state.clock.getElapsedTime();
 
     if (groupRef.current) {
-      const targetRotY = t * 0.13 + state.pointer.x * 0.3;
+      const targetRotY = t * 0.13 + state.pointer.x * 0.32;
       const targetRotX = state.pointer.y * 0.1;
       groupRef.current.rotation.y = THREE.MathUtils.lerp(
         groupRef.current.rotation.y,
@@ -214,6 +278,25 @@ const HologramComplex: React.FC<{ daylight: boolean }> = ({ daylight }) => {
       );
     }
 
+    // Counter-rotating holographic turntable compass rings
+    if (outerDialRef.current) {
+      outerDialRef.current.rotation.y = -t * 0.08;
+    }
+    if (innerDialRef.current) {
+      innerDialRef.current.rotation.z = t * 0.12;
+    }
+
+    // Autonomous Orbital Spatial Vision Scanner Drone
+    if (droneRef.current) {
+      const angle = t * 0.55;
+      droneRef.current.position.set(
+        Math.cos(angle) * 6.4,
+        9.7 + Math.sin(t * 1.8) * 0.25,
+        Math.sin(angle) * 4.8,
+      );
+      droneRef.current.rotation.y = -angle + Math.PI / 2;
+    }
+
     const u = (t * 0.16) % 1;
     const pt = curve.getPointAt(u);
     if (walkerRef.current) {
@@ -222,6 +305,19 @@ const HologramComplex: React.FC<{ daylight: boolean }> = ({ daylight }) => {
     if (walkerGlowRef.current) {
       walkerGlowRef.current.position.copy(pt);
       walkerGlowRef.current.scale.setScalar(1 + Math.sin(t * 6) * 0.24);
+    }
+
+    // Marching 3D directional arrowheads along the multi-floor route
+    for (let i = 0; i < HERO_FLOW_CONES; i++) {
+      const cone = flowConeRefs.current[i];
+      if (!cone) continue;
+      const cu = (i / HERO_FLOW_CONES + t * 0.16) % 1;
+      const cpt = curve.getPointAt(cu);
+      const ctan = curve.getTangentAt(Math.min(0.995, cu));
+      cone.position.copy(cpt);
+      _heroConeTarget.copy(cpt).add(ctan);
+      cone.lookAt(_heroConeTarget);
+      cone.rotateX(Math.PI / 2);
     }
 
     // Smoothly animate physical glass elevator cabin along shaft
@@ -263,53 +359,122 @@ const HologramComplex: React.FC<{ daylight: boolean }> = ({ daylight }) => {
         args={[
           36,
           36,
-          daylight ? '#94a3b8' : '#1e3a8a',
-          daylight ? '#cbd5e1' : '#0f172a',
+          xray ? '#0891b2' : daylight ? '#94a3b8' : '#1e3a8a',
+          xray ? '#083344' : daylight ? '#cbd5e1' : '#0f172a',
         ]}
         position={[0, -0.5, 0]}
       />
 
+      {/* Holographic Circular Turntable Pedestal & Rotating Degree Rings */}
+      <group position={[0, -0.46, 0]}>
+        <group ref={outerDialRef}>
+          <mesh rotation={[-Math.PI / 2, 0, 0]}>
+            <ringGeometry args={[10.4, 10.65, 64]} />
+            <meshBasicMaterial
+              color={daylight ? '#0284c7' : '#22d3ee'}
+              transparent
+              opacity={daylight ? 0.35 : 0.5}
+              side={THREE.DoubleSide}
+            />
+          </mesh>
+          {/* 8 Cardinal & Intercardinal Degree Tick Markers */}
+          {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => {
+            const ang = (i * Math.PI) / 4;
+            return (
+              <mesh
+                key={i}
+                position={[Math.cos(ang) * 11.1, 0.04, Math.sin(ang) * 11.1]}
+                rotation={[0, -ang, 0]}
+              >
+                <boxGeometry args={[0.55, 0.05, 0.14]} />
+                <meshBasicMaterial
+                  color={i % 2 === 0 ? '#34d399' : '#38bdf8'}
+                  transparent
+                  opacity={0.75}
+                />
+              </mesh>
+            );
+          })}
+        </group>
+
+        <mesh ref={innerDialRef} rotation={[-Math.PI / 2, 0, 0]}>
+          <ringGeometry args={[8.5, 8.62, 48]} />
+          <meshBasicMaterial
+            color="#818cf8"
+            transparent
+            opacity={daylight ? 0.22 : 0.34}
+            side={THREE.DoubleSide}
+          />
+        </mesh>
+      </group>
+
       {/* Realistic Architectural Glass Floor Wings */}
       {SLABS.map((slab, idx) => (
-        <ArchitecturalWing key={idx} slab={slab} daylight={daylight} />
+        <ArchitecturalWing key={idx} slab={slab} mode={mode} />
       ))}
 
-      {/* Skybridge Linking Level 1 East Wing */}
-      <mesh position={[3.3, 2.55, -0.6]}>
-        <boxGeometry args={[2.2, 0.14, 1.3]} />
-        <meshStandardMaterial
-          color={daylight ? '#cbd5e1' : '#1e3a8a'}
-          transparent
-          opacity={0.75}
-        />
-      </mesh>
+      {/* Enclosed Glass Skybridge Linking Level 1 East Wing */}
+      <group position={[3.3, 2.55, -0.6]}>
+        <mesh>
+          <boxGeometry args={[2.3, 0.14, 1.35]} />
+          <meshStandardMaterial
+            color={daylight ? '#cbd5e1' : '#1e3a8a'}
+            transparent
+            opacity={0.82}
+          />
+        </mesh>
+        <mesh position={[0, 0.6, 0]}>
+          <boxGeometry args={[2.25, 1.05, 1.28]} />
+          <meshStandardMaterial
+            color="#38bdf8"
+            wireframe={xray}
+            transparent
+            opacity={0.18}
+            depthWrite={false}
+          />
+        </mesh>
+      </group>
 
-      {/* Central Glass Elevator Core + Moving Glowing Cabin */}
-      <group position={[0.9, 0, 0.3]}>
-        <mesh position={[0, 4.1, 0]}>
-          <boxGeometry args={[1.32, 8.4, 1.32]} />
+      {/* Ground Main Entrance Glowing Portal Arch */}
+      <group position={[-4.6, 0.65, 3.72]}>
+        <mesh>
+          <boxGeometry args={[1.65, 1.25, 0.14]} />
           <meshStandardMaterial
             color="#38bdf8"
             emissive="#0284c7"
-            emissiveIntensity={0.3}
+            emissiveIntensity={1.1}
             transparent
-            opacity={0.14}
+            opacity={0.55}
           />
         </mesh>
-        <mesh position={[0, 4.1, 0]}>
-          <boxGeometry args={[1.34, 8.4, 1.34]} />
-          <meshBasicMaterial color="#38bdf8" wireframe transparent opacity={0.45} />
+      </group>
+
+      {/* Central Glass Elevator Core + Moving Glowing Cabin */}
+      <group position={[0.9, 0, 0.3]}>
+        <mesh position={[0, 4.3, 0]}>
+          <boxGeometry args={[1.32, 8.8, 1.32]} />
+          <meshStandardMaterial
+            color="#38bdf8"
+            emissive="#0284c7"
+            emissiveIntensity={0.35}
+            transparent
+            opacity={0.15}
+          />
+        </mesh>
+        <mesh position={[0, 4.3, 0]}>
+          <boxGeometry args={[1.34, 8.8, 1.34]} />
+          <meshBasicMaterial color="#38bdf8" wireframe transparent opacity={0.48} />
         </mesh>
 
         {/* Moving Elevator Car */}
         <mesh ref={elevatorCabRef} position={[0, 0.6, 0]}>
-          <boxGeometry args={[1.02, 0.85, 1.02]} />
+          <boxGeometry args={[1.04, 0.88, 1.04]} />
           <meshStandardMaterial
             color="#38bdf8"
             emissive="#22d3ee"
-            emissiveIntensity={1.1}
+            emissiveIntensity={1.25}
             transparent
-            opacity={0.82}
+            opacity={0.88}
           />
         </mesh>
       </group>
@@ -325,12 +490,39 @@ const HologramComplex: React.FC<{ daylight: boolean }> = ({ daylight }) => {
             <meshStandardMaterial
               color="#f59e0b"
               emissive="#d97706"
-              emissiveIntensity={0.5}
+              emissiveIntensity={0.55}
               transparent
-              opacity={0.8}
+              opacity={0.85}
             />
           </mesh>
         ))}
+      </group>
+
+      {/* Autonomous Orbital AI Vision Scanner Drone + Volumetric LiDAR Cone */}
+      <group ref={droneRef} position={[5, 9.7, 0]}>
+        <mesh rotation={[Math.PI / 2, 0, 0]}>
+          <torusGeometry args={[0.42, 0.06, 12, 28]} />
+          <meshStandardMaterial
+            color="#22d3ee"
+            emissive="#06b6d4"
+            emissiveIntensity={1.6}
+          />
+        </mesh>
+        <mesh>
+          <octahedronGeometry args={[0.2, 0]} />
+          <meshBasicMaterial color="#ffffff" />
+        </mesh>
+        {/* Translucent LiDAR Downward Scan Cone */}
+        <mesh position={[0, -2.4, 0]}>
+          <coneGeometry args={[1.65, 4.8, 24, 1, true]} />
+          <meshBasicMaterial
+            color="#22d3ee"
+            transparent
+            opacity={daylight ? 0.08 : 0.13}
+            side={THREE.DoubleSide}
+            depthWrite={false}
+          />
+        </mesh>
       </group>
 
       {/* Glowing Spatial Place Nodes */}
@@ -341,7 +533,7 @@ const HologramComplex: React.FC<{ daylight: boolean }> = ({ daylight }) => {
             <meshStandardMaterial
               color={n.color}
               emissive={n.color}
-              emissiveIntensity={1.25}
+              emissiveIntensity={1.3}
             />
           </mesh>
           <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.05, 0]}>
@@ -349,14 +541,14 @@ const HologramComplex: React.FC<{ daylight: boolean }> = ({ daylight }) => {
             <meshBasicMaterial
               color={n.color}
               transparent
-              opacity={0.5}
+              opacity={0.55}
               side={THREE.DoubleSide}
             />
           </mesh>
         </group>
       ))}
 
-      {/* Luminous Multi-Floor Route Ribbon */}
+      {/* Luminous Multi-Floor Route Ribbon + Volumetric Tube Core */}
       <Line
         points={ROUTE_WAYPOINTS}
         vertexColors={routeColors}
@@ -364,19 +556,56 @@ const HologramComplex: React.FC<{ daylight: boolean }> = ({ daylight }) => {
         transparent
         opacity={0.98}
       />
+      <mesh geometry={routeTubeGeo}>
+        <meshStandardMaterial
+          color="#22d3ee"
+          emissive="#10b981"
+          emissiveIntensity={1.1}
+          transparent
+          opacity={0.42}
+          depthWrite={false}
+        />
+      </mesh>
+
+      {/* Marching 3D Route Flow Cones */}
+      {Array.from({ length: HERO_FLOW_CONES }).map((_, idx) => (
+        <mesh
+          key={`hero-cone-${idx}`}
+          ref={(el) => {
+            flowConeRefs.current[idx] = el;
+          }}
+        >
+          <coneGeometry args={[0.14, 0.38, 12]} />
+          <meshStandardMaterial
+            color="#34d399"
+            emissive="#10b981"
+            emissiveIntensity={1.6}
+          />
+        </mesh>
+      ))}
 
       {/* Animated Walker Sphere */}
       <mesh ref={walkerRef}>
-        <sphereGeometry args={[0.23, 20, 20]} />
+        <sphereGeometry args={[0.24, 20, 20]} />
         <meshBasicMaterial color="#ffffff" />
       </mesh>
       <mesh ref={walkerGlowRef}>
-        <sphereGeometry args={[0.48, 20, 20]} />
-        <meshBasicMaterial color="#38bdf8" transparent opacity={0.42} />
+        <sphereGeometry args={[0.5, 20, 20]} />
+        <meshBasicMaterial color="#38bdf8" transparent opacity={0.45} />
       </mesh>
 
-      {/* Start Photo-Localized Beacon */}
+      {/* Start Photo-Localized Beacon + Vertical Light Pillar */}
       <group position={start}>
+        <mesh position={[0, 1.6, 0]}>
+          <cylinderGeometry args={[0.06, 0.22, 3.2, 16, 1, true]} />
+          <meshBasicMaterial
+            color="#38bdf8"
+            transparent
+            opacity={0.22}
+            side={THREE.DoubleSide}
+            depthWrite={false}
+          />
+        </mesh>
         <mesh position={[0, 0.34, 0]}>
           <sphereGeometry args={[0.25, 20, 20]} />
           <meshStandardMaterial
@@ -400,8 +629,18 @@ const HologramComplex: React.FC<{ daylight: boolean }> = ({ daylight }) => {
         </mesh>
       </group>
 
-      {/* Floating 3D Destination Beacon Pin */}
+      {/* Floating 3D Destination Beacon Pin + Vertical Light Pillar */}
       <group position={dest}>
+        <mesh position={[0, 1.9, 0]}>
+          <cylinderGeometry args={[0.08, 0.26, 3.8, 16, 1, true]} />
+          <meshBasicMaterial
+            color="#34d399"
+            transparent
+            opacity={0.25}
+            side={THREE.DoubleSide}
+            depthWrite={false}
+          />
+        </mesh>
         <mesh
           ref={pulseRing1Ref}
           rotation={[-Math.PI / 2, 0, 0]}
@@ -462,9 +701,9 @@ const HologramComplex: React.FC<{ daylight: boolean }> = ({ daylight }) => {
           </bufferGeometry>
           <pointsMaterial
             size={0.11}
-            color="#7dd3fc"
+            color={xray ? '#22d3ee' : '#7dd3fc'}
             transparent
-            opacity={0.55}
+            opacity={0.58}
             sizeAttenuation
           />
         </points>
@@ -474,13 +713,15 @@ const HologramComplex: React.FC<{ daylight: boolean }> = ({ daylight }) => {
 };
 
 const Hero3D: React.FC = () => {
-  const [daylight, setDaylight] = useState(false);
+  const [mode, setMode] = useState<HeroVisualMode>('cyber');
   const [inView, setInView] = useState(true);
   const [tabVisible, setTabVisible] = useState(true);
   const [contextLost, setContextLost] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const isSmallScreen =
     typeof window !== 'undefined' && window.innerWidth < 768;
+
+  const daylight = mode === 'daylight';
 
   // Pause 3D render loop immediately when scrolled out of view or backgrounded on phones
   useEffect(() => {
@@ -510,7 +751,9 @@ const Hero3D: React.FC = () => {
       className={`relative h-full w-full select-none transition-colors duration-500 ${
         daylight
           ? 'bg-gradient-to-b from-sky-100 via-slate-100 to-slate-200'
-          : 'bg-transparent'
+          : mode === 'xray'
+            ? 'bg-gradient-to-b from-[#020B16] via-[#041527] to-[#020813]'
+            : 'bg-transparent'
       }`}
     >
       {contextLost ? (
@@ -521,7 +764,7 @@ const Hero3D: React.FC = () => {
           <button
             type="button"
             onClick={() => setContextLost(false)}
-            className="rounded-xl bg-cyan-500 px-3.5 py-2 text-xs font-extrabold text-slate-950"
+            className="min-h-[40px] rounded-xl bg-cyan-500 px-3.5 py-2 text-xs font-extrabold text-slate-950"
           >
             Resume 3D Twin
           </button>
@@ -529,7 +772,7 @@ const Hero3D: React.FC = () => {
       ) : (
         <Canvas
           camera={{ position: [14.5, 10.6, 16.5], fov: 39 }}
-          dpr={isSmallScreen ? 1 : [1, 1.25]}
+          dpr={isSmallScreen ? 1 : [1, 1.35]}
           frameloop={shouldRender ? 'always' : 'never'}
           performance={{ min: 0.55 }}
           gl={{
@@ -549,23 +792,23 @@ const Hero3D: React.FC = () => {
             canvas.addEventListener('webglcontextrestored', handleRestored, false);
           }}
         >
-          <ambientLight intensity={daylight ? 1.35 : 0.9} />
+          <ambientLight intensity={daylight ? 1.35 : 0.95} />
           <directionalLight
             position={[14, 22, 12]}
-            intensity={daylight ? 1.8 : 1.45}
+            intensity={daylight ? 1.8 : 1.5}
             color={daylight ? '#ffffff' : '#e0f2fe'}
           />
           <pointLight
             position={[-10, 6, -8]}
-            intensity={daylight ? 0.6 : 1.2}
+            intensity={daylight ? 0.6 : 1.25}
             color="#6366f1"
           />
           <pointLight
             position={[8, 8, 6]}
-            intensity={daylight ? 0.6 : 1.1}
+            intensity={daylight ? 0.6 : 1.15}
             color="#38bdf8"
           />
-          <HologramComplex daylight={daylight} />
+          <HologramComplex mode={mode} />
           <OrbitControls
             enableZoom={false}
             enablePan={false}
@@ -575,24 +818,54 @@ const Hero3D: React.FC = () => {
         </Canvas>
       )}
 
-      {/* Architectural Lighting Switcher */}
-      <button
-        type="button"
-        onClick={() => setDaylight((v) => !v)}
-        className="absolute top-4 right-4 z-20 inline-flex items-center gap-1.5 rounded-xl bg-slate-950/80 px-3 py-1.5 text-[11px] font-bold text-white ring-1 ring-white/15 backdrop-blur-md hover:bg-slate-900 transition"
-      >
-        {daylight ? (
-          <>
-            <Moon className="h-3.5 w-3.5 text-cyan-400" />
-            Night Hologram
-          </>
-        ) : (
-          <>
-            <Sun className="h-3.5 w-3.5 text-amber-300" />
-            Daylight Twin
-          </>
-        )}
-      </button>
+      {/* 3-Style Architectural Render Switcher (Cyber · Daylight · X-Ray) */}
+      <div className="absolute top-3.5 right-3.5 z-20 inline-flex items-center gap-1 rounded-xl bg-slate-950/90 p-1 text-[11px] font-bold text-white ring-1 ring-white/15 shadow-xl">
+        <button
+          type="button"
+          onClick={() => setMode('cyber')}
+          className={`inline-flex min-h-[32px] items-center gap-1 rounded-lg px-2.5 py-1 transition ${
+            mode === 'cyber'
+              ? 'bg-cyan-500 text-slate-950 font-extrabold shadow-sm'
+              : 'text-slate-300 hover:text-white'
+          }`}
+          title="Cyber Hologram Mode"
+        >
+          <Moon className="h-3 w-3" />
+          <span>Cyber</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setMode('daylight')}
+          className={`inline-flex min-h-[32px] items-center gap-1 rounded-lg px-2.5 py-1 transition ${
+            mode === 'daylight'
+              ? 'bg-amber-400 text-slate-950 font-extrabold shadow-sm'
+              : 'text-slate-300 hover:text-white'
+          }`}
+          title="Architectural Daylight Mode"
+        >
+          <Sun className="h-3 w-3" />
+          <span>Day</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setMode('xray')}
+          className={`inline-flex min-h-[32px] items-center gap-1 rounded-lg px-2.5 py-1 transition ${
+            mode === 'xray'
+              ? 'bg-indigo-500 text-white font-extrabold shadow-sm'
+              : 'text-slate-300 hover:text-white'
+          }`}
+          title="Wireframe X-Ray Blueprint Mode"
+        >
+          <ScanLine className="h-3 w-3" />
+          <span>X-Ray</span>
+        </button>
+      </div>
+
+      {/* Subtle AI Scanner Telemetry Pill */}
+      <div className="pointer-events-none hidden sm:inline-flex absolute bottom-14 right-3.5 z-10 items-center gap-1.5 rounded-lg bg-slate-950/80 px-2.5 py-1 text-[10px] font-mono font-bold text-cyan-300 ring-1 ring-cyan-400/30">
+        <Cpu className="h-3 w-3 text-emerald-400" />
+        <span>ORBITAL LIDAR + A* ACTIVE</span>
+      </div>
     </div>
   );
 };
