@@ -374,6 +374,9 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
     <AnimatePresence>
       <div className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-5 overflow-y-auto bg-slate-950/75 backdrop-blur-md">
         <motion.div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Visual Indoor Positioning for ${venue.name}`}
           initial={{ opacity: 0, scale: 0.96, y: 10 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.96, y: 10 }}

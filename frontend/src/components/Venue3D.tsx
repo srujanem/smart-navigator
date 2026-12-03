@@ -1309,13 +1309,14 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
     };
   }, []);
 
-  // Sync selectedNodeId prop with inspected node
+  // Sync selectedNodeId prop with inspected node (on mobile route view, bottom dock handles active step so 3D view stays unobstructed until tapped)
   useEffect(() => {
     if (props.selectedNodeId) {
+      if (isSmallScreen && hasRoute) return;
       const match = props.graph.nodes.find((n) => n.id === props.selectedNodeId);
       if (match) setInspectedNode(match);
     }
-  }, [props.selectedNodeId, props.graph.nodes]);
+  }, [props.selectedNodeId, props.graph.nodes, isSmallScreen, hasRoute]);
 
   // Reset chase/first_person camera mode if route is cleared
   useEffect(() => {
@@ -1479,24 +1480,24 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
       </Canvas>
       )}
 
-      {/* Unified Responsive Top HUD (Zero Overlap on 360px Phones + >=40px Touch Targets!) */}
+      {/* Unified Responsive Top HUD (Zero Overlap & Zero Clipping on 320-360px Phones + >=40px Touch Targets!) */}
       <div
         onPointerDown={(e) => e.stopPropagation()}
-        className="pointer-events-none absolute top-2.5 inset-x-2.5 z-30 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-1.5"
+        className="pointer-events-none absolute top-2 inset-x-2 sm:top-2.5 sm:inset-x-2.5 z-30 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-1.5"
       >
         {/* Row 1 / Left: Camera Mode Ribbon + Mobile 3D Options Toggle */}
-        <div className="pointer-events-auto flex items-center gap-1 rounded-xl bg-slate-950/95 p-1 text-xs ring-1 ring-white/15 shadow-lg w-full sm:w-auto">
+        <div className="pointer-events-auto flex items-center gap-0.5 sm:gap-1 rounded-xl bg-slate-950/95 p-1 text-xs ring-1 ring-white/15 shadow-lg w-full sm:w-auto overflow-hidden">
           <button
             type="button"
             onClick={() => setCameraMode('orbit')}
-            className={`flex-1 sm:flex-none min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg px-2 sm:px-2.5 py-1 text-[11px] font-bold transition ${
+            className={`flex-1 sm:flex-none min-w-0 min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg px-1.5 sm:px-2.5 py-1 text-[11px] font-bold transition ${
               cameraMode === 'orbit'
                 ? 'bg-cyan-500 text-slate-950 shadow-sm'
                 : 'text-slate-300 hover:bg-white/10'
             }`}
           >
-            <Orbit className="h-3.5 w-3.5 shrink-0" />
-            <span>Orbit</span>
+            <Orbit className={`${hasRoute ? 'hidden sm:block' : 'block'} h-3.5 w-3.5 shrink-0`} />
+            <span className="truncate">Orbit</span>
           </button>
 
           {hasRoute && (
@@ -1504,26 +1505,26 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
               <button
                 type="button"
                 onClick={() => setCameraMode('chase')}
-                className={`flex-1 sm:flex-none min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg px-2 sm:px-2.5 py-1 text-[11px] font-bold transition ${
+                className={`flex-1 sm:flex-none min-w-0 min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg px-1.5 sm:px-2.5 py-1 text-[11px] font-bold transition ${
                   cameraMode === 'chase'
                     ? 'bg-emerald-400 text-slate-950 shadow-sm'
                     : 'text-slate-300 hover:bg-white/10'
                 }`}
               >
-                <Navigation className="h-3.5 w-3.5 shrink-0" />
-                <span>Chase</span>
+                <Navigation className="hidden sm:block h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Chase</span>
               </button>
               <button
                 type="button"
                 onClick={() => setCameraMode('first_person')}
-                className={`flex-1 sm:flex-none min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg px-2 sm:px-2.5 py-1 text-[11px] font-bold transition ${
+                className={`flex-1 sm:flex-none min-w-0 min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg px-1.5 sm:px-2.5 py-1 text-[11px] font-bold transition ${
                   cameraMode === 'first_person'
                     ? 'bg-purple-400 text-slate-950 shadow-sm'
                     : 'text-slate-300 hover:bg-white/10'
                 }`}
               >
-                <Eye className="h-3.5 w-3.5 shrink-0" />
-                <span>Walk</span>
+                <Eye className="hidden sm:block h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Walk</span>
               </button>
             </>
           )}
@@ -1533,21 +1534,21 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
             onClick={() =>
               setCameraMode((m) => (m === 'top_down' ? 'orbit' : 'top_down'))
             }
-            className={`flex-1 sm:flex-none min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg px-2 sm:px-2.5 py-1 text-[11px] font-bold transition ${
+            className={`flex-1 sm:flex-none min-w-0 min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg px-1.5 sm:px-2.5 py-1 text-[11px] font-bold transition ${
               cameraMode === 'top_down'
                 ? 'bg-amber-400 text-slate-950 shadow-sm'
                 : 'text-slate-300 hover:bg-white/10'
             }`}
             title="Top-down architectural drone view"
           >
-            <Compass className="h-3.5 w-3.5 shrink-0" />
-            <span>Top</span>
+            <Compass className={`${hasRoute ? 'hidden sm:block' : 'block'} h-3.5 w-3.5 shrink-0`} />
+            <span className="truncate">Top</span>
           </button>
 
           <button
             type="button"
             onClick={() => setMobileToolsOpen((v) => !v)}
-            className={`sm:hidden min-h-[40px] inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition shrink-0 ${
+            className={`sm:hidden min-h-[40px] inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-[11px] font-extrabold transition shrink-0 ${
               mobileToolsOpen
                 ? 'bg-indigo-500 text-white shadow-sm'
                 : 'bg-white/10 text-cyan-200'
@@ -1701,9 +1702,9 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
         </div>
       )}
 
-      {/* FIXED ANCHOR INSPECTOR PANEL & LANDMARK CAROUSEL (Never overlaps 3D scene) */}
+      {/* FIXED ANCHOR INSPECTOR PANEL & LANDMARK CAROUSEL (Compact on mobile when no media so 3D scene stays clear) */}
       {inspectedNode && (
-        <div className="absolute bottom-3 right-3 sm:bottom-4 sm:right-4 z-20 w-[calc(100%-1.5rem)] sm:w-80 rounded-2xl bg-slate-950/95 p-3 text-white ring-1 ring-white/20 shadow-2xl backdrop-blur-xl transition-all">
+        <div className="absolute bottom-2.5 inset-x-2.5 sm:inset-x-auto sm:bottom-4 sm:right-4 z-20 sm:w-80 rounded-2xl bg-slate-950/95 p-3 text-white ring-1 ring-white/20 shadow-2xl backdrop-blur-xl transition-all">
           <div className="flex items-center justify-between mb-2">
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="h-2 w-2 rounded-full bg-cyan-400 shrink-0 animate-pulse" />
@@ -1715,7 +1716,7 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
             <button
               type="button"
               onClick={() => setInspectedNode(null)}
-              className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-300 bg-white/10 hover:text-white hover:bg-white/20"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-300 bg-white/10 hover:text-white hover:bg-white/20"
               title="Close panel"
               aria-label="Close panel"
             >
@@ -1723,38 +1724,43 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
             </button>
           </div>
 
-          {/* Media View (Video or High-DPI Photo) */}
-          <div className="relative h-40 w-full overflow-hidden rounded-xl bg-slate-900 ring-1 ring-white/10">
-            {inspectedNode.video_url ? (
-              <video
-                src={mediaUrl(inspectedNode.video_url)}
-                poster={
-                  inspectedNode.photo_url
-                    ? mediaUrl(inspectedNode.photo_url)
-                    : undefined
-                }
-                autoPlay
-                loop
-                muted
-                playsInline
-                className="h-full w-full object-cover"
-              />
-            ) : inspectedNode.photo_url ? (
-              <img
-                src={mediaUrl(inspectedNode.photo_url)}
-                alt={inspectedNode.name}
-                loading="lazy"
-                className="h-full w-full object-contain bg-slate-950"
-              />
-            ) : (
-              <div className="flex h-full items-center justify-center text-xs text-slate-400">
-                No preview photo for this spot
-              </div>
-            )}
-            <span className="absolute bottom-2 left-2 rounded-md bg-slate-950/80 px-2 py-0.5 text-[10px] font-bold text-cyan-300">
-              {inspectedNode.kind}
-            </span>
-          </div>
+          {/* Media View (Video or High-DPI Photo; compact badge on mobile when empty) */}
+          {inspectedNode.video_url || inspectedNode.photo_url ? (
+            <div className="relative h-36 sm:h-40 w-full overflow-hidden rounded-xl bg-slate-900 ring-1 ring-white/10">
+              {inspectedNode.video_url ? (
+                <video
+                  src={mediaUrl(inspectedNode.video_url)}
+                  poster={
+                    inspectedNode.photo_url
+                      ? mediaUrl(inspectedNode.photo_url)
+                      : undefined
+                  }
+                  autoPlay
+                  loop
+                  muted
+                  playsInline
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <img
+                  src={mediaUrl(inspectedNode.photo_url)}
+                  alt={inspectedNode.name}
+                  loading="lazy"
+                  className="h-full w-full object-contain bg-slate-950"
+                />
+              )}
+              <span className="absolute bottom-2 left-2 rounded-md bg-slate-950/80 px-2 py-0.5 text-[10px] font-bold text-cyan-300">
+                {inspectedNode.kind}
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between rounded-xl bg-slate-900/90 px-3 py-2 text-xs text-slate-400 ring-1 ring-white/10">
+              <span>No preview photo for this spot</span>
+              <span className="rounded-md bg-slate-950 px-2 py-0.5 text-[10px] font-bold text-cyan-300">
+                {inspectedNode.kind}
+              </span>
+            </div>
+          )}
 
           <div className="mt-2.5 flex items-center justify-between gap-2">
             <div className="min-w-0">
