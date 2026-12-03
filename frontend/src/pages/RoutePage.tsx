@@ -918,9 +918,9 @@ export const RoutePage: React.FC = () => {
       {/* =================================================================== */}
       <header className="sticky top-0 z-40 w-full border-b border-white/10 bg-[#070B18] text-white safe-top-header">
         <div className="mx-auto max-w-7xl px-3 sm:px-6 lg:px-8 py-2 sm:py-3 space-y-2">
-          {/* Top Row: Back + Origin -> Destination (full-width on phones, no title squishing!) */}
-          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2 min-w-0">
-            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          {/* Top Row: Back + Origin -> Destination (spacious on both phones and desktops!) */}
+          <div className="flex flex-col xl:flex-row xl:flex-wrap xl:items-center xl:justify-between gap-2.5 min-w-0">
+            <div className="flex items-center gap-2.5 min-w-0 xl:min-w-[300px] flex-1">
               <Link
                 to={`/v/${slug}`}
                 className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/[0.08] text-slate-200 ring-1 ring-white/10 hover:bg-white/15 transition"
@@ -1014,7 +1014,7 @@ export const RoutePage: React.FC = () => {
             </div>
 
             {/* Desktop Controls: Emergency Exit + Re-check + Story + Help + Haptics + Share + Voice */}
-            <div className="hidden lg:flex flex-wrap items-center gap-2 shrink-0">
+            <div className="hidden lg:flex flex-wrap items-center gap-1.5">
               {!isEmergency && (
                 <button
                   type="button"
