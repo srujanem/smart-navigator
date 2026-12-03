@@ -774,6 +774,10 @@ const SceneContent: React.FC<
               );
               const border = rectBorder(sw, sd);
               const wallH = selectedLevel === 'all' ? 4.2 : 3.2;
+              const cutawayLiftY =
+                tf.levels.length === 1 && explodeFactor > 1
+                  ? (explodeFactor - 1) * 3.8
+                  : 0;
 
               return (
                 <group key={`${b.id}-${fl.id}`} position={[cx, wy, cz]}>
@@ -810,9 +814,9 @@ const SceneContent: React.FC<
                     />
                   </mesh>
 
-                  {/* Translucent Glass Curtain Wall + Mid-Height Louver Band */}
+                  {/* Translucent Glass Curtain Wall + Mid-Height Louver Band (lifts upward in Exploded Cutaway!) */}
                   {isFocused && (
-                    <>
+                    <group position={[0, cutawayLiftY, 0]}>
                       <mesh position={[0, wallH / 2 + 0.16, 0]}>
                         <boxGeometry args={[sw - 0.14, wallH, sd - 0.14]} />
                         <meshStandardMaterial
@@ -832,7 +836,7 @@ const SceneContent: React.FC<
                         transparent
                         opacity={xray ? 0.5 : 0.24}
                       />
-                    </>
+                    </group>
                   )}
 
                   <Line
@@ -852,7 +856,7 @@ const SceneContent: React.FC<
 
                   {/* Rooftop Architectural Landmark on Top Floor (Helipad Cross / Skylight Crown) */}
                   {fl.level === topLvl && selectedLevel === 'all' && (
-                    <group position={[0, wallH + 0.26, 0]}>
+                    <group position={[0, wallH + 0.26 + cutawayLiftY * 1.35, 0]}>
                       <Line
                         points={border}
                         color={daylight ? '#0284c7' : '#22d3ee'}
@@ -1474,7 +1478,10 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
       )}
 
       {/* Top Left: 4-Mode Camera Ribbon */}
-      <div className="absolute top-2.5 left-2.5 z-10 flex items-center gap-1 rounded-xl bg-slate-950/90 p-1 text-xs ring-1 ring-white/10 shadow-lg">
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        className="pointer-events-auto absolute top-2.5 left-2.5 z-30 flex items-center gap-1 rounded-xl bg-slate-950/90 p-1 text-xs ring-1 ring-white/15 shadow-lg"
+      >
         <button
           type="button"
           onClick={() => setCameraMode('orbit')}
@@ -1534,8 +1541,11 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
         </button>
       </div>
 
-      {/* Top Right: Architectural Tools in One Tidy Row */}
-      <div className="absolute top-2.5 right-2.5 z-10 flex items-center gap-1 rounded-xl bg-slate-950/90 p-1 text-xs ring-1 ring-white/10 shadow-lg">
+      {/* Top Right: Architectural Tools + Direct 3-Style Switcher */}
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        className="pointer-events-auto absolute top-2.5 right-2.5 z-30 flex flex-wrap items-center justify-end gap-1 rounded-xl bg-slate-950/90 p-1 text-xs ring-1 ring-white/15 shadow-lg"
+      >
         {props.selectedLevel === 'all' && (
           <button
             type="button"
@@ -1545,7 +1555,7 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
                 ? 'bg-indigo-500 text-white shadow-sm'
                 : 'text-slate-300 hover:bg-white/10'
             }`}
-            title="Explode floor spacing"
+            title="Explode floor / cutaway spacing"
           >
             <Layers className="h-3.5 w-3.5 text-cyan-300" />
             <span>{explodeFactor}×</span>
@@ -1611,39 +1621,47 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
           {mobileTouchOrbit ? '🕹️ Orbit' : '📜 Scroll'}
         </button>
 
-        <button
-          type="button"
-          onClick={() =>
-            setRenderStyle((cur) =>
-              cur === 'cyber' ? 'daylight' : cur === 'daylight' ? 'xray' : 'cyber',
-            )
-          }
-          className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
-            renderStyle === 'xray'
-              ? 'bg-indigo-500 text-white shadow-sm'
-              : renderStyle === 'daylight'
+        <div className="inline-flex items-center gap-0.5 rounded-lg bg-white/[0.07] p-0.5">
+          <button
+            type="button"
+            onClick={() => setRenderStyle('cyber')}
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-extrabold transition ${
+              renderStyle === 'cyber'
+                ? 'bg-cyan-500 text-slate-950 shadow-sm'
+                : 'text-slate-300 hover:text-white'
+            }`}
+            title="Cyber Hologram Mode"
+          >
+            <Moon className="h-3 w-3" />
+            <span className="hidden md:inline">Cyber</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setRenderStyle('daylight')}
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-extrabold transition ${
+              renderStyle === 'daylight'
                 ? 'bg-amber-400 text-slate-950 shadow-sm'
-                : 'text-slate-300 hover:bg-white/10'
-          }`}
-          title="Cycle 3D Visual Style: Cyber Hologram → Daylight → X-Ray Wireframe"
-        >
-          {renderStyle === 'cyber' ? (
-            <>
-              <Sun className="h-3.5 w-3.5 text-amber-300" />
-              <span className="hidden sm:inline">Day</span>
-            </>
-          ) : renderStyle === 'daylight' ? (
-            <>
-              <ScanLine className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">X-Ray</span>
-            </>
-          ) : (
-            <>
-              <Moon className="h-3.5 w-3.5 text-cyan-300" />
-              <span className="hidden sm:inline">Cyber</span>
-            </>
-          )}
-        </button>
+                : 'text-slate-300 hover:text-white'
+            }`}
+            title="Architectural Daylight Mode"
+          >
+            <Sun className="h-3 w-3" />
+            <span className="hidden md:inline">Day</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setRenderStyle('xray')}
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-extrabold transition ${
+              renderStyle === 'xray'
+                ? 'bg-indigo-500 text-white shadow-sm'
+                : 'text-slate-300 hover:text-white'
+            }`}
+            title="Wireframe X-Ray Blueprint Mode"
+          >
+            <ScanLine className="h-3 w-3" />
+            <span className="hidden md:inline">X-Ray</span>
+          </button>
+        </div>
       </div>
 
       {/* Floating Native React Hover Pill (Zero Portal removeChild Conflicts) */}

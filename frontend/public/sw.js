@@ -1,6 +1,6 @@
-const CACHE_NAME = 'navigator-pwa-v25';
+const CACHE_NAME = 'navigator-pwa-v26';
 const OFFLINE_VENUES_CACHE = 'navigator-offline-venues-v1';
-const SHELL_ASSETS = ['/', '/index.html', '/manifest.json', '/favicon.svg', '/offline-bundle.json'];
+const SHELL_ASSETS = ['/manifest.json', '/favicon.svg', '/offline-bundle.json'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -76,10 +76,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // SPA navigation fallback to cached index.html when offline
+  // SPA navigation: strictly fetch fresh HTML when online so deploys never reference stale hashed chunks
   if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req)
+      fetch(req, { cache: 'no-cache' })
         .then((res) => {
           if (res && res.ok) {
             const copy = res.clone();

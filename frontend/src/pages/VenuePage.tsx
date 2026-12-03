@@ -1429,9 +1429,9 @@ export const VenuePage: React.FC = () => {
               />
             )}
 
-            {/* Selected Node Inspector Overlay Card (Mobile Bottom Sheet / Desktop Top-Right Floating) */}
+            {/* Selected Node Inspector Overlay Card (Anchored Bottom-Right so it NEVER overlaps 3D/2D top toolbars!) */}
             {inspectedNode && (
-              <div className="absolute inset-x-3 bottom-3 sm:bottom-auto sm:top-3 sm:right-3 sm:left-auto sm:w-80 z-20 overflow-hidden rounded-2xl bg-white/95 shadow-2xl ring-1 ring-slate-900/10 backdrop-blur-xl transition-all">
+              <div className="absolute inset-x-3 bottom-3 sm:left-auto sm:right-3 sm:w-80 z-30 overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-slate-900/10 transition-all">
                 <div className="relative h-40 w-full bg-slate-950 overflow-hidden">
                   {inspectedNode.photo_url && !failedPhotoUrls.has(inspectedNode.photo_url) ? (
                     <img
