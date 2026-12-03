@@ -1216,20 +1216,20 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
           </div>
         </div>
 
-        {/* Right: Non-Overlapping Quick Action Pills (Auto-Walk + Gyro 360° + Zoom + Share) */}
+        {/* Right: Non-Overlapping Quick Action Pills (Auto-Walk + Gyro 360° + Zoom + Share, all >=40px!) */}
         <div className="pointer-events-auto flex flex-col sm:flex-row items-end sm:items-center gap-1.5 shrink-0">
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => setAutoWalk((v) => !v)}
-              className={`sm:hidden inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-extrabold ring-1 shadow-lg transition ${
+              className={`sm:hidden inline-flex min-h-[40px] items-center gap-1 rounded-full px-3 py-1.5 text-xs font-extrabold ring-1 shadow-lg transition ${
                 autoWalk
                   ? 'bg-amber-400 text-slate-950 ring-amber-200'
                   : 'bg-[#11161F]/95 text-cyan-300 ring-white/20'
               }`}
               title="Auto-Walk Route"
             >
-              {autoWalk ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+              {autoWalk ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
               <span>{autoWalk ? 'Pause' : 'Walk'}</span>
             </button>
 
@@ -1237,7 +1237,7 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
               <button
                 type="button"
                 onClick={() => void toggleGyroMode()}
-                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-extrabold ring-1 shadow-lg transition ${
+                className={`inline-flex min-h-[40px] items-center gap-1 rounded-full px-3 py-1.5 text-xs font-extrabold ring-1 shadow-lg transition ${
                   gyroEnabled
                     ? 'bg-cyan-400 text-slate-950 ring-cyan-200'
                     : 'bg-[#11161F]/95 text-emerald-300 ring-white/20 hover:bg-[#1B2230]'
@@ -1247,13 +1247,13 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
                 <span>🌐 {gyroEnabled ? '360° ON' : '360° Gyro'}</span>
               </button>
             ) : (
-              <span className="inline-flex items-center gap-1 rounded-full bg-[#11161F]/95 px-2.5 py-1.5 text-[10px] font-extrabold text-cyan-200 ring-1 ring-white/20 shadow-lg">
+              <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-[#11161F]/95 px-2.5 py-1.5 text-[10px] font-extrabold text-cyan-200 ring-1 ring-white/20 shadow-lg">
                 📷 HD View
               </span>
             )}
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
             {currentPhotoUrl && onOpenLightbox && (
               <button
                 type="button"
@@ -1263,28 +1263,31 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
                     `${activeStep?.name || venue.name} (${formatLevel(activeStep?.level ?? 0)})`,
                   )
                 }
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#11161F]/95 text-white ring-1 ring-white/20 shadow-lg hover:bg-[#1B2230] transition"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[#11161F]/95 text-white ring-1 ring-white/20 shadow-lg hover:bg-[#1B2230] transition"
                 title="Inspect full photo"
+                aria-label="Inspect full photo"
               >
-                <Maximize2 className="h-3.5 w-3.5 text-cyan-300" />
+                <Maximize2 className="h-4 w-4 text-cyan-300" />
               </button>
             )}
             {onShareRoute && (
               <button
                 type="button"
                 onClick={onShareRoute}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#11161F]/95 text-white ring-1 ring-white/20 shadow-lg hover:bg-[#1B2230] transition"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[#11161F]/95 text-white ring-1 ring-white/20 shadow-lg hover:bg-[#1B2230] transition"
                 title="Share Route"
+                aria-label="Share Route"
               >
-                <Share2 className="h-3.5 w-3.5" />
+                <Share2 className="h-4 w-4" />
               </button>
             )}
             {onClose && (
               <button
                 type="button"
                 onClick={onClose}
-                className="hidden sm:inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#11161F]/95 text-white ring-1 ring-white/20 shadow-lg hover:bg-[#1B2230] transition"
+                className="hidden sm:inline-flex h-10 w-10 items-center justify-center rounded-full bg-[#11161F]/95 text-white ring-1 ring-white/20 shadow-lg hover:bg-[#1B2230] transition"
                 title="Exit Street View"
+                aria-label="Exit Street View"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1300,8 +1303,8 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
         data-no-drag="true"
         className={`absolute bottom-2.5 left-2.5 z-20 overflow-hidden rounded-2xl bg-[#E8EEF5] ring-2 ring-white shadow-2xl transition-all duration-200 ${
           miniMapExpanded
-            ? 'h-44 w-56 sm:h-56 sm:w-72'
-            : 'h-20 w-28 sm:h-28 sm:w-44'
+            ? 'h-48 w-60 sm:h-56 sm:w-72'
+            : 'h-24 w-32 sm:h-28 sm:w-44'
         }`}
       >
         <svg
@@ -1398,21 +1401,22 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
           )}
         </svg>
 
-        {/* Bottom-left Expand Mini-Map Button (exact match to Google Street View mini-map!) */}
+        {/* Top-right 40x40px Expand Mini-Map Button (comfortable phone touch target!) */}
         <button
           type="button"
           onClick={() => setMiniMapExpanded((v) => !v)}
-          className="absolute bottom-1.5 left-1.5 flex h-6 w-6 items-center justify-center rounded-md bg-white/95 text-slate-800 shadow ring-1 ring-slate-300 hover:bg-white"
+          className="absolute top-1.5 right-1.5 flex h-10 w-10 items-center justify-center rounded-xl bg-white/95 text-slate-800 shadow-md ring-1 ring-slate-300 hover:bg-white active:scale-95 transition"
           title={miniMapExpanded ? 'Shrink mini-map' : 'Expand mini-map'}
+          aria-label={miniMapExpanded ? 'Shrink mini-map' : 'Expand mini-map'}
         >
           {miniMapExpanded ? (
-            <Minimize2 className="h-3.5 w-3.5" />
+            <Minimize2 className="h-4 w-4" />
           ) : (
-            <Maximize2 className="h-3.5 w-3.5" />
+            <Maximize2 className="h-4 w-4" />
           )}
         </button>
 
-        <span className="pointer-events-none absolute bottom-1.5 right-2 rounded bg-white/90 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-slate-800 shadow-sm">
+        <span className="pointer-events-none absolute bottom-1.5 left-1.5 right-1.5 truncate rounded bg-white/90 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-slate-800 shadow-sm text-center">
           {activeNode?.name || venue.name}
         </span>
       </div>
@@ -1422,7 +1426,7 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
       {/* ===================================================================== */}
       <div
         data-no-drag="true"
-        className="absolute bottom-3 right-3 z-20 flex flex-col items-center gap-2"
+        className="absolute bottom-2.5 right-2.5 z-20 flex flex-col items-center gap-1.5"
       >
         {/* Rotating Google Street View Compass Needle (Tap to Reset Heading Straight Ahead) */}
         <button
@@ -1433,7 +1437,8 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
             setFovZoom(1);
           }}
           title="Reset camera heading straight down the corridor"
-          className="flex h-10 w-10 items-center justify-center rounded-full bg-[#11161F]/90 ring-1 ring-white/20 shadow-xl hover:bg-[#1B2230] transition"
+          aria-label="Reset camera heading"
+          className="flex h-10 w-10 items-center justify-center rounded-full bg-[#11161F]/95 ring-1 ring-white/20 shadow-xl hover:bg-[#1B2230] transition"
         >
           <svg
             viewBox="0 0 36 36"
@@ -1448,21 +1453,23 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
           </svg>
         </button>
 
-        {/* + / - Zoom Stack */}
-        <div className="flex flex-col overflow-hidden rounded-xl bg-[#11161F]/90 ring-1 ring-white/20 shadow-xl">
+        {/* + / - Zoom Stack (40x40px touch targets) */}
+        <div className="flex flex-col overflow-hidden rounded-xl bg-[#11161F]/95 ring-1 ring-white/20 shadow-xl">
           <button
             type="button"
             onClick={() => setFovZoom((z) => clamp(+(z + 0.25).toFixed(2), 1, 2.2))}
-            className="flex h-8 w-8 items-center justify-center text-white hover:bg-white/15 border-b border-white/10 transition"
+            className="flex h-10 w-10 items-center justify-center text-white hover:bg-white/15 border-b border-white/10 transition"
             title="Zoom in"
+            aria-label="Zoom in"
           >
             <Plus className="h-4 w-4" />
           </button>
           <button
             type="button"
             onClick={() => setFovZoom((z) => clamp(+(z - 0.25).toFixed(2), 1, 2.2))}
-            className="flex h-8 w-8 items-center justify-center text-white hover:bg-white/15 transition"
+            className="flex h-10 w-10 items-center justify-center text-white hover:bg-white/15 transition"
             title="Zoom out"
+            aria-label="Zoom out"
           >
             <Minus className="h-4 w-4" />
           </button>

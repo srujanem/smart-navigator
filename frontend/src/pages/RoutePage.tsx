@@ -1172,6 +1172,16 @@ export const RoutePage: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setMobileToolsOpen(false);
+                  setStoryModeOpen(true);
+                }}
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-emerald-500/20 px-3 py-2 text-xs font-extrabold text-emerald-200 ring-1 ring-emerald-400/40"
+              >
+                📱 Story Mode
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileToolsOpen(false);
                   setHelpCardOpen(true);
                 }}
                 className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-indigo-500/20 px-3 py-2 text-xs font-bold text-indigo-200 ring-1 ring-indigo-400/35"
@@ -1289,7 +1299,7 @@ export const RoutePage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => updateRouteParams(effectiveFromId, effectiveToId, 'walk')}
-                    className={`inline-flex min-h-[38px] items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-bold whitespace-nowrap transition ${
+                    className={`inline-flex min-h-[40px] items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-bold whitespace-nowrap transition ${
                       profileParam === 'walk'
                         ? 'bg-white text-slate-950 shadow-sm'
                         : 'text-slate-300 hover:text-white'
@@ -1301,7 +1311,7 @@ export const RoutePage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => updateRouteParams(effectiveFromId, effectiveToId, 'wheelchair')}
-                    className={`inline-flex min-h-[38px] items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-bold whitespace-nowrap transition ${
+                    className={`inline-flex min-h-[40px] items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-bold whitespace-nowrap transition ${
                       profileParam === 'wheelchair'
                         ? 'bg-emerald-500 text-slate-950 shadow-sm'
                         : 'text-slate-300 hover:text-white'
@@ -1313,7 +1323,7 @@ export const RoutePage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => updateRouteParams(effectiveFromId, effectiveToId, 'stretcher')}
-                    className={`inline-flex min-h-[38px] items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-bold whitespace-nowrap transition ${
+                    className={`inline-flex min-h-[40px] items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-bold whitespace-nowrap transition ${
                       profileParam === 'stretcher'
                         ? 'bg-amber-400 text-slate-950 shadow-sm'
                         : 'text-slate-300 hover:text-white'
@@ -1330,7 +1340,7 @@ export const RoutePage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setAltIndex(-1)}
-                    className={`min-h-[36px] rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                    className={`min-h-[40px] rounded-xl px-3 py-2 text-xs font-semibold transition ${
                       altIndex === -1
                         ? 'bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-400/50'
                         : 'bg-white/[0.06] text-slate-300 hover:text-white'
@@ -1343,7 +1353,7 @@ export const RoutePage: React.FC = () => {
                       key={i}
                       type="button"
                       onClick={() => setAltIndex(i)}
-                      className={`min-h-[36px] rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                      className={`min-h-[40px] rounded-xl px-3 py-2 text-xs font-semibold transition ${
                         altIndex === i
                           ? 'bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-400/50'
                           : 'bg-white/[0.06] text-slate-300 hover:text-white'
@@ -1737,12 +1747,12 @@ export const RoutePage: React.FC = () => {
                   </div>
                 )}
 
-                <div className="flex items-center justify-between bg-slate-950/80 px-4 py-2 text-[11px] text-slate-400 border-t border-white/10">
+                <div className="flex items-center justify-between gap-2 bg-slate-950/80 px-3.5 py-2 text-[11px] text-slate-400 border-t border-white/10">
                   <span>👆 Swipe left/right for steps</span>
                   <button
                     type="button"
                     onClick={() => setRecheckOpen(true)}
-                    className="font-bold text-cyan-300 hover:text-cyan-200"
+                    className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl bg-cyan-500/15 px-3 py-2 text-xs font-bold text-cyan-300 ring-1 ring-cyan-400/30 hover:bg-cyan-500/25 hover:text-cyan-200 transition"
                   >
                     📷 Lost? Snap Photo
                   </button>
@@ -1873,7 +1883,7 @@ export const RoutePage: React.FC = () => {
                             setSelectedLevel(activeStep?.level ?? route.levels[0] ?? 0);
                           }
                         }}
-                        className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-extrabold transition ${
+                        className={`min-h-[40px] rounded-md px-3 py-2 text-xs font-extrabold transition ${
                           twinMode === '2d'
                             ? 'bg-slate-900 text-white'
                             : 'text-slate-600'
@@ -1884,7 +1894,7 @@ export const RoutePage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setTwinMode('3d')}
-                        className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-extrabold transition ${
+                        className={`min-h-[40px] rounded-md px-3 py-2 text-xs font-extrabold transition ${
                           twinMode === '3d'
                             ? 'bg-indigo-600 text-white'
                             : 'text-slate-600'
@@ -1896,8 +1906,14 @@ export const RoutePage: React.FC = () => {
                   </div>
                 )}
 
-                {/* FULL-BLEED WORKSPACE STAGE (Sized so Mobile Header + Tabs + Stage + Bottom Thumb Dock fit in 1 screen) */}
-                <div className="relative h-[calc(100dvh-16.5rem)] min-h-[340px] max-h-[500px] sm:h-[540px] lg:h-[calc(100dvh-14.5rem)] lg:max-h-[680px] w-full overflow-hidden rounded-3xl bg-[#060A16] ring-1 ring-slate-900/15 shadow-2xl">
+                {/* FULL-BLEED WORKSPACE STAGE (Sized so Mobile Header + Tabs + Stage + Bottom Thumb Dock fit in 1 screen with 0px occlusion) */}
+                <div
+                  className={`relative ${
+                    showStreetStage
+                      ? 'h-[calc(100dvh-19.5rem)] min-h-[300px] max-h-[455px]'
+                      : 'h-[calc(100dvh-22rem)] min-h-[290px] max-h-[420px]'
+                  } sm:h-[540px] sm:max-h-none lg:h-[calc(100dvh-14.5rem)] lg:max-h-[680px] w-full overflow-hidden rounded-3xl bg-[#060A16] ring-1 ring-slate-900/15 shadow-2xl`}
+                >
                   {showStreetStage ? (
                     <GoogleStreetViewStage
                       venue={venue}

@@ -491,12 +491,12 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
                       Snap a corridor, room signboard, reception desk, or landmark.
                     </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 w-full sm:w-auto">
                     <Layers className="h-4 w-4 text-slate-400 shrink-0" />
                     <select
                       value={levelHint}
                       onChange={(e) => setLevelHint(e.target.value)}
-                      className="rounded-xl bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 ring-1 ring-slate-200 focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                      className="min-h-[42px] w-full sm:w-auto rounded-xl bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 ring-1 ring-slate-200 focus:outline-none focus:ring-2 focus:ring-cyan-500"
                       aria-label="Optional floor hint"
                     >
                       <option value="all">All Floors (Auto-Detect)</option>
@@ -700,9 +700,9 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowManualPicker((v) => !v)}
-                    className="text-xs font-semibold text-indigo-600 hover:text-indigo-500 flex items-center gap-1"
+                    className="min-h-[42px] w-full sm:w-auto rounded-xl bg-indigo-50/70 px-3.5 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-100/80 flex items-center justify-center sm:justify-start gap-1.5 transition"
                   >
-                    <MapPin className="h-3.5 w-3.5" />
+                    <MapPin className="h-3.5 w-3.5 shrink-0" />
                     {showManualPicker
                       ? 'Hide manual spot selector'
                       : 'Prefer to pick your starting spot manually?'}
@@ -711,13 +711,13 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
                   {showManualPicker && (
                     <div className="mt-3 rounded-2xl bg-slate-50 p-3.5 ring-1 ring-slate-200/80 space-y-2.5">
                       <div className="relative">
-                        <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                         <input
                           type="text"
                           value={manualSearch}
                           onChange={(e) => setManualSearch(e.target.value)}
                           placeholder="Search entrance, ward, department, room..."
-                          className="input pl-9 py-2 text-xs"
+                          className="input min-h-[44px] pl-9 py-2 text-xs"
                         />
                       </div>
                       <div className="max-h-44 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5 thin-scrollbar">
@@ -726,7 +726,7 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
                             key={n.id}
                             type="button"
                             onClick={() => handleManualSelect(n)}
-                            className="flex items-center justify-between rounded-xl bg-white px-3 py-2 text-left text-xs ring-1 ring-slate-200/70 hover:ring-cyan-500 hover:bg-cyan-50/40 transition"
+                            className="min-h-[44px] flex items-center justify-between rounded-xl bg-white px-3 py-2 text-left text-xs ring-1 ring-slate-200/70 hover:ring-cyan-500 hover:bg-cyan-50/40 transition"
                           >
                             <div className="truncate pr-2">
                               <div className="font-semibold text-slate-900 truncate">

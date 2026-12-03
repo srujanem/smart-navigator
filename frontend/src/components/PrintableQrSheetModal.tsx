@@ -79,34 +79,47 @@ export const PrintableQrSheetModal: React.FC<PrintableQrSheetModalProps> = ({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 !m-0 z-50 flex items-center justify-center bg-slate-950/85 p-3 sm:p-6 overflow-y-auto print:bg-white print:p-0"
+      className="fixed inset-0 !m-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/85 p-0 sm:p-6 overflow-y-auto print:bg-white print:p-0"
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Printable Wall QR Checkpoints for ${venue.name}`}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-4xl max-h-[92dvh] overflow-y-auto rounded-3xl bg-white p-4 sm:p-6 text-slate-900 shadow-2xl ring-1 ring-slate-200 space-y-4 print:max-h-none print:shadow-none print:ring-0"
+        className="w-full max-w-4xl max-h-[92dvh] overflow-y-auto smooth-scroll rounded-t-3xl sm:rounded-3xl bg-white p-4 sm:p-6 text-slate-900 shadow-2xl ring-1 ring-slate-200 space-y-4 safe-bottom-bar print:max-h-none print:shadow-none print:ring-0"
       >
         {/* Top Bar (Hidden when printing) */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3 print:hidden">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-indigo-600 text-white">
-              <QrCode className="h-5 w-5" />
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 pb-3 print:hidden">
+          <div className="flex items-start justify-between gap-2 w-full sm:w-auto sm:flex-1 min-w-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-indigo-600 text-white">
+                <QrCode className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="font-display text-base sm:text-lg font-extrabold text-slate-950">
+                  Printable Wall QR Checkpoints · {venue.name}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Stick beside entrances, lifts, or doors — visitors scan with any phone camera for instant 100% check-in!
+                </p>
+              </div>
             </div>
-            <div>
-              <h2 className="font-display text-base sm:text-lg font-extrabold text-slate-950">
-                Printable Wall QR Checkpoints · {venue.name}
-              </h2>
-              <p className="text-xs text-slate-500">
-                Stick beside entrances, lifts, or doors — visitors scan with any phone camera for instant 100% check-in!
-              </p>
-            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="sm:hidden flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600 hover:bg-slate-200"
+              aria-label="Close QR sheet"
+            >
+              <X className="h-5 w-5" />
+            </button>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 w-full sm:w-auto">
             <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-bold">
               <button
                 type="button"
                 onClick={() => setFilter('checkpoints')}
-                className={`rounded-lg px-2.5 py-1 transition ${
+                className={`min-h-[40px] rounded-lg px-3 py-1.5 transition ${
                   filter === 'checkpoints' ? 'bg-slate-900 text-white' : 'text-slate-600'
                 }`}
               >
@@ -115,7 +128,7 @@ export const PrintableQrSheetModal: React.FC<PrintableQrSheetModalProps> = ({
               <button
                 type="button"
                 onClick={() => setFilter('all')}
-                className={`rounded-lg px-2.5 py-1 transition ${
+                className={`min-h-[40px] rounded-lg px-3 py-1.5 transition ${
                   filter === 'all' ? 'bg-slate-900 text-white' : 'text-slate-600'
                 }`}
               >
@@ -126,7 +139,7 @@ export const PrintableQrSheetModal: React.FC<PrintableQrSheetModalProps> = ({
             <button
               type="button"
               onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-extrabold text-white shadow hover:bg-emerald-500 transition"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-extrabold text-white shadow hover:bg-emerald-500 transition"
             >
               <Printer className="h-4 w-4" />
               <span>Print / PDF</span>
@@ -135,7 +148,7 @@ export const PrintableQrSheetModal: React.FC<PrintableQrSheetModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              className="hidden sm:flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600 hover:bg-slate-200"
               aria-label="Close QR sheet"
             >
               <X className="h-5 w-5" />
@@ -187,7 +200,7 @@ export const PrintableQrSheetModal: React.FC<PrintableQrSheetModalProps> = ({
                       // Ignore
                     }
                   }}
-                  className="print:hidden inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[10px] font-extrabold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-100"
+                  className="print:hidden inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-extrabold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-100"
                 >
                   {isCopied ? (
                     <>

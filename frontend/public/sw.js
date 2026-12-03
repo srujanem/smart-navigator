@@ -1,4 +1,4 @@
-const CACHE_NAME = 'navigator-pwa-v27';
+const CACHE_NAME = 'navigator-pwa-v28';
 const OFFLINE_VENUES_CACHE = 'navigator-offline-venues-v1';
 const SHELL_ASSETS = ['/manifest.json', '/favicon.svg', '/offline-bundle.json'];
 

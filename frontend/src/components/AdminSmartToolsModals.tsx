@@ -86,6 +86,9 @@ export const CloudSyncModal: React.FC<{
       className="fixed inset-0 !m-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/85 p-0 sm:p-4 overflow-y-auto"
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Cloud Sync for ${venueName}`}
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-lg max-h-[92dvh] overflow-y-auto smooth-scroll rounded-t-3xl sm:rounded-3xl bg-white p-5 sm:p-6 text-slate-900 shadow-2xl ring-1 ring-slate-200 space-y-4 safe-bottom-bar"
       >
@@ -156,7 +159,7 @@ export const CloudSyncModal: React.FC<{
                     // Ignore
                   }
                 }}
-                className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg bg-white/15 px-3 py-1.5 text-[11px] font-bold whitespace-nowrap text-white"
+                className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-lg bg-white/15 px-3 py-1.5 text-[11px] font-bold whitespace-nowrap text-white"
               >
                 {copiedSql ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
                 <span>{copiedSql ? 'Copied' : 'Copy SQL'}</span>
@@ -184,14 +187,14 @@ export const CloudSyncModal: React.FC<{
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl bg-slate-100 px-4 py-2.5 text-xs font-bold text-slate-700"
+              className="min-h-[44px] rounded-xl bg-slate-100 px-4 py-2.5 text-xs font-bold text-slate-700"
             >
               Close
             </button>
             <button
               type="submit"
               disabled={syncing}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-5 py-2.5 text-xs font-extrabold text-white shadow"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-5 py-2.5 text-xs font-extrabold text-white shadow"
             >
               {syncing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Cloud className="h-4 w-4" />}
               <span>Save &amp; Sync Venue Now</span>
@@ -274,18 +277,21 @@ export const ExamEventManagerModal: React.FC<{
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 !m-0 z-50 flex items-center justify-center bg-slate-950/85 p-3 sm:p-6 overflow-y-auto"
+      className="fixed inset-0 !m-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/85 p-0 sm:p-6 overflow-y-auto"
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Exam USN and Event Hall Finder for ${venueName}`}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl max-h-[92dvh] overflow-y-auto rounded-3xl bg-white p-5 sm:p-6 text-slate-900 shadow-2xl ring-1 ring-slate-200 space-y-4"
+        className="w-full max-w-2xl max-h-[92dvh] overflow-y-auto smooth-scroll rounded-t-3xl sm:rounded-3xl bg-white p-5 sm:p-6 text-slate-900 shadow-2xl ring-1 ring-slate-200 space-y-4 safe-bottom-bar"
       >
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-indigo-600 text-white">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-indigo-600 text-white">
               <GraduationCap className="h-5 w-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <h2 className="font-display text-base sm:text-lg font-extrabold text-slate-950">
                 Exam USN &amp; Event Hall Finder · {venueName}
               </h2>
@@ -297,7 +303,8 @@ export const ExamEventManagerModal: React.FC<{
           <button
             type="button"
             onClick={onClose}
-            className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100"
+            aria-label="Close Exam and Event modal"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600 hover:bg-slate-200"
           >
             <X className="h-5 w-5" />
           </button>
@@ -318,12 +325,12 @@ export const ExamEventManagerModal: React.FC<{
               value={pattern}
               onChange={(e) => setPattern(e.target.value)}
               placeholder="4MT23CS001-060 or Hackathon"
-              className="rounded-xl bg-white px-3 py-2 text-xs font-semibold text-slate-900 ring-1 ring-slate-200"
+              className="min-h-[44px] rounded-xl bg-white px-3 py-2 text-xs font-semibold text-slate-900 ring-1 ring-slate-200"
             />
             <select
               value={nodeId}
               onChange={(e) => setNodeId(e.target.value)}
-              className="rounded-xl bg-white px-3 py-2 text-xs font-bold text-slate-900 ring-1 ring-slate-200"
+              className="min-h-[44px] rounded-xl bg-white px-3 py-2 text-xs font-bold text-slate-900 ring-1 ring-slate-200"
             >
               {nodes.map((n) => (
                 <option key={n.id} value={n.id}>
@@ -336,12 +343,12 @@ export const ExamEventManagerModal: React.FC<{
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="Exam / Time (e.g. OS Exam 9:30AM)"
-              className="rounded-xl bg-white px-3 py-2 text-xs font-semibold text-slate-900 ring-1 ring-slate-200"
+              className="min-h-[44px] rounded-xl bg-white px-3 py-2 text-xs font-semibold text-slate-900 ring-1 ring-slate-200"
             />
           </div>
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-extrabold text-white shadow hover:bg-indigo-500"
+            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-extrabold text-white shadow hover:bg-indigo-500"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>Add Allocation</span>
@@ -372,7 +379,7 @@ export const ExamEventManagerModal: React.FC<{
             <button
               type="button"
               onClick={() => csvFileRef.current?.click()}
-              className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-1.5 text-[11px] font-extrabold text-white"
+              className="inline-flex min-h-[40px] items-center gap-1 rounded-xl bg-slate-900 px-3.5 py-2 text-[11px] font-extrabold text-white"
             >
               <Upload className="h-3.5 w-3.5 text-cyan-300" />
               <span>Upload .CSV File</span>
@@ -389,7 +396,7 @@ export const ExamEventManagerModal: React.FC<{
             <button
               type="button"
               onClick={() => handleBulkParse(bulkText)}
-              className="rounded-xl bg-cyan-600 px-3.5 py-1.5 text-xs font-extrabold text-white"
+              className="min-h-[40px] rounded-xl bg-cyan-600 px-3.5 py-2 text-xs font-extrabold text-white"
             >
               Import Pasted Rows
             </button>
@@ -425,9 +432,10 @@ export const ExamEventManagerModal: React.FC<{
                   <button
                     type="button"
                     onClick={() => persist(rules.filter((x) => x.id !== r.id))}
-                    className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                    aria-label={`Delete ${r.pattern}`}
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600"
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    <Trash2 className="h-4 w-4" />
                   </button>
                 </div>
               ))}
@@ -502,18 +510,21 @@ export const HotspotEditorModal: React.FC<{
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 !m-0 z-50 flex items-center justify-center bg-slate-950/85 p-3 sm:p-6 overflow-y-auto"
+      className="fixed inset-0 !m-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/85 p-0 sm:p-6 overflow-y-auto"
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Link 360 Door Hotspots for ${room.name}`}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl rounded-3xl bg-white p-5 text-slate-900 shadow-2xl ring-1 ring-slate-200 space-y-4"
+        className="w-full max-w-2xl max-h-[92dvh] overflow-y-auto smooth-scroll rounded-t-3xl sm:rounded-3xl bg-white p-5 text-slate-900 shadow-2xl ring-1 ring-slate-200 space-y-4 safe-bottom-bar"
       >
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-emerald-600 text-white">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-emerald-600 text-white">
               <MousePointerClick className="h-5 w-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <h2 className="font-display text-base font-extrabold text-slate-950">
                 Link 360° Door Hotspots · {room.name}
               </h2>
@@ -525,7 +536,8 @@ export const HotspotEditorModal: React.FC<{
           <button
             type="button"
             onClick={onClose}
-            className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100"
+            aria-label="Close Door Hotspots modal"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600 hover:bg-slate-200"
           >
             <X className="h-5 w-5" />
           </button>
@@ -582,7 +594,7 @@ export const HotspotEditorModal: React.FC<{
             <select
               value={targetId}
               onChange={(e) => setTargetId(e.target.value)}
-              className="flex-1 min-w-[140px] rounded-xl bg-white px-3 py-2 text-xs font-bold text-slate-900 ring-1 ring-emerald-300"
+              className="flex-1 min-w-[140px] min-h-[42px] rounded-xl bg-white px-3 py-2 text-xs font-bold text-slate-900 ring-1 ring-emerald-300"
             >
               {destinationOptions.map((nd) => (
                 <option key={nd.id} value={nd.id}>
@@ -593,7 +605,7 @@ export const HotspotEditorModal: React.FC<{
             <button
               type="button"
               onClick={handleSaveHotspot}
-              className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white shadow hover:bg-emerald-500"
+              className="min-h-[42px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white shadow hover:bg-emerald-500"
             >
               Place Door Portal
             </button>

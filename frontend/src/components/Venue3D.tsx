@@ -14,6 +14,7 @@ import {
   Orbit,
   Radar,
   ScanLine,
+  SlidersHorizontal,
   Sun,
   X,
 } from 'lucide-react';
@@ -1275,6 +1276,7 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
   const [renderStyle, setRenderStyle] = useState<TwinRenderStyle>('cyber');
   const daylight = renderStyle === 'daylight';
   const [mobileTouchOrbit, setMobileTouchOrbit] = useState(() => !isSmallScreen);
+  const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
   const [inspectedNode, setInspectedNode] = useState<GNode | null>(null);
   const [hoveredNode, setHoveredNode] = useState<GNode | null>(null);
   const [inView, setInView] = useState(true);
@@ -1477,190 +1479,208 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
       </Canvas>
       )}
 
-      {/* Top Left: 4-Mode Camera Ribbon */}
+      {/* Unified Responsive Top HUD (Zero Overlap on 360px Phones + >=40px Touch Targets!) */}
       <div
         onPointerDown={(e) => e.stopPropagation()}
-        className="pointer-events-auto absolute top-2.5 left-2.5 z-30 flex items-center gap-1 rounded-xl bg-slate-950/90 p-1 text-xs ring-1 ring-white/15 shadow-lg"
+        className="pointer-events-none absolute top-2.5 inset-x-2.5 z-30 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-1.5"
       >
-        <button
-          type="button"
-          onClick={() => setCameraMode('orbit')}
-          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
-            cameraMode === 'orbit'
-              ? 'bg-cyan-500 text-slate-950 shadow-sm'
-              : 'text-slate-300 hover:bg-white/10'
-          }`}
-        >
-          <Orbit className="h-3.5 w-3.5" />
-          <span>Orbit</span>
-        </button>
-
-        {hasRoute && (
-          <>
-            <button
-              type="button"
-              onClick={() => setCameraMode('chase')}
-              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
-                cameraMode === 'chase'
-                  ? 'bg-emerald-400 text-slate-950 shadow-sm'
-                  : 'text-slate-300 hover:bg-white/10'
-              }`}
-            >
-              <Navigation className="h-3.5 w-3.5" />
-              <span>Chase</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setCameraMode('first_person')}
-              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
-                cameraMode === 'first_person'
-                  ? 'bg-purple-400 text-slate-950 shadow-sm'
-                  : 'text-slate-300 hover:bg-white/10'
-              }`}
-            >
-              <Eye className="h-3.5 w-3.5" />
-              <span>Walk</span>
-            </button>
-          </>
-        )}
-
-        <button
-          type="button"
-          onClick={() =>
-            setCameraMode((m) => (m === 'top_down' ? 'orbit' : 'top_down'))
-          }
-          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
-            cameraMode === 'top_down'
-              ? 'bg-amber-400 text-slate-950 shadow-sm'
-              : 'text-slate-300 hover:bg-white/10'
-          }`}
-          title="Top-down architectural drone view"
-        >
-          <Compass className="h-3.5 w-3.5" />
-          <span>Top</span>
-        </button>
-      </div>
-
-      {/* Top Right: Architectural Tools + Direct 3-Style Switcher */}
-      <div
-        onPointerDown={(e) => e.stopPropagation()}
-        className="pointer-events-auto absolute top-2.5 right-2.5 z-30 flex flex-wrap items-center justify-end gap-1 rounded-xl bg-slate-950/90 p-1 text-xs ring-1 ring-white/15 shadow-lg"
-      >
-        {props.selectedLevel === 'all' && (
+        {/* Row 1 / Left: Camera Mode Ribbon + Mobile 3D Options Toggle */}
+        <div className="pointer-events-auto flex items-center gap-1 rounded-xl bg-slate-950/95 p-1 text-xs ring-1 ring-white/15 shadow-lg w-full sm:w-auto">
           <button
             type="button"
-            onClick={cycleExplodeFactor}
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
-              explodeFactor > 1
-                ? 'bg-indigo-500 text-white shadow-sm'
+            onClick={() => setCameraMode('orbit')}
+            className={`flex-1 sm:flex-none min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg px-2 sm:px-2.5 py-1 text-[11px] font-bold transition ${
+              cameraMode === 'orbit'
+                ? 'bg-cyan-500 text-slate-950 shadow-sm'
                 : 'text-slate-300 hover:bg-white/10'
             }`}
-            title="Explode floor / cutaway spacing"
           >
-            <Layers className="h-3.5 w-3.5 text-cyan-300" />
-            <span>{explodeFactor}×</span>
+            <Orbit className="h-3.5 w-3.5 shrink-0" />
+            <span>Orbit</span>
           </button>
-        )}
 
-        <button
-          type="button"
-          onClick={() => setShowRoomVolumes((v) => !v)}
-          className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
-            showRoomVolumes
-              ? 'bg-cyan-500/90 text-slate-950 shadow-sm'
-              : 'text-slate-300 hover:bg-white/10'
-          }`}
-          title="Toggle 3D Rooms"
-        >
-          <Box className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Rooms</span>
-        </button>
+          {hasRoute && (
+            <>
+              <button
+                type="button"
+                onClick={() => setCameraMode('chase')}
+                className={`flex-1 sm:flex-none min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg px-2 sm:px-2.5 py-1 text-[11px] font-bold transition ${
+                  cameraMode === 'chase'
+                    ? 'bg-emerald-400 text-slate-950 shadow-sm'
+                    : 'text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                <Navigation className="h-3.5 w-3.5 shrink-0" />
+                <span>Chase</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCameraMode('first_person')}
+                className={`flex-1 sm:flex-none min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg px-2 sm:px-2.5 py-1 text-[11px] font-bold transition ${
+                  cameraMode === 'first_person'
+                    ? 'bg-purple-400 text-slate-950 shadow-sm'
+                    : 'text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                <Eye className="h-3.5 w-3.5 shrink-0" />
+                <span>Walk</span>
+              </button>
+            </>
+          )}
 
-        <button
-          type="button"
-          onClick={() => {
-            setRadarFilter((cur) =>
-              cur === 'none'
-                ? 'emergency'
-                : cur === 'emergency'
-                  ? 'lift'
-                  : cur === 'lift'
-                    ? 'washroom'
-                    : 'none',
-            );
-          }}
-          className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
-            radarFilter !== 'none'
-              ? 'bg-emerald-500 text-slate-950 shadow-sm'
-              : 'text-slate-300 hover:bg-white/10'
-          }`}
-          title="Cycle 3D Radar Highlights: Off → Exits → Lifts → WC"
-        >
-          <Radar className="h-3.5 w-3.5" />
-          <span>
-            {radarFilter === 'none'
-              ? 'Radar'
-              : radarFilter === 'emergency'
-                ? '🚨 Exit'
-                : radarFilter === 'lift'
-                  ? '🛗 Lift'
-                  : '🚻 WC'}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setMobileTouchOrbit((v) => !v)}
-          className={`sm:hidden inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
-            mobileTouchOrbit
-              ? 'bg-cyan-500 text-slate-950'
-              : 'bg-white/10 text-slate-200'
-          }`}
-          title="Toggle 3D Orbit vs Page Scroll on Mobile"
-        >
-          {mobileTouchOrbit ? '🕹️ Orbit' : '📜 Scroll'}
-        </button>
-
-        <div className="inline-flex items-center gap-0.5 rounded-lg bg-white/[0.07] p-0.5">
           <button
             type="button"
-            onClick={() => setRenderStyle('cyber')}
-            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-extrabold transition ${
-              renderStyle === 'cyber'
-                ? 'bg-cyan-500 text-slate-950 shadow-sm'
-                : 'text-slate-300 hover:text-white'
-            }`}
-            title="Cyber Hologram Mode"
-          >
-            <Moon className="h-3 w-3" />
-            <span className="hidden md:inline">Cyber</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setRenderStyle('daylight')}
-            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-extrabold transition ${
-              renderStyle === 'daylight'
+            onClick={() =>
+              setCameraMode((m) => (m === 'top_down' ? 'orbit' : 'top_down'))
+            }
+            className={`flex-1 sm:flex-none min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg px-2 sm:px-2.5 py-1 text-[11px] font-bold transition ${
+              cameraMode === 'top_down'
                 ? 'bg-amber-400 text-slate-950 shadow-sm'
-                : 'text-slate-300 hover:text-white'
+                : 'text-slate-300 hover:bg-white/10'
             }`}
-            title="Architectural Daylight Mode"
+            title="Top-down architectural drone view"
           >
-            <Sun className="h-3 w-3" />
-            <span className="hidden md:inline">Day</span>
+            <Compass className="h-3.5 w-3.5 shrink-0" />
+            <span>Top</span>
           </button>
+
           <button
             type="button"
-            onClick={() => setRenderStyle('xray')}
-            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-extrabold transition ${
-              renderStyle === 'xray'
+            onClick={() => setMobileToolsOpen((v) => !v)}
+            className={`sm:hidden min-h-[40px] inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition shrink-0 ${
+              mobileToolsOpen
                 ? 'bg-indigo-500 text-white shadow-sm'
-                : 'text-slate-300 hover:text-white'
+                : 'bg-white/10 text-cyan-200'
             }`}
-            title="Wireframe X-Ray Blueprint Mode"
+            aria-label="Toggle 3D render and radar tools"
           >
-            <ScanLine className="h-3 w-3" />
-            <span className="hidden md:inline">X-Ray</span>
+            <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+            <span>3D</span>
           </button>
+        </div>
+
+        {/* Row 2 (Collapsible on Phones) / Right on Desktop: Architectural Tools + Direct 3-Style Switcher */}
+        <div
+          className={`pointer-events-auto ${
+            mobileToolsOpen ? 'grid grid-cols-2' : 'hidden'
+          } sm:flex sm:flex-wrap items-center justify-end gap-1 rounded-xl bg-slate-950/95 p-1.5 sm:p-1 text-xs ring-1 ring-white/15 shadow-xl w-full sm:w-auto`}
+        >
+          {props.selectedLevel === 'all' && (
+            <button
+              type="button"
+              onClick={cycleExplodeFactor}
+              className={`min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                explodeFactor > 1
+                  ? 'bg-indigo-500 text-white shadow-sm'
+                  : 'bg-white/[0.06] sm:bg-transparent text-slate-200 hover:bg-white/10'
+              }`}
+              title="Explode floor / cutaway spacing"
+            >
+              <Layers className="h-3.5 w-3.5 text-cyan-300 shrink-0" />
+              <span>Cutaway {explodeFactor}×</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShowRoomVolumes((v) => !v)}
+            className={`min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+              showRoomVolumes
+                ? 'bg-cyan-500/90 text-slate-950 shadow-sm'
+                : 'bg-white/[0.06] sm:bg-transparent text-slate-200 hover:bg-white/10'
+            }`}
+            title="Toggle 3D Rooms"
+          >
+            <Box className="h-3.5 w-3.5 shrink-0" />
+            <span>Rooms</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setRadarFilter((cur) =>
+                cur === 'none'
+                  ? 'emergency'
+                  : cur === 'emergency'
+                    ? 'lift'
+                    : cur === 'lift'
+                      ? 'washroom'
+                      : 'none',
+              );
+            }}
+            className={`min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+              radarFilter !== 'none'
+                ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                : 'bg-white/[0.06] sm:bg-transparent text-slate-200 hover:bg-white/10'
+            }`}
+            title="Cycle 3D Radar Highlights: Off → Exits → Lifts → WC"
+          >
+            <Radar className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              {radarFilter === 'none'
+                ? 'Radar'
+                : radarFilter === 'emergency'
+                  ? '🚨 Exit'
+                  : radarFilter === 'lift'
+                    ? '🛗 Lift'
+                    : '🚻 WC'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileTouchOrbit((v) => !v)}
+            className={`sm:hidden min-h-[40px] inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+              mobileTouchOrbit
+                ? 'bg-cyan-500 text-slate-950'
+                : 'bg-white/10 text-slate-200'
+            }`}
+            title="Toggle 3D Orbit vs Page Scroll on Mobile"
+          >
+            {mobileTouchOrbit ? '🕹️ Spin ON' : '📜 Scroll'}
+          </button>
+
+          <div className="col-span-2 sm:col-span-1 grid grid-cols-3 sm:inline-flex items-center gap-1 rounded-lg bg-white/[0.07] p-0.5">
+            <button
+              type="button"
+              onClick={() => setRenderStyle('cyber')}
+              className={`min-h-[40px] sm:min-h-[32px] inline-flex items-center justify-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-extrabold transition ${
+                renderStyle === 'cyber'
+                  ? 'bg-cyan-500 text-slate-950 shadow-sm'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+              title="Cyber Hologram Mode"
+            >
+              <Moon className="h-3 w-3 shrink-0" />
+              <span>Cyber</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setRenderStyle('daylight')}
+              className={`min-h-[40px] sm:min-h-[32px] inline-flex items-center justify-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-extrabold transition ${
+                renderStyle === 'daylight'
+                  ? 'bg-amber-400 text-slate-950 shadow-sm'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+              title="Architectural Daylight Mode"
+            >
+              <Sun className="h-3 w-3 shrink-0" />
+              <span>Day</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setRenderStyle('xray')}
+              className={`min-h-[40px] sm:min-h-[32px] inline-flex items-center justify-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-extrabold transition ${
+                renderStyle === 'xray'
+                  ? 'bg-indigo-500 text-white shadow-sm'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+              title="Wireframe X-Ray Blueprint Mode"
+            >
+              <ScanLine className="h-3 w-3 shrink-0" />
+              <span>X-Ray</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1695,8 +1715,9 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
             <button
               type="button"
               onClick={() => setInspectedNode(null)}
-              className="rounded-lg p-1 text-slate-400 hover:text-white hover:bg-white/10"
+              className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-300 bg-white/10 hover:text-white hover:bg-white/20"
               title="Close panel"
+              aria-label="Close panel"
             >
               <X className="h-4 w-4" />
             </button>
@@ -1752,16 +1773,17 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
 
             {/* Landmark Carousel Buttons */}
             {routePlaces.length > 1 && (
-              <div className="flex items-center gap-1 shrink-0 bg-white/10 rounded-xl p-0.5">
+              <div className="flex items-center gap-1 shrink-0 bg-white/10 rounded-xl p-1">
                 <button
                   type="button"
                   onClick={handlePrevPlace}
-                  className="rounded-lg p-1 text-white hover:bg-white/20 transition"
+                  className="flex h-10 w-10 items-center justify-center rounded-lg text-white hover:bg-white/20 transition"
                   title="Previous route landmark"
+                  aria-label="Previous route landmark"
                 >
-                  <ChevronLeft className="h-3.5 w-3.5" />
+                  <ChevronLeft className="h-4 w-4" />
                 </button>
-                <span className="text-[10px] font-mono font-bold px-1 text-cyan-300">
+                <span className="text-[11px] font-mono font-bold px-1.5 text-cyan-300">
                   {routePlaceIndex >= 0
                     ? `${routePlaceIndex + 1}/${routePlaces.length}`
                     : `1/${routePlaces.length}`}
@@ -1769,10 +1791,11 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
                 <button
                   type="button"
                   onClick={handleNextPlace}
-                  className="rounded-lg p-1 text-white hover:bg-white/20 transition"
+                  className="flex h-10 w-10 items-center justify-center rounded-lg text-white hover:bg-white/20 transition"
                   title="Next route landmark"
+                  aria-label="Next route landmark"
                 >
-                  <ChevronRight className="h-3.5 w-3.5" />
+                  <ChevronRight className="h-4 w-4" />
                 </button>
               </div>
             )}

@@ -13,7 +13,9 @@ function isChunkLoadFailure(error: unknown): boolean {
   const msg = error instanceof Error ? `${error.name} ${error.message}` : String(error ?? '');
   return (
     msg.includes('Failed to fetch dynamically imported module') ||
+    msg.includes('error loading dynamically imported module') ||
     msg.includes('Importing a module script failed') ||
+    msg.includes('MIME type') ||
     msg.includes('ChunkLoadError') ||
     msg.includes('Loading chunk')
   );

@@ -757,7 +757,7 @@ export const AdminDatasetPage: React.FC = () => {
               value={newRoomName}
               onChange={(e) => setNewRoomName(e.target.value)}
               placeholder="Room name (e.g. Room 101, AI Lab)..."
-              className="sm:col-span-5 rounded-xl bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 ring-1 ring-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="sm:col-span-5 min-h-[44px] rounded-xl bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 ring-1 ring-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
 
             <div className="sm:col-span-4 flex items-center gap-1.5">
@@ -765,7 +765,7 @@ export const AdminDatasetPage: React.FC = () => {
                 value={selectedFloorId}
                 onChange={(e) => setSelectedFloorId(e.target.value)}
                 aria-label="Select Floor"
-                className="flex-1 min-w-0 rounded-xl bg-slate-50 px-2.5 py-2.5 text-xs font-bold text-slate-800 ring-1 ring-slate-200"
+                className="flex-1 min-w-0 min-h-[44px] rounded-xl bg-slate-50 px-2.5 py-2.5 text-xs font-bold text-slate-800 ring-1 ring-slate-200"
               >
                 {allFloors.map((fl) => (
                   <option key={fl.floorId} value={fl.floorId}>
@@ -791,7 +791,7 @@ export const AdminDatasetPage: React.FC = () => {
                 setNewRoomKind(e.target.value as 'room' | 'corridor' | 'entrance' | 'stairs' | 'lift')
               }
               aria-label="Spot Type"
-              className="sm:col-span-3 rounded-xl bg-slate-50 px-3 py-2.5 text-xs font-bold text-slate-800 ring-1 ring-slate-200"
+              className="sm:col-span-3 min-h-[44px] rounded-xl bg-slate-50 px-3 py-2.5 text-xs font-bold text-slate-800 ring-1 ring-slate-200"
             >
               <option value="room">Room / Lab</option>
               <option value="corridor">Corridor</option>
@@ -931,7 +931,7 @@ export const AdminDatasetPage: React.FC = () => {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search room or floor..."
-                className="w-full rounded-2xl bg-white pl-10 pr-4 py-2 text-sm font-semibold text-slate-900 ring-1 ring-slate-200 shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] rounded-2xl bg-white pl-10 pr-4 py-2 text-sm font-semibold text-slate-900 ring-1 ring-slate-200 shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
             </div>
 
@@ -1002,7 +1002,7 @@ export const AdminDatasetPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => void handleDeleteRoom(rm)}
-                        className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition"
+                        className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition"
                         title={`Delete ${rm.name}`}
                         aria-label={`Delete ${rm.name}`}
                       >
@@ -1223,7 +1223,7 @@ export const AdminDatasetPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setHotspotRoom(rm)}
-                        className="min-h-[38px] inline-flex items-center gap-1 rounded-xl bg-emerald-50 px-2.5 py-1.5 text-[11px] font-extrabold text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100 transition"
+                        className="min-h-[40px] inline-flex items-center gap-1 rounded-xl bg-emerald-50 px-2.5 py-1.5 text-[11px] font-extrabold text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100 transition"
                         title="Tap doors inside this photo to create clickable Street View portals"
                       >
                         <MousePointerClick className="h-3.5 w-3.5 text-emerald-600" />
@@ -1232,7 +1232,7 @@ export const AdminDatasetPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setExpandedRoomId(isExpanded ? null : rm.node_id)}
-                        className="min-h-[38px] flex items-center justify-end gap-1 rounded-xl px-2 text-xs font-bold text-slate-600 hover:text-slate-950"
+                        className="min-h-[40px] flex items-center justify-end gap-1 rounded-xl px-2 text-xs font-bold text-slate-600 hover:text-slate-950"
                       >
                         <span>Manage ({rm.photos.length})</span>
                         {isExpanded ? (
@@ -1369,7 +1369,7 @@ export const AdminDatasetPage: React.FC = () => {
                     // Ignore
                   }
                 }}
-                className="inline-flex items-center gap-1 rounded-xl bg-white/15 px-2.5 py-1.5 text-[11px] font-extrabold text-white"
+                className="inline-flex min-h-[40px] items-center gap-1 rounded-xl bg-white/15 px-3 py-2 text-[11px] font-extrabold text-white"
               >
                 {copiedLink ? (
                   <Check className="h-3.5 w-3.5 text-emerald-300" />
@@ -1380,7 +1380,7 @@ export const AdminDatasetPage: React.FC = () => {
               </button>
               <Link
                 to={`/v/${encodeURIComponent(selectedSlug)}`}
-                className="inline-flex items-center gap-1 rounded-xl bg-emerald-400 px-3 py-1.5 text-[11px] font-black text-slate-950"
+                className="inline-flex min-h-[40px] items-center gap-1 rounded-xl bg-emerald-400 px-3 py-2 text-[11px] font-black text-slate-950"
               >
                 <ExternalLink className="h-3.5 w-3.5" />
                 <span>Open Venue</span>

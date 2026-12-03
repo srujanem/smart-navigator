@@ -720,6 +720,7 @@ const Hero3D: React.FC = () => {
   const containerRef = useRef<HTMLDivElement>(null);
   const isSmallScreen =
     typeof window !== 'undefined' && window.innerWidth < 768;
+  const [mobileOrbit, setMobileOrbit] = useState(false);
 
   const daylight = mode === 'daylight';
 
@@ -775,6 +776,7 @@ const Hero3D: React.FC = () => {
           dpr={isSmallScreen ? 1 : [1, 1.35]}
           frameloop={shouldRender ? 'always' : 'never'}
           performance={{ min: 0.55 }}
+          style={{ touchAction: isSmallScreen && !mobileOrbit ? 'pan-y' : 'none' }}
           gl={{
             antialias: !isSmallScreen,
             alpha: true,
@@ -810,6 +812,7 @@ const Hero3D: React.FC = () => {
           />
           <HologramComplex mode={mode} />
           <OrbitControls
+            enabled={!isSmallScreen || mobileOrbit}
             enableZoom={false}
             enablePan={false}
             minPolarAngle={Math.PI / 5}
@@ -818,47 +821,62 @@ const Hero3D: React.FC = () => {
         </Canvas>
       )}
 
-      {/* 3-Style Architectural Render Switcher (Cyber · Daylight · X-Ray) */}
-      <div className="absolute top-3.5 right-3.5 z-20 inline-flex items-center gap-1 rounded-xl bg-slate-950/90 p-1 text-[11px] font-bold text-white ring-1 ring-white/15 shadow-xl">
+      {/* 3-Style Architectural Render Switcher + Mobile Orbit/Scroll Toggle (Zero Overlap, >=40px Touch Targets) */}
+      <div className="absolute top-3 inset-x-3 sm:left-auto sm:right-3.5 z-20 flex items-center justify-between sm:justify-end gap-1.5 pointer-events-none">
         <button
           type="button"
-          onClick={() => setMode('cyber')}
-          className={`inline-flex min-h-[32px] items-center gap-1 rounded-lg px-2.5 py-1 transition ${
-            mode === 'cyber'
-              ? 'bg-cyan-500 text-slate-950 font-extrabold shadow-sm'
-              : 'text-slate-300 hover:text-white'
+          onClick={() => setMobileOrbit((v) => !v)}
+          className={`pointer-events-auto sm:hidden inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl px-3 text-[11px] font-extrabold ring-1 shadow-lg transition ${
+            mobileOrbit
+              ? 'bg-cyan-500 text-slate-950 ring-cyan-300'
+              : 'bg-slate-950/90 text-slate-200 ring-white/15'
           }`}
-          title="Cyber Hologram Mode"
+          title="Toggle 1-finger 3D spin vs page scrolling"
         >
-          <Moon className="h-3 w-3" />
-          <span>Cyber</span>
+          <span>{mobileOrbit ? '🕹️ Spin ON' : '📜 Scroll'}</span>
         </button>
-        <button
-          type="button"
-          onClick={() => setMode('daylight')}
-          className={`inline-flex min-h-[32px] items-center gap-1 rounded-lg px-2.5 py-1 transition ${
-            mode === 'daylight'
-              ? 'bg-amber-400 text-slate-950 font-extrabold shadow-sm'
-              : 'text-slate-300 hover:text-white'
-          }`}
-          title="Architectural Daylight Mode"
-        >
-          <Sun className="h-3 w-3" />
-          <span>Day</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setMode('xray')}
-          className={`inline-flex min-h-[32px] items-center gap-1 rounded-lg px-2.5 py-1 transition ${
-            mode === 'xray'
-              ? 'bg-indigo-500 text-white font-extrabold shadow-sm'
-              : 'text-slate-300 hover:text-white'
-          }`}
-          title="Wireframe X-Ray Blueprint Mode"
-        >
-          <ScanLine className="h-3 w-3" />
-          <span>X-Ray</span>
-        </button>
+
+        <div className="pointer-events-auto inline-flex items-center gap-1 rounded-xl bg-slate-950/90 p-1 text-[11px] font-bold text-white ring-1 ring-white/15 shadow-xl">
+          <button
+            type="button"
+            onClick={() => setMode('cyber')}
+            className={`inline-flex min-h-[40px] sm:min-h-[34px] items-center gap-1 rounded-lg px-2.5 sm:px-3 py-1 transition ${
+              mode === 'cyber'
+                ? 'bg-cyan-500 text-slate-950 font-extrabold shadow-sm'
+                : 'text-slate-300 hover:text-white'
+            }`}
+            title="Cyber Hologram Mode"
+          >
+            <Moon className="h-3.5 w-3.5" />
+            <span>Cyber</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('daylight')}
+            className={`inline-flex min-h-[40px] sm:min-h-[34px] items-center gap-1 rounded-lg px-2.5 sm:px-3 py-1 transition ${
+              mode === 'daylight'
+                ? 'bg-amber-400 text-slate-950 font-extrabold shadow-sm'
+                : 'text-slate-300 hover:text-white'
+            }`}
+            title="Architectural Daylight Mode"
+          >
+            <Sun className="h-3.5 w-3.5" />
+            <span>Day</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('xray')}
+            className={`inline-flex min-h-[40px] sm:min-h-[34px] items-center gap-1 rounded-lg px-2.5 sm:px-3 py-1 transition ${
+              mode === 'xray'
+                ? 'bg-indigo-500 text-white font-extrabold shadow-sm'
+                : 'text-slate-300 hover:text-white'
+            }`}
+            title="Wireframe X-Ray Blueprint Mode"
+          >
+            <ScanLine className="h-3.5 w-3.5" />
+            <span>X-Ray</span>
+          </button>
+        </div>
       </div>
 
       {/* Subtle AI Scanner Telemetry Pill */}

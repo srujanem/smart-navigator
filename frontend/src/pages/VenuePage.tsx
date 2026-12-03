@@ -1323,14 +1323,14 @@ export const VenuePage: React.FC = () => {
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
               {/* Floor Filter Pills (for 3D mode) */}
               {twinMode === '3d' && (
-                <div className="flex items-center gap-1 rounded-xl bg-white p-1 ring-1 ring-slate-200 overflow-x-auto no-scrollbar">
+                <div className="flex flex-wrap items-center gap-1 rounded-xl bg-white p-1 ring-1 ring-slate-200">
                   <button
                     type="button"
                     onClick={() => setSelectedLevel('all')}
-                    className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                    className={`min-h-[40px] rounded-lg px-3 py-2 text-xs font-semibold transition ${
                       selectedLevel === 'all'
                         ? 'bg-slate-900 text-white'
                         : 'text-slate-600 hover:bg-slate-100'
@@ -1343,7 +1343,7 @@ export const VenuePage: React.FC = () => {
                       key={lvl}
                       type="button"
                       onClick={() => setSelectedLevel(lvl)}
-                      className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                      className={`min-h-[40px] rounded-lg px-3 py-2 text-xs font-semibold transition ${
                         selectedLevel === lvl
                           ? 'bg-slate-900 text-white'
                           : 'text-slate-600 hover:bg-slate-100'
@@ -1360,7 +1360,7 @@ export const VenuePage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setTwinMode('3d')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold transition ${
                     twinMode === '3d'
                       ? 'bg-white text-slate-900 shadow-sm'
                       : 'text-slate-600 hover:text-slate-900'
@@ -1377,7 +1377,7 @@ export const VenuePage: React.FC = () => {
                       setSelectedLevel(visitorLoc?.level ?? allLevels[0] ?? 0);
                     }
                   }}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold transition ${
                     twinMode === '2d'
                       ? 'bg-white text-slate-900 shadow-sm'
                       : 'text-slate-600 hover:text-slate-900'

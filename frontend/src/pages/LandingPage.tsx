@@ -275,7 +275,7 @@ export const LandingPage: React.FC = () => {
             </motion.div>
 
             {/* Interactive 3D Architectural Glass Hologram (Zero-Lag Isometric Preview on Mobile + 1-Tap 3D Launch) */}
-            <div className="lg:col-span-6 relative h-[320px] sm:h-[490px] lg:h-[540px] rounded-3xl bg-[#0A1024]/95 ring-1 ring-white/15 shadow-[0_25px_70px_-15px_rgba(14,165,233,0.28)] overflow-hidden">
+            <div className="lg:col-span-6 relative h-[370px] sm:h-[490px] lg:h-[540px] rounded-3xl bg-[#0A1024]/95 ring-1 ring-white/15 shadow-[0_25px_70px_-15px_rgba(14,165,233,0.28)] overflow-hidden">
               {showInteractive3D ? (
                 <Canvas3DErrorBoundary
                   fallbackTitle="3D Twin Paused"
@@ -301,7 +301,7 @@ export const LandingPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setShowInteractive3D(true)}
-                      className="inline-flex items-center gap-2 rounded-2xl bg-slate-950/90 px-4 py-3 text-xs font-extrabold text-cyan-200 ring-1 ring-cyan-400/50 shadow-xl active:scale-[0.97] transition"
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl bg-slate-950/90 px-4 py-3 text-xs font-extrabold text-cyan-200 ring-1 ring-cyan-400/50 shadow-xl active:scale-[0.97] transition"
                     >
                       <Cuboid className="h-4 w-4 text-cyan-400" />
                       Tap to Launch Live 3D Twin
@@ -313,8 +313,12 @@ export const LandingPage: React.FC = () => {
                 </div>
               )}
 
-              {/* Floating Hologram HUD Badges */}
-              <div className="pointer-events-none absolute top-3.5 left-3.5 flex items-center gap-2 rounded-xl bg-slate-950/85 px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-cyan-300 ring-1 ring-cyan-400/30">
+              {/* Floating Hologram HUD Badges (Hidden on <sm when interactive 3D switcher is mounted so zero overlap!) */}
+              <div
+                className={`pointer-events-none absolute top-3.5 left-3.5 ${
+                  showInteractive3D ? 'hidden sm:flex' : 'flex'
+                } items-center gap-2 rounded-xl bg-slate-950/85 px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-cyan-300 ring-1 ring-cyan-400/30`}
+              >
                 <span className="h-2 w-2 rounded-full bg-cyan-400" />
                 {showInteractive3D
                   ? 'Live 3D Architectural Twin · Drag to Orbit'
@@ -456,14 +460,14 @@ export const LandingPage: React.FC = () => {
                 <div className="relative z-10 mt-6 flex flex-wrap items-center gap-2.5 pt-4 border-t border-white/10">
                   <Link
                     to="/admin/login?mode=register"
-                    className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 transition shadow-lg shadow-emerald-500/20"
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 transition shadow-lg shadow-emerald-500/20"
                   >
                     Create Uploader Account
                     <ArrowRight className="h-3.5 w-3.5" />
                   </Link>
                   <Link
                     to="/admin/map-editor"
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-3.5 py-2.5 text-xs font-bold text-white ring-1 ring-white/15 hover:bg-white/15 transition"
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-white/10 px-3.5 py-2.5 text-xs font-bold text-white ring-1 ring-white/15 hover:bg-white/15 transition"
                   >
                     Visual Map Builder
                   </Link>
@@ -731,13 +735,13 @@ export const LandingPage: React.FC = () => {
                   </ul>
                 </div>
 
-                <div className="mt-6 pt-4 border-t border-white/10 flex items-center justify-between">
+                <div className="mt-6 pt-4 border-t border-white/10 flex items-center justify-between gap-2">
                   <span className="text-xs text-slate-400">
                     Ready to try it in a live building?
                   </span>
                   <Link
                     to="/venues"
-                    className="inline-flex items-center gap-1.5 text-xs font-bold text-cyan-300 hover:text-cyan-200"
+                    className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-white/[0.06] px-3.5 py-2 text-xs font-bold text-cyan-300 ring-1 ring-white/10 hover:text-cyan-200 hover:bg-white/10 transition"
                   >
                     Open a Venue <ArrowRight className="h-3.5 w-3.5" />
                   </Link>
@@ -839,7 +843,7 @@ export const LandingPage: React.FC = () => {
             </div>
             <Link
               to="/venues"
-              className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-800 transition shrink-0"
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-800 transition shrink-0"
             >
               View All Venues
               <ArrowRight className="h-3.5 w-3.5" />
@@ -973,17 +977,17 @@ export const LandingPage: React.FC = () => {
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-5 text-xs font-medium">
-            <Link to="/venues" className="hover:text-white transition">
+          <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-4 text-xs font-medium">
+            <Link to="/venues" className="inline-flex min-h-[40px] items-center px-2 hover:text-white transition">
               Live Venues
             </Link>
-            <a href="#how-it-works" className="hover:text-white transition">
+            <a href="#how-it-works" className="inline-flex min-h-[40px] items-center px-2 hover:text-white transition">
               How It Works
             </a>
-            <a href="#privacy" className="hover:text-white transition">
+            <a href="#privacy" className="inline-flex min-h-[40px] items-center px-2 hover:text-white transition">
               Privacy
             </a>
-            <Link to="/admin" className="hover:text-cyan-300 transition">
+            <Link to="/admin" className="inline-flex min-h-[40px] items-center px-2 hover:text-cyan-300 transition">
               Admin Studio
             </Link>
           </div>
