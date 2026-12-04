@@ -166,6 +166,7 @@ interface VaultState {
   deletedNodeIds?: string[];
   addedEdges?: { slug: string; edge: GEdge }[];
   deletedEdgeIds?: string[];
+  edgeDistanceOverrides?: Record<string, number>;
   addedPeople?: { slug: string; person: Person }[];
   updatedPeople?: Record<string, UpdatePersonPayload>;
   addedClosures?: { slug: string; closure: Closure }[];
@@ -334,6 +335,7 @@ async function getVaultState(): Promise<VaultState> {
         deletedNodeIds: [],
         addedEdges: [],
         deletedEdgeIds: [],
+        edgeDistanceOverrides: {},
         addedPeople: [],
         updatedPeople: {},
         addedClosures: [],
@@ -370,6 +372,10 @@ async function getVaultState(): Promise<VaultState> {
                     deletedNodeIds: Array.isArray(val.deletedNodeIds) ? val.deletedNodeIds : [],
                     addedEdges: Array.isArray(val.addedEdges) ? val.addedEdges : [],
                     deletedEdgeIds: Array.isArray(val.deletedEdgeIds) ? val.deletedEdgeIds : [],
+                    edgeDistanceOverrides:
+                      val.edgeDistanceOverrides && typeof val.edgeDistanceOverrides === 'object'
+                        ? val.edgeDistanceOverrides
+                        : {},
                     addedPeople: Array.isArray(val.addedPeople) ? val.addedPeople : [],
                     updatedPeople: val.updatedPeople ?? {},
                     addedClosures: Array.isArray(val.addedClosures) ? val.addedClosures : [],
@@ -686,10 +692,15 @@ export async function syncVaultIntoBundle(): Promise<BundledOfflineSnapshot | nu
     }
   }
   const closedEdgeIds = new Set((vault.addedClosures ?? []).map((c) => c.closure.edge_id));
-  if (closedEdgeIds.size > 0) {
+  const edgeDistOverrides = vault.edgeDistanceOverrides ?? {};
+  const hasDistOverrides = Object.keys(edgeDistOverrides).length > 0;
+  if (closedEdgeIds.size > 0 || hasDistOverrides) {
     for (const g of Object.values(bundle.graphs)) {
       for (const e of g.edges) {
         if (closedEdgeIds.has(e.id)) e.closed = true;
+        if (edgeDistOverrides[e.id] !== undefined && Number.isFinite(edgeDistOverrides[e.id])) {
+          e.distance = edgeDistOverrides[e.id];
+        }
       }
     }
   }
@@ -2513,9 +2524,70 @@ export async function vaultDeleteEdge(edgeId: string): Promise<{ ok: boolean }> 
     vault.deletedEdgeIds.push(edgeId);
   }
   vault.addedEdges = (vault.addedEdges ?? []).filter((e) => e.edge.id !== edgeId);
+  if (vault.edgeDistanceOverrides) {
+    delete vault.edgeDistanceOverrides[edgeId];
+  }
   await saveVaultState(vault);
   await syncVaultIntoBundle();
   return { ok: true };
+}
+
+export async function vaultUpdateEdgeDistance(
+  edgeId: string,
+  distanceMeters: number,
+): Promise<{ ok: boolean; distance: number }> {
+  const clamped = Math.max(0.5, Math.round(distanceMeters * 10) / 10);
+  const vault = await getVaultState();
+  if (!vault.edgeDistanceOverrides) vault.edgeDistanceOverrides = {};
+  vault.edgeDistanceOverrides[edgeId] = clamped;
+  for (const item of vault.addedEdges ?? []) {
+    if (item.edge.id === edgeId) {
+      item.edge.distance = clamped;
+    }
+  }
+  await saveVaultState(vault);
+  await syncVaultIntoBundle();
+  return { ok: true, distance: clamped };
+}
+
+export async function vaultCalibrateVenueScale(
+  slug: string,
+  scaleMultiplier: number,
+  floorLevel: number | 'all' = 'all',
+): Promise<{ ok: boolean; updatedEdges: number; scaleMultiplier: number }> {
+  if (!Number.isFinite(scaleMultiplier) || scaleMultiplier <= 0.05 || scaleMultiplier > 50) {
+    throw new Error('Scale multiplier out of valid range (0.05x to 50x).');
+  }
+  const bundle = await syncVaultIntoBundle();
+  const vault = await getVaultState();
+  const graph = bundle?.graphs?.[slug];
+  if (!graph) return { ok: true, updatedEdges: 0, scaleMultiplier };
+
+  if (!vault.edgeDistanceOverrides) vault.edgeDistanceOverrides = {};
+  const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+  let updatedEdges = 0;
+
+  for (const e of graph.edges) {
+    const a = nodeById.get(e.source);
+    const b = nodeById.get(e.target);
+    if (!a || !b) continue;
+    // Skip vertical floor transitions (stairs/lifts between different levels)
+    if (a.level !== b.level) continue;
+    if (floorLevel !== 'all' && a.level !== floorLevel) continue;
+
+    const nextDist = Math.max(0.5, Math.round(e.distance * scaleMultiplier * 10) / 10);
+    vault.edgeDistanceOverrides[e.id] = nextDist;
+    for (const item of vault.addedEdges ?? []) {
+      if (item.edge.id === e.id) {
+        item.edge.distance = nextDist;
+      }
+    }
+    updatedEdges += 1;
+  }
+
+  await saveVaultState(vault);
+  await syncVaultIntoBundle();
+  return { ok: true, updatedEdges, scaleMultiplier };
 }
 
 export async function vaultAutoConnectGraph(slug: string): Promise<{

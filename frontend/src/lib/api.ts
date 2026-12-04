@@ -58,6 +58,7 @@ import {
   vaultAutoConnectGraph,
   vaultAutoMapPhotos,
   vaultBulkCreateRoomsFromPhotos,
+  vaultCalibrateVenueScale,
   vaultChangePassword,
   vaultCleanVenueData,
   vaultConfirmLocalization,
@@ -91,6 +92,7 @@ import {
   vaultRevokeSessions,
   vaultRotatePhoto90,
   vaultUpdateBuilding,
+  vaultUpdateEdgeDistance,
   vaultUpdateNode,
   vaultUpdatePerson,
   vaultUpdatePhoto,
@@ -1108,6 +1110,21 @@ export function createAdminEdge(
 
 export function deleteAdminEdge(edgeId: string): Promise<{ ok: boolean }> {
   return vaultDeleteEdge(edgeId);
+}
+
+export function updateAdminEdgeDistance(
+  edgeId: string,
+  distanceMeters: number,
+): Promise<{ ok: boolean; distance: number }> {
+  return vaultUpdateEdgeDistance(edgeId, distanceMeters);
+}
+
+export function calibrateAdminVenueScale(
+  slug: string,
+  scaleMultiplier: number,
+  floorLevel: number | 'all' = 'all',
+): Promise<{ ok: boolean; updatedEdges: number; scaleMultiplier: number }> {
+  return vaultCalibrateVenueScale(slug, scaleMultiplier, floorLevel);
 }
 
 export function rotateAdminPhoto90(photoId: string): Promise<{ ok: boolean; url: string }> {

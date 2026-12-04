@@ -17,6 +17,7 @@ import {
   CheckCircle2,
   Compass,
   Download,
+  Footprints,
   GraduationCap,
   Hash,
   Layers,
@@ -58,7 +59,12 @@ import {
 } from '../lib/api';
 import { getSavedOfflineVenues, saveVenueOfflinePack } from '../lib/cloudSync';
 import { getVenueExamRules, lookupExamOrEvent } from '../lib/examStore';
-import { formatLevel, useVisitorLocation } from '../lib/locationStore';
+import {
+  formatHumanDistance,
+  formatLevel,
+  useVisitorLocation,
+} from '../lib/locationStore';
+import { computeDistancesFromNode } from '../lib/offlineRouter';
 import type {
   GNode,
   Graph,
@@ -277,10 +283,28 @@ export const VenuePage: React.FC = () => {
     }
   }, [qrCheckinNode, visitorLoc?.nodeId, setVisitorLoc]);
 
+  const [sortByNearest, setSortByNearest] = useState(true);
+
+  const distanceOriginId = visitorLoc?.nodeId ?? entranceNode?.id ?? null;
+  const distanceOriginLabel = visitorLoc?.name ?? entranceNode?.name ?? 'Main Entrance';
+
+  const distancesByNodeId = useMemo(
+    () => computeDistancesFromNode(graph, distanceOriginId),
+    [graph, distanceOriginId],
+  );
+
   const filteredPlaces = useMemo(() => {
-    if (activeCategory === 'all') return placeNodes;
-    return placeNodes.filter((n) => n.category === activeCategory);
-  }, [placeNodes, activeCategory]);
+    const base =
+      activeCategory === 'all'
+        ? placeNodes
+        : placeNodes.filter((n) => n.category === activeCategory);
+    if (!sortByNearest || !distanceOriginId) return base;
+    return [...base].sort((a, b) => {
+      const da = distancesByNodeId[a.id]?.distance_m ?? Number.MAX_SAFE_INTEGER;
+      const db = distancesByNodeId[b.id]?.distance_m ?? Number.MAX_SAFE_INTEGER;
+      return da - db;
+    });
+  }, [placeNodes, activeCategory, sortByNearest, distanceOriginId, distancesByNodeId]);
 
   const doorPadMatches = useMemo(() => {
     const q = doorPadQuery.trim().toLowerCase();
@@ -1612,9 +1636,25 @@ export const VenuePage: React.FC = () => {
                 Departments, Rooms & Facilities
               </h2>
               <p className="text-xs sm:text-sm text-slate-500">
-                Route directly or tap <strong>+ Trip</strong> to chain multiple stops into a single optimized visit checklist
+                Walking distances measured from{' '}
+                <strong className="text-slate-800">{distanceOriginLabel}</strong> · tap{' '}
+                <strong>+ Trip</strong> for multi-stop visits
               </p>
             </div>
+            {distanceOriginId && (
+              <button
+                type="button"
+                onClick={() => setSortByNearest((v) => !v)}
+                className={`min-h-[40px] self-start sm:self-auto inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold ring-1 transition shrink-0 ${
+                  sortByNearest
+                    ? 'bg-cyan-600 text-white ring-cyan-600 shadow-sm'
+                    : 'bg-white text-slate-700 ring-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <Footprints className="h-3.5 w-3.5 shrink-0" />
+                <span>{sortByNearest ? 'Sorted: Nearest First' : 'Sort by Nearest'}</span>
+              </button>
+            )}
           </div>
 
           {/* Category Filter Chips (Clean multi-line wrap — zero clipping on narrow phones) */}
@@ -1654,6 +1694,11 @@ export const VenuePage: React.FC = () => {
             ).map((place) => {
               const isCurrentLoc = visitorLoc?.nodeId === place.id;
               const inTrip = tripStops.some((s) => s.id === place.id);
+              const distInfo = distancesByNodeId[place.id];
+              const humanDist =
+                distInfo && !isCurrentLoc
+                  ? formatHumanDistance(distInfo.distance_m, distInfo.floorDiff)
+                  : null;
               return (
                 <div
                   key={place.id}
@@ -1683,11 +1728,15 @@ export const VenuePage: React.FC = () => {
                       <span className="absolute left-2.5 top-2.5 rounded-lg bg-slate-950/80 px-2.5 py-0.5 text-[10px] font-bold text-white ring-1 ring-white/15 backdrop-blur-md">
                         {formatLevel(place.level, place.floor_name)}
                       </span>
-                      {isCurrentLoc && (
+                      {isCurrentLoc ? (
                         <span className="absolute right-2.5 top-2.5 rounded-lg bg-emerald-500 px-2.5 py-0.5 text-[10px] font-extrabold text-slate-950 shadow-sm">
                           You are here
                         </span>
-                      )}
+                      ) : humanDist && humanDist.metersRounded > 0 ? (
+                        <span className="absolute right-2.5 top-2.5 rounded-lg bg-slate-950/85 px-2.5 py-0.5 text-[10px] font-extrabold text-cyan-300 ring-1 ring-cyan-400/35 backdrop-blur-md">
+                          {humanDist.metersRounded} m · {humanDist.etaLabel}
+                        </span>
+                      ) : null}
                     </div>
 
                     <div className="p-4">
@@ -1697,6 +1746,19 @@ export const VenuePage: React.FC = () => {
                       <h3 className="font-display text-sm font-extrabold text-slate-900 truncate mt-0.5 group-hover:text-indigo-600 transition-colors">
                         {place.name}
                       </h3>
+                      {humanDist && humanDist.metersRounded > 0 && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-slate-500">
+                          <span className="inline-flex items-center gap-1 rounded-md bg-cyan-50 px-1.5 py-0.5 text-[10px] font-extrabold text-cyan-800 ring-1 ring-cyan-200/70">
+                            {humanDist.feelLabel}
+                          </span>
+                          <span>~{humanDist.steps} steps</span>
+                          {humanDist.floorHint && (
+                            <span className="text-indigo-600 font-bold">
+                              · {humanDist.floorHint}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
 

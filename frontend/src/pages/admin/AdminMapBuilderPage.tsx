@@ -15,6 +15,7 @@ import {
   Pencil,
   Plus,
   RotateCcw,
+  Ruler,
   Save,
   SlidersHorizontal,
   Sparkles,
@@ -25,6 +26,7 @@ import {
 import {
   autoConnectAdminGraph,
   autoMapAdminDataset,
+  calibrateAdminVenueScale,
   cleanAdminVenueData,
   createAdminBuilding,
   createAdminEdge,
@@ -37,13 +39,14 @@ import {
   getVenueGraph,
   mediaUrl,
   updateAdminBuilding,
+  updateAdminEdgeDistance,
   updateAdminNode,
   updateAdminVenue,
   uploadAdminPhotos,
   uploadAdminVenueCover,
   uploadFloorBlueprint,
 } from '../../lib/api';
-import { formatLevel } from '../../lib/locationStore';
+import { estimateWalkSteps, formatEta, formatLevel } from '../../lib/locationStore';
 import { FloorPlan2D } from '../../components/FloorPlan2D';
 import { Camera360CaptureModal } from '../../components/Camera360CaptureModal';
 import { ErrorState } from '../../components/ErrorState';
@@ -157,6 +160,16 @@ export const AdminMapBuilderPage: React.FC = () => {
   const [camera360Open, setCamera360Open] = useState(false);
   const [mobileMapToolsOpen, setMobileMapToolsOpen] = useState(false);
 
+  // 2-Point Map Scale Calibration & Direct Edge Distance Edit
+  const [showScaleCalibrator, setShowScaleCalibrator] = useState(false);
+  const [calNodeA, setCalNodeA] = useState<string>('');
+  const [calNodeB, setCalNodeB] = useState<string>('');
+  const [calValue, setCalValue] = useState<string>('20');
+  const [calUnit, setCalUnit] = useState<'meters' | 'steps'>('meters');
+  const [calScope, setCalScope] = useState<'floor' | 'all'>('all');
+  const [edgeDistDraft, setEdgeDistDraft] = useState<string>('');
+  const [edgeDistUnit, setEdgeDistUnit] = useState<'meters' | 'steps'>('meters');
+
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 3500);
@@ -247,6 +260,95 @@ export const AdminMapBuilderPage: React.FC = () => {
     setEditKeywords(selectedNode.keywords || '');
     setEditIsPlace(selectedNode.is_place);
   }, [selectedNode]);
+
+  // Sync edge distance draft whenever selectedEdge changes
+  useEffect(() => {
+    if (!selectedEdge) return;
+    setEdgeDistUnit('meters');
+    setEdgeDistDraft(String(Math.round(selectedEdge.distance * 10) / 10));
+  }, [selectedEdge]);
+
+  // Default calibration anchor pins for current floor
+  const floorNodesForCalibration = useMemo(
+    () => (graph ? graph.nodes.filter((n) => n.level === selectedLevel) : []),
+    [graph, selectedLevel],
+  );
+
+  useEffect(() => {
+    if (floorNodesForCalibration.length < 2) return;
+    if (!calNodeA || !floorNodesForCalibration.some((n) => n.id === calNodeA)) {
+      setCalNodeA(floorNodesForCalibration[0].id);
+    }
+    if (!calNodeB || !floorNodesForCalibration.some((n) => n.id === calNodeB) || calNodeB === calNodeA) {
+      const other = floorNodesForCalibration.find((n) => n.id !== (calNodeA || floorNodesForCalibration[0].id));
+      if (other) setCalNodeB(other.id);
+    }
+  }, [floorNodesForCalibration, calNodeA, calNodeB]);
+
+  const currentCalibrationPairMeters = useMemo(() => {
+    if (!graph || !calNodeA || !calNodeB || calNodeA === calNodeB) return 0;
+    const direct = graph.edges.find(
+      (e) =>
+        (e.source === calNodeA && e.target === calNodeB) ||
+        (e.source === calNodeB && e.target === calNodeA),
+    );
+    if (direct && direct.distance > 0) return Math.round(direct.distance * 10) / 10;
+    const a = graph.nodes.find((n) => n.id === calNodeA);
+    const b = graph.nodes.find((n) => n.id === calNodeB);
+    if (!a || !b) return 0;
+    return Math.max(1, Math.round(Math.hypot(a.x - b.x, a.y - b.y) * 10) / 10);
+  }, [graph, calNodeA, calNodeB]);
+
+  const handleApplyScaleCalibration = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!venue || !currentCalibrationPairMeters) return;
+    const rawNum = Number(calValue);
+    if (!Number.isFinite(rawNum) || rawNum <= 0) {
+      showToast('Enter a valid positive distance or step count.');
+      return;
+    }
+    const targetMeters = calUnit === 'steps' ? rawNum * 0.72 : rawNum;
+    const multiplier = targetMeters / currentCalibrationPairMeters;
+    setBusyAction(true);
+    try {
+      const res = await calibrateAdminVenueScale(
+        venue.slug,
+        multiplier,
+        calScope === 'floor' ? selectedLevel : 'all',
+      );
+      const g = await getVenueGraph(venue.slug);
+      setGraph(g);
+      showToast(
+        `Calibrated ${res.updatedEdges} path${res.updatedEdges === 1 ? '' : 's'} (${multiplier.toFixed(2)}× scale → ${Math.round(targetMeters * 10) / 10}m)!`,
+      );
+      setShowScaleCalibrator(false);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Scale calibration failed.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleSaveSelectedEdgeDistance = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!venue || !selectedEdge) return;
+    const raw = Number(edgeDistDraft);
+    if (!Number.isFinite(raw) || raw <= 0) return;
+    const meters = edgeDistUnit === 'steps' ? raw * 0.72 : raw;
+    setBusyAction(true);
+    try {
+      const res = await updateAdminEdgeDistance(selectedEdge.id, meters);
+      const g = await getVenueGraph(venue.slug);
+      setGraph(g);
+      showToast(
+        `Updated path distance to ${res.distance} m (~${estimateWalkSteps(res.distance)} steps)`,
+      );
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Failed to update path distance.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
 
   const handleNodeClickOnCanvas = async (node: GNode) => {
     setSelectedEdgeId(null);
@@ -812,6 +914,20 @@ export const AdminMapBuilderPage: React.FC = () => {
 
           <button
             type="button"
+            onClick={() => setShowScaleCalibrator((v) => !v)}
+            className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold ring-1 transition ${
+              showScaleCalibrator
+                ? 'bg-cyan-600 text-white ring-cyan-600 shadow-sm'
+                : 'bg-cyan-50 text-cyan-900 ring-cyan-200 hover:bg-cyan-100'
+            }`}
+            title="Calibrate real-world meters or walking steps between any 2 pins"
+          >
+            <Ruler className="h-3.5 w-3.5 shrink-0" />
+            <span>Scale Ruler</span>
+          </button>
+
+          <button
+            type="button"
             disabled={busyAction}
             onClick={() => void handleCleanVenueMapData()}
             className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800 ring-1 ring-amber-200 hover:bg-amber-500 hover:text-white transition"
@@ -839,6 +955,117 @@ export const AdminMapBuilderPage: React.FC = () => {
           <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
           <span>{toast}</span>
         </div>
+      )}
+
+      {/* 2-Point Map Scale Calibration Bar (Real Meters or Walking Steps -> Auto-Calibrates All Paths!) */}
+      {showScaleCalibrator && (
+        <form
+          onSubmit={(e) => void handleApplyScaleCalibration(e)}
+          className="card p-4 bg-gradient-to-br from-cyan-50 via-white to-indigo-50 ring-2 ring-cyan-400/60 space-y-3"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-cyan-800">
+                <Ruler className="h-4 w-4 text-cyan-600" />
+                2-Point Real-World Distance Calibration
+              </div>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Pick any 2 spots on this floor and enter the real distance in <strong>meters</strong> or <strong>walking steps</strong>. Every room-to-room path rescales automatically!
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowScaleCalibrator(false)}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-slate-500 ring-1 ring-slate-200 hover:text-slate-900"
+              aria-label="Close scale calibrator"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          {floorNodesForCalibration.length < 2 ? (
+            <p className="text-xs font-semibold text-amber-800 bg-amber-50 rounded-xl px-3 py-2 ring-1 ring-amber-200">
+              Add at least 2 pins on this floor first to calibrate real-world scale.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end">
+              <div>
+                <label className="label">Point A (Start)</label>
+                <select
+                  value={calNodeA}
+                  onChange={(e) => setCalNodeA(e.target.value)}
+                  className="input min-h-[42px] py-2 text-xs font-bold"
+                >
+                  {floorNodesForCalibration.map((n) => (
+                    <option key={n.id} value={n.id}>
+                      📍 {n.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="label">Point B (End)</label>
+                <select
+                  value={calNodeB}
+                  onChange={(e) => setCalNodeB(e.target.value)}
+                  className="input min-h-[42px] py-2 text-xs font-bold"
+                >
+                  {floorNodesForCalibration
+                    .filter((n) => n.id !== calNodeA)
+                    .map((n) => (
+                      <option key={n.id} value={n.id}>
+                        🏁 {n.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div>
+                <label className="label">
+                  Real Distance (Now: {currentCalibrationPairMeters} m)
+                </label>
+                <div className="flex gap-1">
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0.5"
+                    required
+                    value={calValue}
+                    onChange={(e) => setCalValue(e.target.value)}
+                    className="input min-h-[42px] py-2 text-xs font-bold flex-1"
+                  />
+                  <select
+                    value={calUnit}
+                    onChange={(e) => setCalUnit(e.target.value as 'meters' | 'steps')}
+                    className="min-h-[42px] rounded-xl bg-white px-2.5 text-xs font-bold text-slate-800 ring-1 ring-slate-200"
+                    aria-label="Distance unit"
+                  >
+                    <option value="meters">Meters</option>
+                    <option value="steps">Steps</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="label">Apply Scale To</label>
+                <select
+                  value={calScope}
+                  onChange={(e) => setCalScope(e.target.value as 'floor' | 'all')}
+                  className="input min-h-[42px] py-2 text-xs font-bold"
+                >
+                  <option value="all">All Floors in Venue</option>
+                  <option value="floor">This Floor Only</option>
+                </select>
+              </div>
+              <button
+                type="submit"
+                disabled={busyAction || !currentCalibrationPairMeters}
+                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-cyan-600 px-4 py-2 text-xs font-extrabold text-white shadow hover:bg-cyan-500 disabled:opacity-50"
+              >
+                <Ruler className="h-4 w-4" />
+                <span>Apply Scale</span>
+              </button>
+            </div>
+          )}
+        </form>
       )}
 
       {/* Building, Floor & Blueprint Management Bar (Collapsible on Phones so Map stays above the fold!) */}
@@ -1570,18 +1797,67 @@ export const AdminMapBuilderPage: React.FC = () => {
                 <span className="chip bg-slate-100 text-slate-700">
                   Kind: {selectedEdge.kind}
                 </span>
-                <span className="chip bg-slate-100 text-slate-700">
-                  {Math.round(selectedEdge.distance)} m
+                <span className="chip bg-cyan-50 text-cyan-900 font-bold">
+                  {Math.round(selectedEdge.distance * 10) / 10} m · ~{estimateWalkSteps(selectedEdge.distance)} steps · {formatEta(selectedEdge.distance / 1.3)}
                 </span>
                 <span className="chip bg-emerald-50 text-emerald-800">
                   {selectedEdge.accessible ? '♿ Accessible' : 'Stairs Only'}
                 </span>
               </div>
+
+              {/* Direct Real-World Path Distance Override */}
+              <form
+                onSubmit={(e) => void handleSaveSelectedEdgeDistance(e)}
+                className="rounded-2xl bg-slate-50 p-3 ring-1 ring-slate-200 space-y-2"
+              >
+                <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
+                  Edit Real-World Corridor Distance
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0.5"
+                    required
+                    value={edgeDistDraft}
+                    onChange={(e) => setEdgeDistDraft(e.target.value)}
+                    className="input min-h-[40px] py-1.5 text-xs font-bold flex-1"
+                  />
+                  <select
+                    value={edgeDistUnit}
+                    onChange={(e) => {
+                      const next = e.target.value as 'meters' | 'steps';
+                      const cur = Number(edgeDistDraft);
+                      if (Number.isFinite(cur) && cur > 0) {
+                        if (edgeDistUnit === 'meters' && next === 'steps') {
+                          setEdgeDistDraft(String(estimateWalkSteps(cur)));
+                        } else if (edgeDistUnit === 'steps' && next === 'meters') {
+                          setEdgeDistDraft(String(Math.round(cur * 0.72 * 10) / 10));
+                        }
+                      }
+                      setEdgeDistUnit(next);
+                    }}
+                    className="min-h-[40px] rounded-xl bg-white px-2.5 text-xs font-bold text-slate-800 ring-1 ring-slate-200"
+                    aria-label="Corridor distance unit"
+                  >
+                    <option value="meters">m</option>
+                    <option value="steps">steps</option>
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={busyAction}
+                    className="min-h-[40px] rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-indigo-500 transition shrink-0"
+                  >
+                    Save
+                  </button>
+                </div>
+              </form>
+
               <button
                 type="button"
                 disabled={busyAction}
                 onClick={() => void handleDeleteSelectedEdge()}
-                className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-50 py-2 text-xs font-bold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-600 hover:text-white transition"
+                className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-50 py-2 text-xs font-bold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-600 hover:text-white transition"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 Delete Path Connection

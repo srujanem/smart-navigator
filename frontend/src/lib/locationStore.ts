@@ -135,3 +135,40 @@ export function formatLevel(level: number, floorName?: string): string {
   if (level < 0) return `Basement ${Math.abs(level)}`;
   return `Floor ${level}`;
 }
+
+export function estimateWalkSteps(meters: number): number {
+  if (!Number.isFinite(meters) || meters <= 0) return 0;
+  return Math.max(1, Math.round(meters / 0.72));
+}
+
+export function formatHumanDistance(
+  meters: number,
+  floorDiff = 0,
+): {
+  metersRounded: number;
+  steps: number;
+  etaSec: number;
+  etaLabel: string;
+  feelLabel: string;
+  floorHint: string;
+} {
+  const safeM = Number.isFinite(meters) && meters > 0 ? meters : 0;
+  const metersRounded = Math.round(safeM);
+  const steps = estimateWalkSteps(safeM);
+  const etaSec = safeM > 0 ? Math.max(5, Math.round(safeM / 1.3)) : 0;
+  const etaLabel = safeM === 0 ? 'Here' : formatEta(etaSec);
+
+  let feelLabel = 'You are here';
+  if (safeM > 0 && safeM <= 15) feelLabel = 'Right nearby';
+  else if (safeM <= 50) feelLabel = 'Short walk';
+  else if (safeM <= 140) feelLabel = '1–2 min walk';
+  else if (safeM > 140) feelLabel = 'Across wing';
+
+  const absFloor = Math.abs(floorDiff);
+  const floorHint =
+    absFloor === 0
+      ? ''
+      : `${absFloor} floor${absFloor === 1 ? '' : 's'} ${floorDiff > 0 ? 'up' : 'down'}`;
+
+  return { metersRounded, steps, etaSec, etaLabel, feelLabel, floorHint };
+}

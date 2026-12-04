@@ -67,6 +67,7 @@ import {
 } from '../lib/api';
 import {
   formatEta,
+  formatHumanDistance,
   formatLevel,
   useVisitorLocation,
 } from '../lib/locationStore';
@@ -589,6 +590,53 @@ export const RoutePage: React.FC = () => {
       ? route.alternatives[altIndex].eta_s
       : route?.eta_s ?? 0;
 
+  // Live remaining distance, steps, ETA, human-scale feel label, and % walked as user steps through route
+  const remainingStats = useMemo(() => {
+    if (!route || route.steps.length === 0) {
+      return {
+        remainingMeters: 0,
+        walkedPct: 0,
+        info: formatHumanDistance(0, 0),
+        arrived: false,
+      };
+    }
+    const lastIdx = route.steps.length - 1;
+    const arrived = activeStepIdx >= lastIdx;
+    if (arrived) {
+      return {
+        remainingMeters: 0,
+        walkedPct: 100,
+        info: formatHumanDistance(0, 0),
+        arrived: true,
+      };
+    }
+    const stepsSum = route.steps
+      .slice(activeStepIdx + 1)
+      .reduce((acc, st) => acc + Math.max(0, st.distance_m || 0), 0);
+    const totalStepsSum = route.steps.reduce(
+      (acc, st) => acc + Math.max(0, st.distance_m || 0),
+      0,
+    );
+    const remainingMeters =
+      activeStepIdx === 0
+        ? activeDistance
+        : totalStepsSum > 0
+          ? Math.round((stepsSum / totalStepsSum) * activeDistance)
+          : Math.round(activeDistance * (1 - activeStepIdx / Math.max(1, lastIdx)));
+    const walkedPct =
+      activeDistance > 0
+        ? Math.min(99, Math.max(0, Math.round(((activeDistance - remainingMeters) / activeDistance) * 100)))
+        : Math.round((activeStepIdx / Math.max(1, lastIdx)) * 100);
+    const curLevel = route.steps[activeStepIdx]?.level ?? originNode?.level ?? 0;
+    const endLevel = destNode?.level ?? route.steps[lastIdx]?.level ?? curLevel;
+    return {
+      remainingMeters,
+      walkedPct,
+      info: formatHumanDistance(remainingMeters, endLevel - curLevel),
+      arrived: false,
+    };
+  }, [route, activeStepIdx, activeDistance, originNode, destNode]);
+
   const updateRouteParams = (
     nextFrom: string,
     nextTo: string,
@@ -946,24 +994,51 @@ export const RoutePage: React.FC = () => {
                 </div>
 
                 {route && (
-                  <div className="mt-0.5 flex items-center gap-1.5 text-[11px] sm:text-xs text-slate-300 truncate">
-                    <span className="font-bold text-emerald-300 shrink-0">
-                      {formatEta(activeEta)}
-                    </span>
-                    <span>·</span>
-                    <span className="shrink-0">{Math.round(activeDistance)} m</span>
-                    {totalWalkSteps > 0 && (
-                      <>
-                        <span>·</span>
-                        <span className="text-cyan-200 font-semibold shrink-0">
-                          ~{totalWalkSteps} steps
+                  <div className="mt-0.5 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] sm:text-xs text-slate-300">
+                      {remainingStats.arrived ? (
+                        <span className="font-extrabold text-emerald-300">
+                          Arrived at destination ✓
                         </span>
-                      </>
-                    )}
-                    <span className="hidden sm:inline">·</span>
-                    <span className="hidden sm:inline truncate">
-                      Floors: {route.levels.map((l) => formatLevel(l)).join(' → ')}
-                    </span>
+                      ) : (
+                        <>
+                          <span className="font-bold text-emerald-300 shrink-0">
+                            {activeStepIdx > 0
+                              ? `${remainingStats.info.etaLabel} left`
+                              : formatEta(activeEta)}
+                          </span>
+                          <span>·</span>
+                          <span className="shrink-0 font-semibold text-white">
+                            {remainingStats.info.metersRounded} m
+                            {activeStepIdx > 0 ? ' left' : ''}
+                          </span>
+                          {remainingStats.info.steps > 0 && (
+                            <>
+                              <span>·</span>
+                              <span className="text-cyan-200 font-semibold shrink-0">
+                                ~{remainingStats.info.steps} steps
+                              </span>
+                            </>
+                          )}
+                          <span className="hidden xs:inline-flex rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-cyan-200">
+                            {remainingStats.info.feelLabel}
+                            {remainingStats.info.floorHint
+                              ? ` · ${remainingStats.info.floorHint}`
+                              : ''}
+                          </span>
+                        </>
+                      )}
+                      <span className="hidden md:inline">·</span>
+                      <span className="hidden md:inline truncate text-slate-400">
+                        Total {Math.round(activeDistance)} m ({totalWalkSteps} steps)
+                      </span>
+                    </div>
+                    <div className="h-1 w-full max-w-xs overflow-hidden rounded-full bg-white/10">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-300"
+                        style={{ width: `${Math.max(4, remainingStats.walkedPct)}%` }}
+                      />
+                    </div>
                   </div>
                 )}
               </div>
@@ -2536,8 +2611,10 @@ export const RoutePage: React.FC = () => {
                     {activeStep.instruction}
                   </div>
                   <div className="text-[11px] text-cyan-200/85 truncate">
-                    {activeStep.name} · Step {activeStepIdx + 1}/{route.steps.length}
-                    {activeStep.distance_m > 0 ? ` · ${Math.round(activeStep.distance_m)}m` : ''}
+                    Step {activeStepIdx + 1}/{route.steps.length} ·{' '}
+                    {remainingStats.arrived
+                      ? 'Arrived ✓'
+                      : `${remainingStats.info.metersRounded}m left (~${remainingStats.info.steps} steps · ${remainingStats.info.etaLabel})`}
                   </div>
                 </div>
               </div>
