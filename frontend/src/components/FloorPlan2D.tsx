@@ -23,8 +23,23 @@ export interface FloorPlan2DProps {
   // Interactive Map Builder extensions
   editorMode?: 'view' | 'select' | 'add_node' | 'connect';
   connectFromNodeId?: string | null;
+  snapToGrid?: boolean;
+  activeStampLabel?: string | null;
   onCanvasClick?: (x: number, y: number) => void;
   onNodeDragEnd?: (node: GNode, x: number, y: number) => void;
+  onBuildingDragEnd?: (
+    buildingId: string,
+    nextX: number,
+    nextY: number,
+    dx: number,
+    dy: number,
+  ) => void;
+  onBuildingResizeEnd?: (
+    buildingId: string,
+    nextW: number,
+    nextD: number,
+  ) => void;
+  onDropStampAt?: (kind: string, x: number, y: number) => void;
 }
 
 function getRoomZoneTheme(
@@ -114,8 +129,13 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
   dark = false,
   editorMode = 'view',
   connectFromNodeId = null,
+  snapToGrid = true,
+  activeStampLabel = null,
   onCanvasClick,
   onNodeDragEnd,
+  onBuildingDragEnd,
+  onBuildingResizeEnd,
+  onDropStampAt,
 }) => {
   const svgRef = useRef<SVGSVGElement>(null);
   const [zoom, setZoom] = useState(1);
@@ -132,9 +152,28 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
     y: number;
     moved: boolean;
   } | null>(null);
+  const [draggingBuilding, setDraggingBuilding] = useState<{
+    buildingId: string;
+    originX: number;
+    originY: number;
+    startWorldX: number;
+    startWorldY: number;
+    dx: number;
+    dy: number;
+    moved: boolean;
+  } | null>(null);
+  const [resizingBuilding, setResizingBuilding] = useState<{
+    buildingId: string;
+    originX: number;
+    originY: number;
+    w: number;
+    d: number;
+    moved: boolean;
+  } | null>(null);
   const [cursorWorld, setCursorWorld] = useState<{ x: number; y: number } | null>(
     null,
   );
+  const [dropHover, setDropHover] = useState(false);
   const touchRef = useRef<{
     startX: number;
     startY: number;
@@ -146,6 +185,25 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
 
   const isEditing = editorMode !== 'view';
   const allowSingleTouchPan = isEditing || mobilePanUnlocked || zoom > 1.05;
+
+  const snapCoord = (v: number) =>
+    snapToGrid ? Math.round(v / 2) * 2 : Math.round(v * 10) / 10;
+
+  const getNodeDrawPos = (n: GNode) => {
+    if (draggingNode && draggingNode.node.id === n.id) {
+      return { x: draggingNode.x, y: draggingNode.y };
+    }
+    if (
+      draggingBuilding &&
+      (!n.building_id || n.building_id === draggingBuilding.buildingId)
+    ) {
+      return {
+        x: n.x + draggingBuilding.dx,
+        y: n.y + draggingBuilding.dy,
+      };
+    }
+    return { x: n.x, y: n.y };
+  };
 
   const clientToSvgPoint = (clientX: number, clientY: number) => {
     const svg = svgRef.current;
@@ -405,21 +463,41 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
 
       {/* Interactive SVG Blueprint */}
       <div
+        data-floorplan-canvas="true"
         style={{ touchAction: allowSingleTouchPan ? 'none' : 'pan-y' }}
-        className={`relative flex-1 overflow-hidden ${
-          editorMode === 'add_node'
+        className={`relative flex-1 overflow-hidden transition-shadow ${
+          dropHover ? 'ring-4 ring-inset ring-cyan-400 bg-cyan-50/30' : ''
+        } ${
+          editorMode === 'add_node' || activeStampLabel
             ? 'cursor-crosshair'
             : editorMode === 'connect'
               ? 'cursor-pointer'
               : 'cursor-grab active:cursor-grabbing'
         }`}
+        onDragOver={(e) => {
+          if (!onDropStampAt) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+          if (!dropHover) setDropHover(true);
+        }}
+        onDragLeave={() => setDropHover(false)}
+        onDrop={(e) => {
+          setDropHover(false);
+          if (!onDropStampAt) return;
+          e.preventDefault();
+          const kind = e.dataTransfer.getData('application/x-campus-stamp') || e.dataTransfer.getData('text/plain');
+          const pt = clientToSvgPoint(e.clientX, e.clientY);
+          if (kind && pt) {
+            onDropStampAt(kind, snapCoord(pt.x), snapCoord(pt.y));
+          }
+        }}
         onWheel={(e) => {
           e.preventDefault();
           const delta = e.deltaY < 0 ? 0.16 : -0.16;
           setZoom((z) => Math.max(0.65, Math.min(3.8, +(z + delta).toFixed(2))));
         }}
         onTouchStart={(e) => {
-          if (draggingNode) return;
+          if (draggingNode || draggingBuilding || resizingBuilding) return;
           if (e.touches.length === 1) {
             const t = e.touches[0];
             touchRef.current = {
@@ -449,10 +527,32 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             if (wpt) {
               setDraggingNode({
                 ...draggingNode,
-                x: wpt.x,
-                y: wpt.y,
+                x: snapCoord(wpt.x),
+                y: snapCoord(wpt.y),
                 moved: true,
               });
+            }
+            return;
+          }
+          if (draggingBuilding && e.touches.length === 1) {
+            const t = e.touches[0];
+            const wpt = clientToSvgPoint(t.clientX, t.clientY);
+            if (wpt) {
+              const rawDx = wpt.x - draggingBuilding.startWorldX;
+              const rawDy = wpt.y - draggingBuilding.startWorldY;
+              const dx = snapToGrid ? Math.round(rawDx / 2) * 2 : Math.round(rawDx * 10) / 10;
+              const dy = snapToGrid ? Math.round(rawDy / 2) * 2 : Math.round(rawDy * 10) / 10;
+              setDraggingBuilding({ ...draggingBuilding, dx, dy, moved: true });
+            }
+            return;
+          }
+          if (resizingBuilding && e.touches.length === 1) {
+            const t = e.touches[0];
+            const wpt = clientToSvgPoint(t.clientX, t.clientY);
+            if (wpt) {
+              const nextW = Math.max(20, snapCoord(wpt.x - resizingBuilding.originX));
+              const nextD = Math.max(16, snapCoord(wpt.y - resizingBuilding.originY));
+              setResizingBuilding({ ...resizingBuilding, w: nextW, d: nextD, moved: true });
             }
             return;
           }
@@ -488,18 +588,42 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             touchRef.current = null;
             return;
           }
+          if (draggingBuilding) {
+            const db = draggingBuilding;
+            setDraggingBuilding(null);
+            if (db.moved && onBuildingDragEnd && (db.dx !== 0 || db.dy !== 0)) {
+              onBuildingDragEnd(
+                db.buildingId,
+                Math.round((db.originX + db.dx) * 10) / 10,
+                Math.round((db.originY + db.dy) * 10) / 10,
+                db.dx,
+                db.dy,
+              );
+            }
+            touchRef.current = null;
+            return;
+          }
+          if (resizingBuilding) {
+            const rb = resizingBuilding;
+            setResizingBuilding(null);
+            if (rb.moved && onBuildingResizeEnd) {
+              onBuildingResizeEnd(rb.buildingId, rb.w, rb.d);
+            }
+            touchRef.current = null;
+            return;
+          }
           const wasMoved = touchRef.current?.moved ?? true;
           touchRef.current = null;
-          if (!wasMoved && editorMode === 'add_node' && onCanvasClick) {
+          if (!wasMoved && (editorMode === 'add_node' || activeStampLabel) && onCanvasClick) {
             const t = e.changedTouches[0];
             if (t) {
               const pt = clientToSvgPoint(t.clientX, t.clientY);
-              if (pt) onCanvasClick(pt.x, pt.y);
+              if (pt) onCanvasClick(snapCoord(pt.x), snapCoord(pt.y));
             }
           }
         }}
         onMouseDown={(e) => {
-          if (draggingNode) return;
+          if (draggingNode || draggingBuilding || resizingBuilding) return;
           setDraggingPan({
             startX: e.clientX - pan.x,
             startY: e.clientY - pan.y,
@@ -517,10 +641,32 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             if (wpt) {
               setDraggingNode({
                 ...draggingNode,
-                x: wpt.x,
-                y: wpt.y,
+                x: snapCoord(wpt.x),
+                y: snapCoord(wpt.y),
                 moved: true,
               });
+            }
+            return;
+          }
+
+          if (draggingBuilding) {
+            const wpt = clientToSvgPoint(e.clientX, e.clientY);
+            if (wpt) {
+              const rawDx = wpt.x - draggingBuilding.startWorldX;
+              const rawDy = wpt.y - draggingBuilding.startWorldY;
+              const dx = snapToGrid ? Math.round(rawDx / 2) * 2 : Math.round(rawDx * 10) / 10;
+              const dy = snapToGrid ? Math.round(rawDy / 2) * 2 : Math.round(rawDy * 10) / 10;
+              setDraggingBuilding({ ...draggingBuilding, dx, dy, moved: true });
+            }
+            return;
+          }
+
+          if (resizingBuilding) {
+            const wpt = clientToSvgPoint(e.clientX, e.clientY);
+            if (wpt) {
+              const nextW = Math.max(20, snapCoord(wpt.x - resizingBuilding.originX));
+              const nextD = Math.max(16, snapCoord(wpt.y - resizingBuilding.originY));
+              setResizingBuilding({ ...resizingBuilding, w: nextW, d: nextD, moved: true });
             }
             return;
           }
@@ -546,18 +692,54 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             }
             return;
           }
+          if (draggingBuilding) {
+            const db = draggingBuilding;
+            setDraggingBuilding(null);
+            if (db.moved && onBuildingDragEnd && (db.dx !== 0 || db.dy !== 0)) {
+              onBuildingDragEnd(
+                db.buildingId,
+                Math.round((db.originX + db.dx) * 10) / 10,
+                Math.round((db.originY + db.dy) * 10) / 10,
+                db.dx,
+                db.dy,
+              );
+            }
+            return;
+          }
+          if (resizingBuilding) {
+            const rb = resizingBuilding;
+            setResizingBuilding(null);
+            if (rb.moved && onBuildingResizeEnd) {
+              onBuildingResizeEnd(rb.buildingId, rb.w, rb.d);
+            }
+            return;
+          }
           const wasMoved = draggingPan?.moved ?? false;
           setDraggingPan(null);
-          if (!wasMoved && editorMode === 'add_node' && onCanvasClick) {
+          if (!wasMoved && (editorMode === 'add_node' || activeStampLabel) && onCanvasClick) {
             const pt = clientToSvgPoint(e.clientX, e.clientY);
-            if (pt) onCanvasClick(pt.x, pt.y);
+            if (pt) onCanvasClick(snapCoord(pt.x), snapCoord(pt.y));
           }
         }}
         onMouseLeave={() => {
           setDraggingPan(null);
           setDraggingNode(null);
+          setDraggingBuilding(null);
+          setResizingBuilding(null);
         }}
       >
+        {/* Live Floating Status Pill for Active Touch Drag / Resize / Stamp Mode */}
+        {(draggingNode || draggingBuilding || resizingBuilding || activeStampLabel) && (
+          <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 z-20 rounded-full bg-slate-950/90 px-3.5 py-1.5 text-[11px] font-extrabold text-cyan-300 ring-1 ring-cyan-400/45 shadow-xl whitespace-nowrap">
+            {draggingNode
+              ? `✋ Moving ${draggingNode.node.name} → (${draggingNode.x}m, ${draggingNode.y}m)`
+              : draggingBuilding
+                ? `🏢 Moving Building (${draggingBuilding.dx >= 0 ? '+' : ''}${draggingBuilding.dx}m, ${draggingBuilding.dy >= 0 ? '+' : ''}${draggingBuilding.dy}m)`
+                : resizingBuilding
+                  ? `↘ Resizing Building: ${Math.round(resizingBuilding.w)}m × ${Math.round(resizingBuilding.d)}m`
+                  : `👆 Tap anywhere on map to place: ${activeStampLabel}`}
+          </div>
+        )}
         <svg
           ref={svgRef}
           viewBox={`${bounds.x} ${bounds.y} ${bounds.w} ${bounds.h}`}
@@ -589,24 +771,29 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             </radialGradient>
           </defs>
 
-          {/* Building Footprints (auto-expanded to enclose all floor nodes) + Optional Uploaded Floorplan Blueprint Image */}
+          {/* Building Footprints (Draggable & Resizable in Edit Mode + Optional Uploaded Floorplan Blueprint Image) */}
           {floorBuildings.map((b) => {
             const fl = b.floors.find((f) => f.level === selectedLevel);
+            const isDraggingThisBldg = draggingBuilding?.buildingId === b.id;
+            const isResizingThisBldg = resizingBuilding?.buildingId === b.id;
             const bNodes = floorNodes.filter(
               (n) => !n.building_id || n.building_id === b.id || floorBuildings.length === 1,
             );
-            let bx0 = b.x;
-            let by0 = b.y;
-            let bx1 = b.x + b.w;
-            let by1 = b.y + b.d;
-            for (const nd of bNodes) {
-              bx0 = Math.min(bx0, nd.x - unit * 6.5);
-              by0 = Math.min(by0, nd.y - unit * 5.5);
-              bx1 = Math.max(bx1, nd.x + unit * 6.5);
-              by1 = Math.max(by1, nd.y + unit * 5.5);
+            let bx0 = b.x + (isDraggingThisBldg ? draggingBuilding.dx : 0);
+            let by0 = b.y + (isDraggingThisBldg ? draggingBuilding.dy : 0);
+            let bx1 = bx0 + (isResizingThisBldg ? resizingBuilding.w : b.w);
+            let by1 = by0 + (isResizingThisBldg ? resizingBuilding.d : b.d);
+            if (!isResizingThisBldg && !isDraggingThisBldg) {
+              for (const nd of bNodes) {
+                bx0 = Math.min(bx0, nd.x - unit * 6.5);
+                by0 = Math.min(by0, nd.y - unit * 5.5);
+                bx1 = Math.max(bx1, nd.x + unit * 6.5);
+                by1 = Math.max(by1, nd.y + unit * 5.5);
+              }
             }
             const bw = Math.max(20, bx1 - bx0);
             const bd = Math.max(16, by1 - by0);
+            const canEditBuilding = editorMode === 'select' && (Boolean(onBuildingDragEnd) || Boolean(onBuildingResizeEnd));
             return (
               <g key={b.id}>
                 {/* Subtle Architectural Floorplate Drop-Shadow */}
@@ -626,9 +813,15 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
                   height={bd}
                   rx={unit * 1.25}
                   fill={dark ? '#0f172a' : '#ffffff'}
-                  stroke={dark ? '#38bdf8' : '#94a3b8'}
-                  strokeOpacity={dark ? 0.48 : 0.72}
-                  strokeWidth={unit * 0.4}
+                  stroke={
+                    isDraggingThisBldg || isResizingThisBldg
+                      ? '#06b6d4'
+                      : dark
+                        ? '#38bdf8'
+                        : '#94a3b8'
+                  }
+                  strokeOpacity={isDraggingThisBldg || isResizingThisBldg ? 1 : dark ? 0.48 : 0.72}
+                  strokeWidth={isDraggingThisBldg || isResizingThisBldg ? unit * 0.65 : unit * 0.4}
                 />
                 {/* Inner Architectural Wall Frame */}
                 <rect
@@ -652,15 +845,123 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
                     opacity={dark ? 0.56 : 0.78}
                   />
                 )}
-                <text
-                  x={bx0 + unit * 0.6}
-                  y={by0 - unit * 0.9}
-                  fill={dark ? '#93c5fd' : '#475569'}
-                  fontSize={unit * 1.55}
-                  fontWeight={800}
-                >
-                  {b.name} {fl ? `· ${fl.name}` : ''}
-                </text>
+                {/* Building Title Bar (Grab to Drag Entire Building on Touch or Mouse!) */}
+                {canEditBuilding && onBuildingDragEnd ? (
+                  <g
+                    style={{ cursor: 'move' }}
+                    onMouseDown={(ev) => {
+                      ev.stopPropagation();
+                      const wpt = clientToSvgPoint(ev.clientX, ev.clientY);
+                      if (!wpt) return;
+                      setDraggingBuilding({
+                        buildingId: b.id,
+                        originX: b.x,
+                        originY: b.y,
+                        startWorldX: wpt.x,
+                        startWorldY: wpt.y,
+                        dx: 0,
+                        dy: 0,
+                        moved: false,
+                      });
+                    }}
+                    onTouchStart={(ev) => {
+                      if (ev.touches.length !== 1) return;
+                      ev.stopPropagation();
+                      const wpt = clientToSvgPoint(ev.touches[0].clientX, ev.touches[0].clientY);
+                      if (!wpt) return;
+                      setDraggingBuilding({
+                        buildingId: b.id,
+                        originX: b.x,
+                        originY: b.y,
+                        startWorldX: wpt.x,
+                        startWorldY: wpt.y,
+                        dx: 0,
+                        dy: 0,
+                        moved: false,
+                      });
+                    }}
+                  >
+                    <rect
+                      x={bx0}
+                      y={by0 - unit * 3.3}
+                      width={Math.min(bw, Math.max(unit * 18, (b.name.length + 14) * unit * 0.95))}
+                      height={unit * 2.9}
+                      rx={unit * 0.85}
+                      fill={isDraggingThisBldg ? '#0891b2' : '#0f172a'}
+                      fillOpacity={0.9}
+                    />
+                    <text
+                      x={bx0 + unit * 1.0}
+                      y={by0 - unit * 1.4}
+                      fill="#e0f2fe"
+                      fontSize={unit * 1.45}
+                      fontWeight={800}
+                      pointerEvents="none"
+                    >
+                      ✋ {b.name} {fl ? `· ${fl.name}` : ''} ({Math.round(bw)}×{Math.round(bd)}m)
+                    </text>
+                  </g>
+                ) : (
+                  <text
+                    x={bx0 + unit * 0.6}
+                    y={by0 - unit * 0.9}
+                    fill={dark ? '#93c5fd' : '#475569'}
+                    fontSize={unit * 1.55}
+                    fontWeight={800}
+                  >
+                    {b.name} {fl ? `· ${fl.name}` : ''}
+                  </text>
+                )}
+
+                {/* Bottom-Right Touch Resize Knob (Stretch/Shrink Building Width & Depth with 1 Finger!) */}
+                {canEditBuilding && onBuildingResizeEnd && (
+                  <g
+                    transform={`translate(${bx0 + bw}, ${by0 + bd})`}
+                    style={{ cursor: 'nwse-resize' }}
+                    onMouseDown={(ev) => {
+                      ev.stopPropagation();
+                      setResizingBuilding({
+                        buildingId: b.id,
+                        originX: b.x,
+                        originY: b.y,
+                        w: bw,
+                        d: bd,
+                        moved: false,
+                      });
+                    }}
+                    onTouchStart={(ev) => {
+                      if (ev.touches.length !== 1) return;
+                      ev.stopPropagation();
+                      setResizingBuilding({
+                        buildingId: b.id,
+                        originX: b.x,
+                        originY: b.y,
+                        w: bw,
+                        d: bd,
+                        moved: false,
+                      });
+                    }}
+                  >
+                    {/* Generous invisible touch target for phones */}
+                    <circle r={unit * 3.8} fill="transparent" />
+                    <circle
+                      r={unit * 1.75}
+                      fill={isResizingThisBldg ? '#06b6d4' : '#4f46e5'}
+                      stroke="#ffffff"
+                      strokeWidth={unit * 0.35}
+                    />
+                    <text
+                      textAnchor="middle"
+                      dy={unit * 0.55}
+                      fill="#ffffff"
+                      fontSize={unit * 1.7}
+                      fontWeight={900}
+                      pointerEvents="none"
+                    >
+                      ↘
+                    </text>
+                  </g>
+                )}
               </g>
             );
           })}
@@ -671,17 +972,15 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             const sRaw = nodeMap.get(e.source);
             const tRaw = nodeMap.get(e.target);
             if (!sRaw || !tRaw) return null;
-            const sx = draggingNode && draggingNode.node.id === sRaw.id ? draggingNode.x : sRaw.x;
-            const sy = draggingNode && draggingNode.node.id === sRaw.id ? draggingNode.y : sRaw.y;
-            const tx = draggingNode && draggingNode.node.id === tRaw.id ? draggingNode.x : tRaw.x;
-            const ty = draggingNode && draggingNode.node.id === tRaw.id ? draggingNode.y : tRaw.y;
+            const sp = getNodeDrawPos(sRaw);
+            const tp = getNodeDrawPos(tRaw);
             return (
               <line
                 key={`cor-${e.id}`}
-                x1={sx}
-                y1={sy}
-                x2={tx}
-                y2={ty}
+                x1={sp.x}
+                y1={sp.y}
+                x2={tp.x}
+                y2={tp.y}
                 stroke={dark ? '#1e293b' : '#f1f5f9'}
                 strokeWidth={unit * 2.9}
                 strokeLinecap="round"
@@ -690,11 +989,10 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             );
           })}
 
-          {/* Color-Coded Architectural Room Zone Blocks & Walls */}
+          {/* Color-Coded Architectural Room Zone Blocks & Walls (Full Box Draggable in Edit Mode!) */}
           {floorNodes.map((n) => {
             if (!n.is_place) return null;
-            const drawX = draggingNode && draggingNode.node.id === n.id ? draggingNode.x : n.x;
-            const drawY = draggingNode && draggingNode.node.id === n.id ? draggingNode.y : n.y;
+            const { x: drawX, y: drawY } = getNodeDrawPos(n);
             const zone = getRoomZoneTheme(n, dark);
             const kLow = n.kind.toLowerCase();
             const isLarge =
@@ -710,12 +1008,39 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
               n.id === endNodeId ||
               n.id === selectedNodeId ||
               routeNodeSet.has(n.id);
+            const canDragZone = editorMode === 'select' && Boolean(onNodeDragEnd);
 
             return (
               <g
                 key={`zone-${n.id}`}
                 transform={`translate(${drawX}, ${drawY})`}
-                pointerEvents="none"
+                pointerEvents={canDragZone ? 'auto' : 'none'}
+                style={canDragZone ? { cursor: 'move' } : undefined}
+                onMouseDown={
+                  canDragZone
+                    ? (ev) => {
+                        ev.stopPropagation();
+                        setDraggingNode({ node: n, x: n.x, y: n.y, moved: false });
+                      }
+                    : undefined
+                }
+                onTouchStart={
+                  canDragZone
+                    ? (ev) => {
+                        if (ev.touches.length !== 1) return;
+                        ev.stopPropagation();
+                        setDraggingNode({ node: n, x: n.x, y: n.y, moved: false });
+                      }
+                    : undefined
+                }
+                onClick={
+                  canDragZone
+                    ? (ev) => {
+                        ev.stopPropagation();
+                        onSelectNode?.(n);
+                      }
+                    : undefined
+                }
               >
                 <rect
                   x={-rw / 2}
@@ -947,10 +1272,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             const isRadarAnchor = n.id === activeRadarNodeId && !coverageByNode;
             const inRoute = routeNodeSet.has(n.id);
 
-            const drawX =
-              draggingNode && draggingNode.node.id === n.id ? draggingNode.x : n.x;
-            const drawY =
-              draggingNode && draggingNode.node.id === n.id ? draggingNode.y : n.y;
+            const { x: drawX, y: drawY } = getNodeDrawPos(n);
 
             if (!n.is_place && !coverageByNode && !inRoute && !isSelected && !isEditing) {
               return (
@@ -1015,8 +1337,8 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
                   cursor: editorMode === 'select' && onNodeDragEnd ? 'move' : 'pointer',
                 }}
               >
-                {/* Wider invisible touch hit area so tapping room pins on phones is effortless */}
-                <circle r={r * 1.95} fill="transparent" />
+                {/* Wider invisible touch hit area so tapping/dragging room pins on phones is effortless */}
+                <circle r={isEditing ? r * 2.8 : r * 1.95} fill="transparent" />
                 {/* Google-Maps-Style Directional Facing View Cone + Animated Radar Ripple */}
                 {isRadarAnchor && (
                   <>

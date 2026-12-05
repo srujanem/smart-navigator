@@ -73,6 +73,23 @@ const NODE_KINDS = [
   { value: 'cafeteria', label: 'Cafeteria / Food Court' },
 ];
 
+const QUICK_STAMP_PALETTE: {
+  kind: string;
+  emoji: string;
+  label: string;
+  prefix: string;
+  category: string;
+  isPlace: boolean;
+}[] = [
+  { kind: 'room', emoji: '🚪', label: 'Room', prefix: 'Room', category: 'rooms', isPlace: true },
+  { kind: 'corridor', emoji: '🚶', label: 'Corridor', prefix: 'Corridor', category: 'transit', isPlace: false },
+  { kind: 'lift', emoji: '🛗', label: 'Lift', prefix: 'Lift', category: 'transit', isPlace: true },
+  { kind: 'stairs', emoji: '🪜', label: 'Stairs', prefix: 'Stairs', category: 'transit', isPlace: true },
+  { kind: 'washroom', emoji: '🚻', label: 'Washroom', prefix: 'Washroom', category: 'facilities', isPlace: true },
+  { kind: 'entrance', emoji: '🏛️', label: 'Entrance', prefix: 'Entrance', category: 'entrance', isPlace: true },
+  { kind: 'exit', emoji: '🚨', label: 'Exit', prefix: 'Emergency Exit', category: 'safety', isPlace: true },
+];
+
 const COMPASS_HEADINGS: { label: string; value: string }[] = [
   { label: 'Auto / Unspecified', value: '' },
   { label: '0° North (Up on Plan)', value: '0' },
@@ -169,6 +186,21 @@ export const AdminMapBuilderPage: React.FC = () => {
   const [calScope, setCalScope] = useState<'floor' | 'all'>('all');
   const [edgeDistDraft, setEdgeDistDraft] = useState<string>('');
   const [edgeDistUnit, setEdgeDistUnit] = useState<'meters' | 'steps'>('meters');
+
+  // Touch-First Drag & Drop Studio State (Palette, Grid Snap, Auto-Link, Quick Rename)
+  const [snapToGrid, setSnapToGrid] = useState(true);
+  const [autoLinkDropped, setAutoLinkDropped] = useState(true);
+  const [activeStampKind, setActiveStampKind] = useState<string | null>(null);
+  const [touchDraggingStamp, setTouchDraggingStamp] = useState<{
+    kind: string;
+    label: string;
+    emoji: string;
+    clientX: number;
+    clientY: number;
+    moved: boolean;
+  } | null>(null);
+  const [quickRenameOpen, setQuickRenameOpen] = useState(false);
+  const [quickRenameValue, setQuickRenameValue] = useState('');
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -350,6 +382,237 @@ export const AdminMapBuilderPage: React.FC = () => {
     }
   };
 
+  // Instant 1-Tap or Drag-and-Drop Room / Facility Stamp Creator
+  const handleInstantDropStamp = async (kind: string, targetX?: number, targetY?: number) => {
+    if (!selectedSlug || !activeBuilding || !activeFloor || !graph) return;
+    const preset = QUICK_STAMP_PALETTE.find((s) => s.kind === kind) ?? QUICK_STAMP_PALETTE[0];
+    const sameKindCount =
+      graph.nodes.filter((n) => n.kind === preset.kind && n.level === activeFloor.level).length + 1;
+    const autoName =
+      preset.kind === 'room'
+        ? `${preset.prefix} ${Math.max(1, activeFloor.level + 1)}0${sameKindCount}`
+        : `${preset.prefix} ${sameKindCount}`;
+
+    // If tapped (no drop coordinates), place neatly in an unoccupied grid slot inside the active building
+    let dropX = targetX;
+    let dropY = targetY;
+    if (dropX === undefined || dropY === undefined) {
+      const floorCount = graph.nodes.filter((n) => n.level === activeFloor.level).length;
+      const cols = Math.max(2, Math.floor((activeBuilding.w - 10) / 10));
+      const col = floorCount % cols;
+      const row = Math.floor(floorCount / cols);
+      dropX = Math.round((activeBuilding.x + 8 + col * 10) / 2) * 2;
+      dropY = Math.round((activeBuilding.y + 8 + (row % 4) * 8) / 2) * 2;
+    }
+
+    setBusyAction(true);
+    try {
+      const created = await createAdminNode(selectedSlug, {
+        building_id: activeBuilding.id,
+        floor_id: activeFloor.id,
+        name: autoName,
+        kind: preset.kind,
+        category: preset.category,
+        x: dropX,
+        y: dropY,
+        is_place: preset.isPlace,
+      });
+
+      // Auto-link to nearest existing pin on the same floor so routes work immediately!
+      if (autoLinkDropped) {
+        const sameFloorOthers = graph.nodes.filter(
+          (n) => n.level === activeFloor.level && n.id !== created.id,
+        );
+        if (sameFloorOthers.length > 0) {
+          let nearest = sameFloorOthers[0];
+          let bestD = Math.hypot(nearest.x - created.x, nearest.y - created.y);
+          for (const cand of sameFloorOthers.slice(1)) {
+            const d = Math.hypot(cand.x - created.x, cand.y - created.y);
+            if (d < bestD) {
+              bestD = d;
+              nearest = cand;
+            }
+          }
+          await createAdminEdge(selectedSlug, {
+            source: created.id,
+            target: nearest.id,
+            kind: preset.kind === 'corridor' ? 'walk' : 'door',
+            accessible: true,
+            stretcher_ok: true,
+          });
+        }
+      }
+
+      const [v, g] = await Promise.all([
+        getVenue(selectedSlug),
+        getVenueGraph(selectedSlug),
+      ]);
+      setVenue(v);
+      setGraph(g);
+      setSelectedNodeId(created.id);
+      setQuickRenameValue(created.name);
+      setQuickRenameOpen(false);
+      showToast(
+        `Dropped ${preset.emoji} ${created.name}${autoLinkDropped ? ' & auto-linked path' : ''}! Drag to reposition.`,
+      );
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Could not drop room pin.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  // 1-Tap Add Draggable & Resizable Building Block right beside existing buildings
+  const handleQuickAddBuildingBlock = async () => {
+    if (!selectedSlug || !venue) return;
+    setBusyAction(true);
+    try {
+      const maxRight = venue.buildings.reduce(
+        (acc, b) => Math.max(acc, b.x + b.w),
+        0,
+      );
+      const nextNum = venue.buildings.length + 1;
+      const created = await createAdminBuilding(selectedSlug, {
+        name: `Block ${String.fromCharCode(64 + nextNum)}`,
+        x: Math.round((maxRight + 10) / 2) * 2,
+        y: venue.buildings[0]?.y ?? 0,
+        w: 44,
+        d: 32,
+        initial_level: selectedLevel,
+        initial_floor_name: formatLevel(selectedLevel),
+      });
+      const [v, g] = await Promise.all([
+        getVenue(selectedSlug),
+        getVenueGraph(selectedSlug),
+      ]);
+      setVenue(v);
+      setGraph(g);
+      setSelectedBuildingId(created.id);
+      showToast(`Added ${created.name}! Grab its title bar to drag or corner knob ↘ to resize.`);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Could not add building block.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  // Move entire building + all rooms inside it together when dragged on canvas!
+  const handleBuildingDragEnd = async (
+    buildingId: string,
+    nextX: number,
+    nextY: number,
+    dx: number,
+    dy: number,
+  ) => {
+    if (!selectedSlug || !graph) return;
+    setBusyAction(true);
+    try {
+      await updateAdminBuilding(buildingId, { x: nextX, y: nextY });
+      const affectedNodes = graph.nodes.filter(
+        (n) => !n.building_id || n.building_id === buildingId,
+      );
+      await Promise.all(
+        affectedNodes.map((nd) =>
+          updateAdminNode(nd.id, {
+            x: Math.round((nd.x + dx) * 10) / 10,
+            y: Math.round((nd.y + dy) * 10) / 10,
+          }),
+        ),
+      );
+      const [v, g] = await Promise.all([
+        getVenue(selectedSlug),
+        getVenueGraph(selectedSlug),
+      ]);
+      setVenue(v);
+      setGraph(g);
+      showToast(`Moved building & ${affectedNodes.length} room pin${affectedNodes.length === 1 ? '' : 's'}!`);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Could not move building.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  // Resize building width & depth directly via corner handle ↘!
+  const handleBuildingResizeEnd = async (
+    buildingId: string,
+    nextW: number,
+    nextD: number,
+  ) => {
+    if (!selectedSlug) return;
+    setBusyAction(true);
+    try {
+      await updateAdminBuilding(buildingId, { w: nextW, d: nextD });
+      const [v, g] = await Promise.all([
+        getVenue(selectedSlug),
+        getVenueGraph(selectedSlug),
+      ]);
+      setVenue(v);
+      setGraph(g);
+      showToast(`Resized building to ${Math.round(nextW)}m × ${Math.round(nextD)}m!`);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Could not resize building.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  // 1-Tap Clone selected room right beside it
+  const handleDuplicateSelectedNode = async () => {
+    if (!selectedSlug || !selectedNode || !activeBuilding || !activeFloor) return;
+    setBusyAction(true);
+    try {
+      const cloned = await createAdminNode(selectedSlug, {
+        building_id: selectedNode.building_id || activeBuilding.id,
+        floor_id: selectedNode.floor_id || activeFloor.id,
+        name: `${selectedNode.name} Copy`,
+        kind: selectedNode.kind,
+        category: selectedNode.category || 'general',
+        x: Math.round((selectedNode.x + 8) / 2) * 2,
+        y: selectedNode.y,
+        is_place: selectedNode.is_place,
+      });
+      if (autoLinkDropped) {
+        await createAdminEdge(selectedSlug, {
+          source: selectedNode.id,
+          target: cloned.id,
+          kind: 'walk',
+          accessible: true,
+          stretcher_ok: true,
+        });
+      }
+      const [v, g] = await Promise.all([
+        getVenue(selectedSlug),
+        getVenueGraph(selectedSlug),
+      ]);
+      setVenue(v);
+      setGraph(g);
+      setSelectedNodeId(cloned.id);
+      showToast(`Duplicated ${selectedNode.name}! Drag to place.`);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Could not duplicate pin.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleQuickRenameSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedSlug || !selectedNode || !quickRenameValue.trim()) return;
+    setBusyAction(true);
+    try {
+      await updateAdminNode(selectedNode.id, { name: quickRenameValue.trim() });
+      const g = await getVenueGraph(selectedSlug);
+      setGraph(g);
+      setQuickRenameOpen(false);
+      showToast(`Renamed to "${quickRenameValue.trim()}"!`);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Rename failed.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
   const handleNodeClickOnCanvas = async (node: GNode) => {
     setSelectedEdgeId(null);
 
@@ -388,6 +651,10 @@ export const AdminMapBuilderPage: React.FC = () => {
   };
 
   const handleCanvasClick = (x: number, y: number) => {
+    if (activeStampKind) {
+      void handleInstantDropStamp(activeStampKind, x, y);
+      return;
+    }
     if (editorMode === 'add_node') {
       setPendingCoords({ x, y });
       setSelectedNodeId(null);
@@ -1398,23 +1665,25 @@ export const AdminMapBuilderPage: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setEditorMode('select');
+                  setActiveStampKind(null);
                   setConnectFromNodeId(null);
                   setPendingCoords(null);
                 }}
                 className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 sm:px-3 py-1.5 text-xs font-bold transition ${
-                  editorMode === 'select'
+                  editorMode === 'select' && !activeStampKind
                     ? 'bg-slate-900 text-white shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <MousePointer className="h-3.5 w-3.5 shrink-0" />
-                <span className="sm:hidden">Select</span>
-                <span className="hidden sm:inline">1. Select / Drag Pins</span>
+                <span className="sm:hidden">Drag</span>
+                <span className="hidden sm:inline">1. Drag Buildings &amp; Rooms</span>
               </button>
               <button
                 type="button"
                 onClick={() => {
                   setEditorMode('add_node');
+                  setActiveStampKind(null);
                   setConnectFromNodeId(null);
                 }}
                 className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 sm:px-3 py-1.5 text-xs font-bold transition ${
@@ -1424,13 +1693,14 @@ export const AdminMapBuilderPage: React.FC = () => {
                 }`}
               >
                 <Crosshair className="h-3.5 w-3.5 shrink-0" />
-                <span className="sm:hidden">Drop Pin</span>
-                <span className="hidden sm:inline">2. Click to Drop Pin + Photo</span>
+                <span className="sm:hidden">Custom</span>
+                <span className="hidden sm:inline">2. Custom Pin + Photo</span>
               </button>
               <button
                 type="button"
                 onClick={() => {
                   setEditorMode('connect');
+                  setActiveStampKind(null);
                   setPendingCoords(null);
                 }}
                 className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 sm:px-3 py-1.5 text-xs font-bold transition ${
@@ -1442,6 +1712,34 @@ export const AdminMapBuilderPage: React.FC = () => {
                 <GitCommit className="h-3.5 w-3.5 shrink-0" />
                 <span className="sm:hidden">Connect</span>
                 <span className="hidden sm:inline">3. Connect Walk / Lift Paths</span>
+              </button>
+            </div>
+
+            {/* Smart Touch Toggles: Grid Snap + Auto-Link */}
+            <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
+              <button
+                type="button"
+                onClick={() => setSnapToGrid((v) => !v)}
+                className={`min-h-[40px] flex-1 sm:flex-none inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-extrabold ring-1 transition ${
+                  snapToGrid
+                    ? 'bg-cyan-50 text-cyan-900 ring-cyan-300'
+                    : 'bg-white text-slate-500 ring-slate-200'
+                }`}
+                title="Magnetically snap rooms and buildings to a clean 2m grid"
+              >
+                <span>🧲 {snapToGrid ? 'Snap ON' : 'Snap OFF'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setAutoLinkDropped((v) => !v)}
+                className={`min-h-[40px] flex-1 sm:flex-none inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-extrabold ring-1 transition ${
+                  autoLinkDropped
+                    ? 'bg-emerald-50 text-emerald-900 ring-emerald-300'
+                    : 'bg-white text-slate-500 ring-slate-200'
+                }`}
+                title="Auto-connect newly dropped rooms to the nearest walkable path"
+              >
+                <span>🔗 {autoLinkDropped ? 'Auto-Link ON' : 'Manual Link'}</span>
               </button>
             </div>
 
@@ -1482,8 +1780,142 @@ export const AdminMapBuilderPage: React.FC = () => {
             )}
           </div>
 
+          {/* Touch-Friendly Drag & Drop Room & Building Stamp Palette */}
+          <div className="rounded-2xl bg-slate-50 p-2.5 ring-1 ring-slate-200/90 space-y-2">
+            <div className="flex items-center justify-between gap-2 px-0.5">
+              <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
+                ✋ Drag onto Map or Tap to Place
+              </span>
+              {activeStampKind && (
+                <button
+                  type="button"
+                  onClick={() => setActiveStampKind(null)}
+                  className="rounded-lg bg-slate-900 px-2 py-0.5 text-[10px] font-bold text-cyan-300"
+                >
+                  Done Placing ✕
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+              {QUICK_STAMP_PALETTE.map((st) => {
+                const isSelected = activeStampKind === st.kind;
+                return (
+                  <button
+                    key={st.kind}
+                    type="button"
+                    draggable
+                    disabled={busyAction}
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData('application/x-campus-stamp', st.kind);
+                      e.dataTransfer.setData('text/plain', st.kind);
+                      e.dataTransfer.effectAllowed = 'copy';
+                    }}
+                    onTouchStart={(e) => {
+                      if (e.touches.length !== 1) return;
+                      const t = e.touches[0];
+                      setTouchDraggingStamp({
+                        kind: st.kind,
+                        label: st.label,
+                        emoji: st.emoji,
+                        clientX: t.clientX,
+                        clientY: t.clientY,
+                        moved: false,
+                      });
+                    }}
+                    onTouchMove={(e) => {
+                      if (!touchDraggingStamp || e.touches.length !== 1) return;
+                      const t = e.touches[0];
+                      setTouchDraggingStamp((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              clientX: t.clientX,
+                              clientY: t.clientY,
+                              moved: true,
+                            }
+                          : null,
+                      );
+                    }}
+                    onTouchEnd={(e) => {
+                      if (!touchDraggingStamp) return;
+                      const drag = touchDraggingStamp;
+                      setTouchDraggingStamp(null);
+                      if (drag.moved && e.changedTouches[0]) {
+                        const t = e.changedTouches[0];
+                        const canvasEl = document.querySelector('[data-floorplan-canvas="true"]');
+                        const svgEl = canvasEl?.querySelector('svg') as SVGSVGElement | null;
+                        if (canvasEl && svgEl) {
+                          const rect = canvasEl.getBoundingClientRect();
+                          if (
+                            t.clientX >= rect.left &&
+                            t.clientX <= rect.right &&
+                            t.clientY >= rect.top &&
+                            t.clientY <= rect.bottom
+                          ) {
+                            const pt = svgEl.createSVGPoint();
+                            pt.x = t.clientX;
+                            pt.y = t.clientY;
+                            const ctm = svgEl.getScreenCTM();
+                            if (ctm) {
+                              const world = pt.matrixTransform(ctm.inverse());
+                              const sx = snapToGrid ? Math.round(world.x / 2) * 2 : Math.round(world.x * 10) / 10;
+                              const sy = snapToGrid ? Math.round(world.y / 2) * 2 : Math.round(world.y * 10) / 10;
+                              void handleInstantDropStamp(drag.kind, sx, sy);
+                              return;
+                            }
+                          }
+                        }
+                      }
+                    }}
+                    onClick={() => {
+                      if (activeStampKind === st.kind) {
+                        void handleInstantDropStamp(st.kind);
+                      } else {
+                        setEditorMode('select');
+                        setActiveStampKind(st.kind);
+                        showToast(`Tap anywhere on the map to place ${st.emoji} ${st.label} (or tap ${st.label} again to quick-drop)!`);
+                      }
+                    }}
+                    className={`min-h-[42px] shrink-0 inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-extrabold ring-1 active:scale-95 transition select-none cursor-grab active:cursor-grabbing ${
+                      isSelected
+                        ? 'bg-indigo-600 text-white ring-indigo-600 shadow-md'
+                        : 'bg-white text-slate-800 ring-slate-200 hover:ring-indigo-400 hover:bg-indigo-50/40'
+                    }`}
+                  >
+                    <span className="text-sm">{st.emoji}</span>
+                    <span>{st.label}</span>
+                  </button>
+                );
+              })}
+
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => void handleQuickAddBuildingBlock()}
+                className="min-h-[42px] shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-extrabold text-cyan-300 ring-1 ring-slate-700 hover:bg-slate-800 active:scale-95 transition"
+                title="Add a new draggable and resizable building block"
+              >
+                <span className="text-sm">🏢</span>
+                <span>+ Building</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Floating Finger-Following Ghost Badge during Phone Touch-Drag */}
+          {touchDraggingStamp && touchDraggingStamp.moved && (
+            <div
+              style={{
+                left: `${touchDraggingStamp.clientX}px`,
+                top: `${touchDraggingStamp.clientY - 36}px`,
+              }}
+              className="pointer-events-none fixed z-50 -translate-x-1/2 -translate-y-1/2 rounded-full bg-indigo-600 px-3.5 py-2 text-xs font-extrabold text-white shadow-2xl ring-2 ring-white"
+            >
+              {touchDraggingStamp.emoji} Drop {touchDraggingStamp.label}
+            </div>
+          )}
+
           {/* Interactive SVG Canvas */}
-          <div className="h-[390px] sm:h-[490px] w-full">
+          <div className="h-[410px] sm:h-[510px] w-full">
             <FloorPlan2D
               venue={venue}
               graph={graph}
@@ -1493,6 +1925,12 @@ export const AdminMapBuilderPage: React.FC = () => {
               selectedEdgeId={selectedEdgeId}
               editorMode={editorMode}
               connectFromNodeId={connectFromNodeId}
+              snapToGrid={snapToGrid}
+              activeStampLabel={
+                activeStampKind
+                  ? QUICK_STAMP_PALETTE.find((s) => s.kind === activeStampKind)?.label ?? activeStampKind
+                  : null
+              }
               onSelectNode={(n) => void handleNodeClickOnCanvas(n)}
               onSelectEdge={(edge: GEdge) => {
                 setSelectedEdgeId(edge.id);
@@ -1500,8 +1938,117 @@ export const AdminMapBuilderPage: React.FC = () => {
               }}
               onCanvasClick={handleCanvasClick}
               onNodeDragEnd={(node, x, y) => void handleNodeDragEnd(node, x, y)}
+              onBuildingDragEnd={(bId, nx, ny, dx, dy) =>
+                void handleBuildingDragEnd(bId, nx, ny, dx, dy)
+              }
+              onBuildingResizeEnd={(bId, nw, nd) =>
+                void handleBuildingResizeEnd(bId, nw, nd)
+              }
+              onDropStampAt={(kind, x, y) => void handleInstantDropStamp(kind, x, y)}
             />
           </div>
+
+          {/* Instant Phone-Friendly Quick-Action Bar right under canvas when a room is selected */}
+          {selectedNode && editorMode === 'select' && (
+            <div className="rounded-2xl bg-[#070B18] p-3 text-white shadow-lg ring-1 ring-white/10 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-300 truncate">
+                    Selected Room · Drag box to move
+                  </div>
+                  <div className="font-display text-sm font-extrabold truncate">
+                    {selectedNode.name}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedNodeId(null);
+                    setQuickRenameOpen(false);
+                  }}
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10 text-slate-200 hover:bg-white/20"
+                  aria-label="Deselect room"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {quickRenameOpen && (
+                <form
+                  onSubmit={(e) => void handleQuickRenameSubmit(e)}
+                  className="flex items-center gap-1.5"
+                >
+                  <input
+                    type="text"
+                    required
+                    value={quickRenameValue}
+                    onChange={(e) => setQuickRenameValue(e.target.value)}
+                    placeholder="New room name..."
+                    className="flex-1 min-h-[42px] rounded-xl bg-white px-3 py-2 text-xs font-bold text-slate-950"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busyAction}
+                    className="min-h-[42px] rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 shrink-0"
+                  >
+                    Save
+                  </button>
+                </form>
+              )}
+
+              <div className="grid grid-cols-5 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickRenameValue(selectedNode.name);
+                    setQuickRenameOpen((v) => !v);
+                  }}
+                  className="min-h-[42px] flex flex-col items-center justify-center rounded-xl bg-white/10 px-1 py-1.5 text-[10px] font-bold text-white hover:bg-white/20 transition"
+                >
+                  <span>✏️</span>
+                  <span>Rename</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={() => void handleDuplicateSelectedNode()}
+                  className="min-h-[42px] flex flex-col items-center justify-center rounded-xl bg-white/10 px-1 py-1.5 text-[10px] font-bold text-cyan-200 hover:bg-white/20 transition"
+                >
+                  <span>📋</span>
+                  <span>Clone</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditorMode('connect');
+                    setConnectFromNodeId(selectedNode.id);
+                    showToast(`Tap another room to connect a path from ${selectedNode.name}!`);
+                  }}
+                  className="min-h-[42px] flex flex-col items-center justify-center rounded-xl bg-indigo-500/30 px-1 py-1.5 text-[10px] font-bold text-indigo-200 ring-1 ring-indigo-400/40 hover:bg-indigo-500/50 transition"
+                >
+                  <span>🔗</span>
+                  <span>Link</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => inspectorCameraRef.current?.click()}
+                  className="min-h-[42px] flex flex-col items-center justify-center rounded-xl bg-emerald-500/25 px-1 py-1.5 text-[10px] font-bold text-emerald-200 ring-1 ring-emerald-400/40 hover:bg-emerald-500/40 transition"
+                >
+                  <span>📷</span>
+                  <span>Photo</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={() => void handleDeleteSelectedNode()}
+                  className="min-h-[42px] flex flex-col items-center justify-center rounded-xl bg-rose-500/25 px-1 py-1.5 text-[10px] font-bold text-rose-200 ring-1 ring-rose-400/40 hover:bg-rose-600 transition"
+                >
+                  <span>🗑️</span>
+                  <span>Delete</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* RIGHT: Contextual Inspector / Pin Creator / Shaft Connector */}
