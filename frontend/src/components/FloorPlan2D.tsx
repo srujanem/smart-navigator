@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
 import type { CoverageLevel, GEdge, GNode, Graph, VenueDetail } from '../lib/types';
 import { mediaUrl } from '../lib/api';
@@ -138,7 +138,21 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
   onDropStampAt,
 }) => {
   const svgRef = useRef<SVGSVGElement>(null);
+  const canvasWrapRef = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(1);
+
+  // Native non-passive wheel listener prevents Chrome/Safari passive-listener preventDefault console errors
+  useEffect(() => {
+    const el = canvasWrapRef.current;
+    if (!el) return;
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.16 : -0.16;
+      setZoom((z) => Math.max(0.65, Math.min(3.8, +(z + delta).toFixed(2))));
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, []);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [mobilePanUnlocked, setMobilePanUnlocked] = useState(false);
   const [draggingPan, setDraggingPan] = useState<{
@@ -463,6 +477,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
 
       {/* Interactive SVG Blueprint */}
       <div
+        ref={canvasWrapRef}
         data-floorplan-canvas="true"
         style={{ touchAction: allowSingleTouchPan ? 'none' : 'pan-y' }}
         className={`relative flex-1 overflow-hidden transition-shadow ${
@@ -490,11 +505,6 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
           if (kind && pt) {
             onDropStampAt(kind, snapCoord(pt.x), snapCoord(pt.y));
           }
-        }}
-        onWheel={(e) => {
-          e.preventDefault();
-          const delta = e.deltaY < 0 ? 0.16 : -0.16;
-          setZoom((z) => Math.max(0.65, Math.min(3.8, +(z + delta).toFixed(2))));
         }}
         onTouchStart={(e) => {
           if (draggingNode || draggingBuilding || resizingBuilding) return;
@@ -884,7 +894,13 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
                     <rect
                       x={bx0}
                       y={by0 - unit * 3.3}
-                      width={Math.min(bw, Math.max(unit * 18, (b.name.length + 14) * unit * 0.95))}
+                      width={Math.max(
+                        unit * 22,
+                        (`✋ ${b.name}${fl ? ` · ${fl.name}` : ''} (${Math.round(bw)}×${Math.round(bd)}m)`.length *
+                          unit *
+                          0.82) +
+                          unit * 2.4,
+                      )}
                       height={unit * 2.9}
                       rx={unit * 0.85}
                       fill={isDraggingThisBldg ? '#0891b2' : '#0f172a'}
@@ -1477,7 +1493,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
                   key={`stack-${lvl}`}
                   type="button"
                   onClick={() => onChangeLevel(lvl)}
-                  className={`group relative flex items-center gap-1.5 rounded-xl px-2 py-1 text-[10px] font-extrabold transition ${
+                  className={`group relative flex min-h-[40px] sm:min-h-[30px] items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold transition ${
                     active
                       ? 'bg-gradient-to-r from-cyan-500 to-indigo-600 text-white shadow-sm'
                       : dark

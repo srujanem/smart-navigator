@@ -222,7 +222,7 @@ export const AdminLoginPage: React.FC = () => {
             <button
               type="button"
               onClick={() => switchTab('login')}
-              className={`flex items-center justify-center gap-1.5 rounded-xl px-2.5 sm:px-3 py-2.5 text-[11px] sm:text-xs font-extrabold whitespace-nowrap transition ${
+              className={`min-h-[42px] flex items-center justify-center gap-1.5 rounded-xl px-2.5 sm:px-3 py-2.5 text-[11px] sm:text-xs font-extrabold whitespace-nowrap transition ${
                 tab === 'login'
                   ? 'bg-gradient-to-r from-cyan-500 to-indigo-600 text-white shadow-md'
                   : 'text-slate-300 hover:text-white'
@@ -234,7 +234,7 @@ export const AdminLoginPage: React.FC = () => {
             <button
               type="button"
               onClick={() => switchTab('register')}
-              className={`flex items-center justify-center gap-1.5 rounded-xl px-2.5 sm:px-3 py-2.5 text-[11px] sm:text-xs font-extrabold whitespace-nowrap transition ${
+              className={`min-h-[42px] flex items-center justify-center gap-1.5 rounded-xl px-2.5 sm:px-3 py-2.5 text-[11px] sm:text-xs font-extrabold whitespace-nowrap transition ${
                 tab === 'register'
                   ? 'bg-gradient-to-r from-emerald-500 to-cyan-600 text-white shadow-md'
                   : 'text-slate-300 hover:text-white'
@@ -256,11 +256,11 @@ export const AdminLoginPage: React.FC = () => {
           {tab === 'login' ? (
             <form onSubmit={(e) => void handleLogin(e)} className="space-y-4">
               <div className="rounded-2xl bg-emerald-500/10 p-3.5 ring-1 ring-emerald-500/30 space-y-2">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
                     ⚡ Instant Creator Workspace
                   </span>
-                  <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-200">
+                  <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[10px] font-bold text-emerald-200 whitespace-nowrap">
                     Private Device Vault
                   </span>
                 </div>

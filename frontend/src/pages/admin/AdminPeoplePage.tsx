@@ -196,7 +196,7 @@ export const AdminPeoplePage: React.FC = () => {
             setForm((prev) => ({ ...prev, role: prev.role || defaultRoleLabel }));
             setAddOpen(true);
           }}
-          className="btn-primary text-xs font-extrabold py-2.5 px-4"
+          className="btn-primary min-h-[42px] text-xs font-extrabold py-2.5 px-4"
         >
           <Plus className="h-4 w-4" />
           Add {directoryNoun}
@@ -204,14 +204,14 @@ export const AdminPeoplePage: React.FC = () => {
       </div>
 
       {/* Search Bar */}
-      <div className="relative max-w-md">
-        <Search className="absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
+      <div className="relative w-full max-w-md">
+        <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
         <input
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search name, dept, or room..."
-          className="input pl-10"
+          className="input min-h-[44px] pl-10"
         />
       </div>
 
@@ -233,7 +233,7 @@ export const AdminPeoplePage: React.FC = () => {
             <button
               type="button"
               onClick={() => setAddOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-extrabold text-white shadow hover:bg-indigo-500 transition"
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-extrabold text-white shadow hover:bg-indigo-500 transition"
             >
               <Plus className="h-4 w-4" />
               Add First {directoryNoun}

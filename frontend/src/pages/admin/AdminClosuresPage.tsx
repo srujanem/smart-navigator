@@ -276,13 +276,13 @@ export const AdminClosuresPage: React.FC = () => {
           {/* Search + Kind Filter */}
           <div className="space-y-2">
             <div className="relative">
-              <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
               <input
                 type="text"
                 value={edgeSearch}
                 onChange={(e) => setEdgeSearch(e.target.value)}
                 placeholder="Search connection (e.g. Lift, Atrium, Ward)..."
-                className="input pl-9 py-2 text-xs"
+                className="input min-h-[42px] pl-9 py-2 text-xs"
               />
             </div>
 
@@ -293,7 +293,7 @@ export const AdminClosuresPage: React.FC = () => {
                     key={k}
                     type="button"
                     onClick={() => setKindFilter(k)}
-                    className={`min-h-[38px] rounded-xl px-3 py-1.5 text-xs font-bold uppercase transition ${
+                    className={`min-h-[40px] rounded-xl px-3 py-2 text-xs font-bold uppercase transition ${
                       kindFilter === k
                         ? 'bg-slate-900 text-white shadow-sm'
                         : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -363,7 +363,7 @@ export const AdminClosuresPage: React.FC = () => {
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
                 placeholder="Reason displayed to rerouted visitors..."
-                className="input text-xs py-2"
+                className="input min-h-[42px] text-xs py-2"
               />
               <div className="mt-2 flex flex-wrap gap-1.5">
                 {PRESET_REASONS.map((pr) => (
@@ -371,7 +371,7 @@ export const AdminClosuresPage: React.FC = () => {
                     key={pr}
                     type="button"
                     onClick={() => setReason(pr)}
-                    className="min-h-[36px] rounded-full bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-200 transition"
+                    className="min-h-[40px] rounded-full bg-slate-100 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-200 transition"
                   >
                     {pr}
                   </button>

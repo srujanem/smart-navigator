@@ -281,7 +281,7 @@ export const PeoplePage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setDeptFilter('all')}
-                className={`min-h-[38px] whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                className={`min-h-[40px] whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-semibold transition ${
                   deptFilter === 'all'
                     ? 'bg-white text-slate-950'
                     : 'bg-white/[0.06] text-slate-300 hover:bg-white/15'
@@ -294,7 +294,7 @@ export const PeoplePage: React.FC = () => {
                   key={dept}
                   type="button"
                   onClick={() => setDeptFilter(dept)}
-                  className={`min-h-[38px] whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                  className={`min-h-[40px] whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-semibold transition ${
                     deptFilter === dept
                       ? 'bg-white text-slate-950'
                       : 'bg-white/[0.06] text-slate-300 hover:bg-white/15'
@@ -336,8 +336,8 @@ export const PeoplePage: React.FC = () => {
                   className="card p-5 flex flex-col justify-between gap-4 hover:shadow-lift transition"
                 >
                   <div className="space-y-3.5">
-                    {/* Avatar with Live Status Ring + Identity + Status */}
-                    <div className="flex flex-wrap items-start justify-between gap-2.5">
+                    {/* Avatar with Live Status Ring + Identity + Status (Stacks cleanly on narrow phones!) */}
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
                       <div className="flex items-center gap-3.5 min-w-0 flex-1">
                         <div className="relative shrink-0">
                           <div

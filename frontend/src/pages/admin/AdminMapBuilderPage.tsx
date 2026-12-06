@@ -2625,8 +2625,8 @@ export const AdminMapBuilderPage: React.FC = () => {
                   <strong>Upload Floor Blueprint:</strong> Optional PNG/JPG architectural drawing rendered underneath your pins.
                 </li>
                 <li>
-                  <strong>Drop Pins & Upload Real Photos:</strong> Switch to{' '}
-                  <em>"2. Click to Drop Pin + Photo"</em> to place rooms, corridors, lifts, exits, and attach real camera photos.
+                  <strong>Drop Pins &amp; Upload Real Photos:</strong> Use the <em>Drag &amp; Drop Stamp Palette</em> above or switch to{' '}
+                  <em>&ldquo;2. Custom Pin + Photo&rdquo;</em> to place rooms, corridors, lifts, exits, and attach real camera photos.
                 </li>
                 <li>
                   <strong>Connect Walkable & Lift Paths:</strong> Switch to{' '}

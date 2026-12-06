@@ -1287,7 +1287,7 @@ export const RoutePage: React.FC = () => {
                 <select
                   value={voiceLang}
                   onChange={(e) => setVoiceLang(e.target.value as VoiceLang)}
-                  className="w-full bg-transparent text-xs font-bold text-white focus:outline-none"
+                  className="w-full min-h-[40px] bg-transparent text-xs font-bold text-white focus:outline-none"
                   aria-label="Voice language"
                 >
                   {VOICE_LANGUAGES.map((vl) => (

@@ -1190,7 +1190,7 @@ export const VenuePage: React.FC = () => {
                           key={eq}
                           type="button"
                           onClick={() => setSearchQuery(eq)}
-                          className="min-h-[38px] rounded-full bg-slate-100 px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition"
+                          className="min-h-[40px] rounded-full bg-slate-100 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition"
                         >
                           "{eq}"
                         </button>
@@ -1554,7 +1554,7 @@ export const VenuePage: React.FC = () => {
               </div>
               <Link
                 to={`/v/${slug}/people`}
-                className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-500"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-bold text-indigo-600 hover:bg-indigo-50 hover:text-indigo-500 transition shrink-0"
               >
                 Full Directory ({people.length})
                 <ArrowRight className="h-3.5 w-3.5" />
@@ -1818,7 +1818,7 @@ export const VenuePage: React.FC = () => {
                 setDroppedFile(null);
                 setLocateOpen(true);
               }}
-              className="flex h-11 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-2.5 text-xs font-extrabold text-white shadow-sm active:scale-[0.98]"
+              className="flex h-11 items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-2 text-[11px] font-extrabold text-white whitespace-nowrap shadow-sm active:scale-[0.98]"
             >
               <Camera className="h-4 w-4 shrink-0" />
               <span>Snap Spot</span>

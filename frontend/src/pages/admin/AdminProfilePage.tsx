@@ -453,7 +453,7 @@ export const AdminProfilePage: React.FC = () => {
           <button
             type="submit"
             disabled={savingProfile}
-            className="btn-indigo w-full py-2.5 text-xs font-bold"
+            className="btn-indigo w-full min-h-[44px] py-2.5 text-xs font-bold"
           >
             {savingProfile ? (
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -535,7 +535,7 @@ export const AdminProfilePage: React.FC = () => {
             <button
               type="submit"
               disabled={changingPw}
-              className="btn-primary w-full py-2.5 text-xs font-bold"
+              className="btn-primary w-full min-h-[44px] py-2.5 text-xs font-bold"
             >
               {changingPw ? (
                 <Loader2 className="h-4 w-4 animate-spin" />

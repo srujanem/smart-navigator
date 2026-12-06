@@ -96,7 +96,7 @@ export const AdminOverviewPage: React.FC = () => {
         <button
           type="button"
           onClick={() => void loadOverview()}
-          className="btn-ghost text-xs py-2"
+          className="btn-ghost min-h-[40px] text-xs py-2"
         >
           <RefreshCw className="h-3.5 w-3.5" />
           Refresh Metrics
@@ -572,7 +572,7 @@ export const AdminOverviewPage: React.FC = () => {
                   </span>
                   <Link
                     to="/admin/dataset"
-                    className="font-bold text-indigo-600 hover:text-indigo-800"
+                    className="inline-flex min-h-[40px] items-center rounded-xl bg-indigo-50 px-3 py-2 font-bold text-indigo-700 hover:bg-indigo-100 transition"
                   >
                     Fix in Dataset →
                   </Link>
