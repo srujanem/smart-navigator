@@ -93,6 +93,7 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
 }) => {
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
+  const secondAngleInputRef = useRef<HTMLInputElement>(null);
   const [stage, setStage] = useState<ModalStage>('idle');
   const [levelHint, setLevelHint] = useState<string>('all');
   const [samples, setSamples] = useState<SampleQuery[]>([]);
@@ -204,7 +205,7 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
   }, []);
 
   const runLocalization = useCallback(
-    async (file: File, skipQualityCheck = false) => {
+    async (file: File, skipQualityCheck = false, fuseWithPrev?: LocalizeResult | null) => {
       setError(null);
       setShowCandidatesOverride(false);
       setCopiedMeetLink(false);
@@ -230,7 +231,46 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
       const startedAt = performance.now();
 
       try {
-        const res = await localizePhoto(venue.slug, file, parsedLevel, priorNodeId);
+        let res = await localizePhoto(venue.slug, file, parsedLevel, priorNodeId);
+
+        // 2-Frame Smart Disambiguation Fusion: combine Frame 1 + Frame 2 scores across candidate spots!
+        if (fuseWithPrev && fuseWithPrev.candidates.length > 0 && res.candidates.length > 0) {
+          const prevMap = new Map(fuseWithPrev.candidates.map((c) => [c.node_id, c]));
+          const allIds = Array.from(
+            new Set([
+              ...fuseWithPrev.candidates.map((c) => c.node_id),
+              ...res.candidates.map((c) => c.node_id),
+            ]),
+          );
+          const fusedCandidates = allIds
+            .map((nid) => {
+              const c1 = prevMap.get(nid);
+              const c2 = res.candidates.find((c) => c.node_id === nid);
+              const base = c2 ?? c1!;
+              const s1 = c1?.score ?? 0.35;
+              const s2 = c2?.score ?? 0.35;
+              const agreedBoost = c1 && c2 ? 0.08 : 0;
+              const fusedScore = Math.min(0.99, Math.round((s1 * 0.44 + s2 * 0.56 + agreedBoost) * 100) / 100);
+              return {
+                ...base,
+                score: fusedScore,
+                reason: `2-Frame Multi-Angle Fusion (${Math.round(s1 * 100)}% + ${Math.round(s2 * 100)}%) · ${base.reason}`,
+              };
+            })
+            .sort((a, b) => b.score - a.score)
+            .slice(0, 3);
+
+          const bestFused = fusedCandidates[0] ?? null;
+          res = {
+            ...res,
+            status: bestFused && bestFused.score >= 0.58 ? 'confident' : res.status,
+            confidence: bestFused ? bestFused.score : res.confidence,
+            best: bestFused,
+            candidates: fusedCandidates,
+            ocr_text: Array.from(new Set([...fuseWithPrev.ocr_text, ...res.ocr_text])),
+          };
+        }
+
         setResult(res);
 
         // Keep trace ultra-snappy on phones & desktop so visitors reach confirmation immediately
@@ -1269,6 +1309,39 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
             {/* STAGE 3B: UNCERTAIN / TOP-3 CANDIDATES */}
             {showCandidatesView && result && (
               <div className="space-y-4">
+                <input
+                  ref={secondAngleInputRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (f) void runLocalization(f, false, result);
+                  }}
+                />
+
+                {/* 2-Frame Multi-Angle Disambiguation Banner */}
+                <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-gradient-to-r from-cyan-50 via-indigo-50 to-emerald-50 p-3.5 ring-1 ring-indigo-200">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-extrabold text-indigo-950">
+                      🎯 Lookalike Corridor? Lock 99% with a 2nd Angle
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-0.5">
+                      Turn slightly toward the nearest door number or corner — we fuse Frame 1 + Frame 2 together!
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => secondAngleInputRef.current?.click()}
+                    className="min-h-[42px] shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-extrabold text-white shadow hover:bg-indigo-500 transition"
+                  >
+                    <Camera className="h-3.5 w-3.5" />
+                    <span>Snap 2nd Angle</span>
+                  </button>
+                </div>
+
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <h3 className="font-display text-lg font-bold text-slate-900">

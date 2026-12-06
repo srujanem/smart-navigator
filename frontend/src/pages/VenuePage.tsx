@@ -64,7 +64,11 @@ import {
   formatLevel,
   useVisitorLocation,
 } from '../lib/locationStore';
-import { computeDistancesFromNode } from '../lib/offlineRouter';
+import {
+  computeDistancesFromNode,
+  loadBundledOfflineSnapshot,
+} from '../lib/offlineRouter';
+import { getFacilityOperatingStatus } from '../lib/datasetIntelligence';
 import type {
   GNode,
   Graph,
@@ -284,6 +288,37 @@ export const VenuePage: React.FC = () => {
   }, [qrCheckinNode, visitorLoc?.nodeId, setVisitorLoc]);
 
   const [sortByNearest, setSortByNearest] = useState(true);
+  const [meetCopiedToast, setMeetCopiedToast] = useState<string | null>(null);
+
+  // Automatic Gate-Level Offline Preload: warm compact graph & visual signature index for zero-signal basements
+  useEffect(() => {
+    void loadBundledOfflineSnapshot();
+  }, [slug]);
+
+  const handleShareMeetLink = async (nodeId: string, nodeName: string) => {
+    if (!slug) return;
+    const url = `${window.location.origin}/v/${encodeURIComponent(slug)}?meet=${encodeURIComponent(nodeId)}`;
+    const shareTitle = `Meet me at ${nodeName} (${venue?.name || slug})`;
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        await navigator.share({
+          title: shareTitle,
+          text: `Tap to get indoor turn-by-turn directions straight to me at ${nodeName}:`,
+          url,
+        });
+        return;
+      }
+    } catch {
+      // Fall back to clipboard if user cancels native share sheet or unsupported
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      setMeetCopiedToast(`Copied "Meet Me at ${nodeName}" link!`);
+      window.setTimeout(() => setMeetCopiedToast(null), 3200);
+    } catch {
+      // Ignore clipboard error
+    }
+  };
 
   const distanceOriginId = visitorLoc?.nodeId ?? entranceNode?.id ?? null;
   const distanceOriginLabel = visitorLoc?.name ?? entranceNode?.name ?? 'Main Entrance';
@@ -337,12 +372,12 @@ export const VenuePage: React.FC = () => {
   const exampleQueries = useMemo(() => {
     if (!venue) return ['nearest washroom', 'reception'];
     if (venue.type === 'hospital') {
-      return ['heart doctor', 'nearest washroom', 'X-Ray', 'pharmacy', 'emergency'];
+      return ['heart doctor', 'blood test', 'nearest washroom', 'pharmacy', 'emergency'];
     }
     if (venue.type === 'campus') {
-      return ['4MT23CS024', 'Coding Hackathon', 'Room 308', 'AI Lab'];
+      return ['4MT23CS024', 'pay exam fee', 'nearest washroom', 'AI Lab'];
     }
-    return ['nearest washroom', 'help desk', 'cafeteria', 'lift'];
+    return ['nearest washroom', 'help desk', 'cafeteria', 'elevator'];
   }, [venue]);
 
   const startVoiceSearch = () => {
@@ -751,7 +786,7 @@ export const VenuePage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => handleNavigateToDestination(meetNode.id, meetNode.name)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-extrabold text-slate-950 shadow-md hover:bg-emerald-50 transition"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-extrabold text-slate-950 shadow-md hover:bg-emerald-50 transition"
               >
                 <Navigation className="h-3.5 w-3.5 text-emerald-600" />
                 {visitorLoc ? 'Route to Meet Them' : 'Upload My Photo & Route'}
@@ -763,13 +798,19 @@ export const VenuePage: React.FC = () => {
                   next.delete('meet');
                   setSearchParams(next);
                 }}
-                className="rounded-lg p-1.5 text-white/80 hover:bg-white/15 hover:text-white"
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-white/80 hover:bg-white/15 hover:text-white"
                 aria-label="Dismiss meet invite"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {meetCopiedToast && (
+        <div className="bg-indigo-600 text-white px-4 py-2 text-center text-xs font-extrabold shadow">
+          🤝 {meetCopiedToast}
         </div>
       )}
 
@@ -1699,6 +1740,7 @@ export const VenuePage: React.FC = () => {
                 distInfo && !isCurrentLoc
                   ? formatHumanDistance(distInfo.distance_m, distInfo.floorDiff)
                   : null;
+              const hoursStatus = getFacilityOperatingStatus(place);
               return (
                 <div
                   key={place.id}
@@ -1740,8 +1782,16 @@ export const VenuePage: React.FC = () => {
                     </div>
 
                     <div className="p-4">
-                      <div className="text-[11px] font-semibold text-indigo-600/90 truncate">
-                        {place.building_name}
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-[11px] font-semibold text-indigo-600/90 truncate">
+                          {place.building_name}
+                        </span>
+                        <span
+                          className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ${hoursStatus.pillClass}`}
+                        >
+                          <span className={`h-1.5 w-1.5 rounded-full ${hoursStatus.dotColor}`} />
+                          {hoursStatus.label}
+                        </span>
                       </div>
                       <h3 className="font-display text-sm font-extrabold text-slate-900 truncate mt-0.5 group-hover:text-indigo-600 transition-colors">
                         {place.name}
@@ -1785,6 +1835,15 @@ export const VenuePage: React.FC = () => {
                     >
                       {inTrip ? <Check className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
                       Trip
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleShareMeetLink(place.id, place.name)}
+                      title={`Share "Meet Me at ${place.name}" link`}
+                      aria-label={`Share Meet Me link for ${place.name}`}
+                      className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl bg-slate-50 text-slate-600 ring-1 ring-slate-200 hover:bg-cyan-50 hover:text-cyan-700 transition"
+                    >
+                      <Share2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>

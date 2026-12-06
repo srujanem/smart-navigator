@@ -9,6 +9,7 @@ import React, {
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
   Accessibility,
+  AlertTriangle,
   ArrowDown,
   ArrowLeft,
   ArrowRight,
@@ -511,7 +512,66 @@ export const RoutePage: React.FC = () => {
     return () => window.removeEventListener('devicemotion', onMotion);
   }, [pedometerActive, advanceOneFootstep]);
 
+  const [dismissedOffRouteStep, setDismissedOffRouteStep] = useState<number>(-1);
+  const [copiedMeetHere, setCopiedMeetHere] = useState(false);
+
+  // Off-Route / Wrong-Direction Compass Auto-Detection (~180° opposite expected segment bearing)
+  const offRouteWarning = useMemo(() => {
+    if (
+      !route ||
+      !graph ||
+      compassHeading === null ||
+      activeStepIdx >= route.steps.length - 1 ||
+      dismissedOffRouteStep === activeStepIdx
+    ) {
+      return null;
+    }
+    const curStep = route.steps[activeStepIdx];
+    const nxtStep = route.steps[activeStepIdx + 1];
+    if (!curStep || !nxtStep || curStep.level !== nxtStep.level) return null;
+    const curN = nodeMap.get(curStep.node_id);
+    const nxtN = nodeMap.get(nxtStep.node_id);
+    if (!curN || !nxtN) return null;
+    const dx = nxtN.x - curN.x;
+    const dy = nxtN.y - curN.y;
+    if (Math.hypot(dx, dy) < 2) return null;
+    const expectedBearing = (((Math.atan2(dx, -dy) * 180) / Math.PI) + 360) % 360;
+    let diff = Math.abs(compassHeading - expectedBearing);
+    if (diff > 180) diff = 360 - diff;
+    if (diff >= 135) {
+      return `Your phone is facing ~${Math.round(diff)}° away from the path toward ${nxtStep.name}. Turn around or snap a nearby door to re-check!`;
+    }
+    return null;
+  }, [route, graph, compassHeading, activeStepIdx, dismissedOffRouteStep, nodeMap]);
+
   const effectiveFromId = route?.from_node || multiStops[0] || fromParam;
+
+  const handleShareMeetAtCurrentStep = async () => {
+    if (!slug) return;
+    const stepNodeId = route?.steps[activeStepIdx]?.node_id || effectiveFromId;
+    const stepName = route?.steps[activeStepIdx]?.name || originNode?.name || 'my current spot';
+    if (!stepNodeId) return;
+    const url = `${window.location.origin}/v/${encodeURIComponent(slug)}?meet=${encodeURIComponent(stepNodeId)}`;
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        await navigator.share({
+          title: `Meet me at ${stepName}`,
+          text: `Tap for turn-by-turn indoor directions straight to me at ${stepName}:`,
+          url,
+        });
+        return;
+      }
+    } catch {
+      // Fallback to clipboard
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedMeetHere(true);
+      window.setTimeout(() => setCopiedMeetHere(false), 2400);
+    } catch {
+      // Ignore
+    }
+  };
   const effectiveToId =
     route?.to_node ||
     (multiStops.length >= 2 ? multiStops[multiStops.length - 1] : toParam);
@@ -1165,6 +1225,13 @@ export const RoutePage: React.FC = () => {
 
               <button
                 type="button"
+                onClick={() => void handleShareMeetAtCurrentStep()}
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-teal-500/20 px-3 py-2 text-xs font-extrabold text-teal-200 ring-1 ring-teal-400/40"
+              >
+                {copiedMeetHere ? '✓ Meet Link Copied' : '🤝 Meet Me Here'}
+              </button>
+              <button
+                type="button"
                 onClick={() => void handleShareRoute(true)}
                 className="inline-flex items-center gap-1 rounded-xl bg-emerald-600/90 px-2.5 py-2 text-xs font-bold text-white hover:bg-emerald-500 transition"
               >
@@ -1262,6 +1329,13 @@ export const RoutePage: React.FC = () => {
                 className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-indigo-500/20 px-3 py-2 text-xs font-bold text-indigo-200 ring-1 ring-indigo-400/35"
               >
                 🙋 Ask Passerby
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleShareMeetAtCurrentStep()}
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-teal-500/20 px-3 py-2 text-xs font-extrabold text-teal-200 ring-1 ring-teal-400/40"
+              >
+                {copiedMeetHere ? '✓ Meet Link Copied' : '🤝 Meet Me Here'}
               </button>
               <button
                 type="button"
@@ -1474,6 +1548,35 @@ export const RoutePage: React.FC = () => {
             >
               Upload My Spot
             </button>
+          </div>
+        )}
+
+        {offRouteWarning && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-rose-950 px-4 py-3 text-xs text-rose-100 ring-2 ring-rose-400/70 shadow-lg">
+            <div className="flex items-start gap-2.5 flex-1 min-w-[200px]">
+              <AlertTriangle className="h-4 w-4 text-amber-300 shrink-0 mt-0.5" />
+              <div>
+                <strong className="text-white">Wrong-Way / Off-Route Alert: </strong>
+                {offRouteWarning}
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setRecheckOpen(true)}
+                className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-cyan-400 px-3 py-2 text-xs font-extrabold text-slate-950 shadow"
+              >
+                <Camera className="h-3.5 w-3.5" />
+                <span>Re-check Spot</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissedOffRouteStep(activeStepIdx)}
+                className="min-h-[40px] rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-white hover:bg-white/20"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         )}
 

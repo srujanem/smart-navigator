@@ -24,6 +24,7 @@ import {
   RotateCw,
   Search,
   Share2,
+  ShieldCheck,
   Sparkles,
   Star,
   Trash2,
@@ -66,6 +67,10 @@ import {
   HotspotEditorModal,
 } from '../../components/AdminSmartToolsModals';
 import { PrintableQrSheetModal } from '../../components/PrintableQrSheetModal';
+import {
+  DatasetAccuracyAuditModal,
+  SmartBulkOcrSortModal,
+} from '../../components/DatasetSmartModals';
 import { ErrorState } from '../../components/ErrorState';
 import { useAdminVenue } from './adminVenueContext';
 import type { DatasetNode, DatasetResponse, GNode, VenueDetail } from '../../lib/types';
@@ -101,6 +106,8 @@ export const AdminDatasetPage: React.FC = () => {
   const [examModalOpen, setExamModalOpen] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [walkVideoModalOpen, setWalkVideoModalOpen] = useState(false);
+  const [auditModalOpen, setAuditModalOpen] = useState(false);
+  const [smartSortModalOpen, setSmartSortModalOpen] = useState(false);
   const [hotspotRoom, setHotspotRoom] = useState<DatasetNode | null>(null);
 
   // Search & Filter
@@ -604,6 +611,15 @@ export const AdminDatasetPage: React.FC = () => {
             </button>
             <button
               type="button"
+              onClick={() => setAuditModalOpen(true)}
+              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-emerald-500/20 px-3 py-2 text-xs font-bold text-emerald-200 ring-1 ring-emerald-400/35 hover:bg-emerald-500/30 transition"
+              title="Run pre-flight lookalike frame & coverage accuracy audit"
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-300 shrink-0" />
+              <span>Accuracy Audit</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setQrModalOpen(true)}
               className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-slate-200 ring-1 ring-white/15 hover:bg-white/15 transition"
               title="Generate Printable Wall QR Stickers"
@@ -720,6 +736,16 @@ export const AdminDatasetPage: React.FC = () => {
             >
               <Film className="h-4 w-4 text-indigo-600 shrink-0" />
               <span>1-Walk Video Auto-Map</span>
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(busyBulk)}
+              onClick={() => setSmartSortModalOpen(true)}
+              className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-cyan-50 px-3.5 py-2 text-xs font-extrabold text-cyan-900 ring-1 ring-cyan-200 hover:bg-cyan-100 transition"
+              title="Drop multiple door photos — AI Signboard OCR auto-matches each photo to its exact room!"
+            >
+              <Sparkles className="h-4 w-4 text-cyan-600 shrink-0" />
+              <span>Smart OCR Auto-Sort</span>
             </button>
             <button
               type="button"
@@ -1555,6 +1581,34 @@ export const AdminDatasetPage: React.FC = () => {
             `Mapped ${rep.keyframesSaved} corridor keyframes (${rep.roomsCreated} new rooms, ${rep.ocrNumbersRead} OCR door signs)!`,
           );
           return rep;
+        }}
+      />
+
+      <DatasetAccuracyAuditModal
+        open={auditModalOpen}
+        onClose={() => setAuditModalOpen(false)}
+        slug={selectedSlug}
+        venueName={venue.name}
+        rooms={dataset.nodes}
+        onOpenQrSheet={() => setQrModalOpen(true)}
+      />
+
+      <SmartBulkOcrSortModal
+        open={smartSortModalOpen}
+        onClose={() => setSmartSortModalOpen(false)}
+        slug={selectedSlug}
+        venueName={venue.name}
+        rooms={dataset.nodes}
+        defaultBuildingId={
+          allFloors.find((f) => f.floorId === selectedFloorId)?.buildingId ||
+          venue.buildings[0]?.id ||
+          ''
+        }
+        defaultFloorId={selectedFloorId || venue.buildings[0]?.floors[0]?.id || ''}
+        onSaved={async (summaryMsg) => {
+          await loadData(true);
+          await refreshVenues();
+          showToast(summaryMsg);
         }}
       />
     </div>

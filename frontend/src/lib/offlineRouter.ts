@@ -920,13 +920,59 @@ export function computeOfflineSearch(
     fracture: { label: 'Symptom match → Orthopedics & Emergency', terms: ['ortho', 'emergency', 'x-ray'] },
     scan: { label: 'Intent match → Radiology & MRI / CT', terms: ['radiology', 'mri', 'x-ray', 'scan'] },
     xray: { label: 'Intent match → Radiology & X-Ray', terms: ['radiology', 'x-ray'] },
-    medicine: { label: 'Intent match → Pharmacy & Dispensary', terms: ['pharmacy', 'medicine'] },
+    blood: { label: 'Intent match → Pathology & Diagnostics Lab', terms: ['pathology', 'lab', 'diagnostics', 'blood'] },
+    medicine: { label: 'Intent match → Pharmacy & Dispensary', terms: ['pharmacy', 'medicine', 'dispensary'] },
+    tablet: { label: 'Intent match → Pharmacy & Dispensary', terms: ['pharmacy', 'medicine'] },
     washroom: { label: 'Facility search → Nearest Washroom', terms: ['washroom', 'toilet', 'restroom'] },
     toilet: { label: 'Facility search → Nearest Washroom', terms: ['washroom', 'toilet', 'restroom'] },
-    food: { label: 'Facility search → Cafeteria & Dining', terms: ['cafeteria', 'canteen', 'cafe', 'food'] },
-    coffee: { label: 'Facility search → Cafeteria', terms: ['cafeteria', 'cafe'] },
+    restroom: { label: 'Facility search → Nearest Washroom', terms: ['washroom', 'toilet', 'restroom'] },
+    loo: { label: 'Facility search → Nearest Washroom', terms: ['washroom', 'toilet', 'restroom'] },
+    bathroom: { label: 'Facility search → Nearest Washroom', terms: ['washroom', 'toilet', 'restroom'] },
+    wc: { label: 'Facility search → Nearest Washroom', terms: ['washroom', 'toilet', 'restroom'] },
+    food: { label: 'Facility search → Cafeteria & Dining', terms: ['cafeteria', 'canteen', 'cafe', 'food', 'mess'] },
+    lunch: { label: 'Facility search → Cafeteria & Dining', terms: ['cafeteria', 'canteen', 'cafe', 'mess'] },
+    snack: { label: 'Facility search → Cafeteria & Canteen', terms: ['cafeteria', 'canteen', 'cafe'] },
+    water: { label: 'Facility search → Drinking Water / Cafeteria / Washroom', terms: ['water', 'cafeteria', 'canteen', 'washroom'] },
+    coffee: { label: 'Facility search → Cafeteria', terms: ['cafeteria', 'cafe', 'canteen'] },
+    fee: { label: 'Task match → Admin / Accounts / Reception Desk', terms: ['office', 'admin', 'account', 'reception', 'academic', 'entrance'] },
+    admission: { label: 'Task match → Admissions / Reception / Admin Office', terms: ['admission', 'office', 'admin', 'reception', 'academic'] },
+    certificate: { label: 'Task match → Academic Section / Admin Office', terms: ['academic', 'office', 'admin', 'reception'] },
+    scholarship: { label: 'Task match → Academic / Accounts Section', terms: ['academic', 'office', 'account', 'admin'] },
+    hod: { label: 'Role match → Head of Department Cabin', terms: ['head', 'hod', 'professor', 'department', 'dean'] },
+    dean: { label: 'Role match → Dean / Principal Office', terms: ['dean', 'principal', 'director', 'head'] },
+    elevator: { label: 'Step-free transit → Nearest Elevator / Lift', terms: ['lift', 'elevator'] },
+    wheelchair: { label: 'Step-free transit → Accessible Lift & Entrance', terms: ['lift', 'elevator', 'entrance'] },
     ai: { label: 'Topic match → AI & Robotics Lab', terms: ['ai', 'robotics', 'computer', 'lab'] },
+    exam: { label: 'Academic match → Examination Rooms & Halls', terms: ['room', 'hall', 'seminar', 'auditorium', 'academic'] },
   };
+
+  function fuzzyWordMatch(word: string, targetWords: string[]): boolean {
+    if (word.length < 4) return false;
+    for (const tw of targetWords) {
+      if (Math.abs(tw.length - word.length) > 1 || tw.length < 4) continue;
+      let edits = 0;
+      let i = 0;
+      let j = 0;
+      while (i < word.length && j < tw.length) {
+        if (word[i] === tw[j]) {
+          i++;
+          j++;
+        } else {
+          edits++;
+          if (edits > 1) break;
+          if (word.length > tw.length) i++;
+          else if (tw.length > word.length) j++;
+          else {
+            i++;
+            j++;
+          }
+        }
+      }
+      if (i < word.length || j < tw.length) edits++;
+      if (edits <= 1) return true;
+    }
+    return false;
+  }
 
   let interpreted: string | null = null;
   let extraTerms: string[] = [];
@@ -944,12 +990,14 @@ export function computeOfflineSearch(
   for (const n of graph.nodes) {
     if (!n.is_place) continue;
     const blob = `${n.name} ${n.kind} ${n.category ?? ''} ${n.building_name} ${n.floor_name} ${n.keywords}`.toLowerCase();
+    const blobWords = blob.split(/[\s,._/-]+/).filter(Boolean);
     let score = 0;
     if (n.name.toLowerCase() === q) score = 1.0;
     else if (n.name.toLowerCase().includes(q)) score = 0.94;
     else if (tokens.every((t) => blob.includes(t))) score = 0.84;
     else if (extraTerms.some((t) => blob.includes(t))) score = 0.82;
     else if (tokens.some((t) => t.length >= 2 && blob.includes(t))) score = 0.58;
+    else if (tokens.some((t) => fuzzyWordMatch(t, blobWords))) score = 0.52;
 
     if (score > 0) {
       let distM = 9999;
@@ -1185,16 +1233,20 @@ function scoreShiftTolerant48D(q: number[], r: number[]): number {
   return Math.max(0, Math.min(1, bestShift));
 }
 
-const refDescCache = new Map<string, { hog: Float32Array; luma: Float32Array }>();
+const refDescCache = new Map<
+  string,
+  { hog: Float32Array; luma: Float32Array; corners: Float32Array }
+>();
 
 /**
- * Computes a lighting-invariant 64-D Oriented Edge Structure (HOG-like 4x4x4) +
- * normalized luminance grid (48x32) from any image URL or File for Stage-2 geometric reranking.
- * Reference descriptors are memoized in memory so repeat queries finish in ~15 ms.
+ * Computes a lighting-invariant 64-D Oriented Edge Structure (HOG 4x4x4) +
+ * 16-D Shi-Tomasi Corner Keypoint Density Grid (4x4) + locally contrast-normalized
+ * luminance grid (48x32) for surgical Stage-2 exact frame matching.
  */
 function extractEdgeAndLumaDescriptor(srcUrl: string): Promise<{
   hog: Float32Array;
   luma: Float32Array;
+  corners: Float32Array;
 } | null> {
   const canCache = Boolean(srcUrl) && !srcUrl.startsWith('blob:');
   if (canCache && refDescCache.has(srcUrl)) {
@@ -1219,14 +1271,45 @@ function extractEdgeAndLumaDescriptor(srcUrl: string): Promise<{
         }
         ctx.drawImage(img, 0, 0, W, H);
         const px = ctx.getImageData(0, 0, W, H).data;
-        const luma = new Float32Array(W * H);
+        const rawLuma = new Float32Array(W * H);
         for (let i = 0; i < W * H; i++) {
           const p = i * 4;
-          luma[i] = (0.299 * px[p] + 0.587 * px[p + 1] + 0.114 * px[p + 2]) / 255;
+          rawLuma[i] = (0.299 * px[p] + 0.587 * px[p + 1] + 0.114 * px[p + 2]) / 255;
         }
 
-        // 4x4 spatial cells x 4 edge orientation bins (0°, 45°, 90°, 135°) = 64-D lighting-invariant HOG
+        // Local 8x8 patch Z-score normalization so harsh sunlight vs dim night lighting match identically!
+        const luma = new Float32Array(W * H);
+        for (let by = 0; by < H; by += 8) {
+          for (let bx = 0; bx < W; bx += 8) {
+            let sum = 0;
+            let cnt = 0;
+            for (let yy = by; yy < Math.min(H, by + 8); yy++) {
+              for (let xx = bx; xx < Math.min(W, bx + 8); xx++) {
+                sum += rawLuma[yy * W + xx];
+                cnt++;
+              }
+            }
+            const mean = sum / Math.max(1, cnt);
+            let varSum = 0;
+            for (let yy = by; yy < Math.min(H, by + 8); yy++) {
+              for (let xx = bx; xx < Math.min(W, bx + 8); xx++) {
+                const d = rawLuma[yy * W + xx] - mean;
+                varSum += d * d;
+              }
+            }
+            const std = Math.sqrt(varSum / Math.max(1, cnt)) + 0.04;
+            for (let yy = by; yy < Math.min(H, by + 8); yy++) {
+              for (let xx = bx; xx < Math.min(W, bx + 8); xx++) {
+                const z = (rawLuma[yy * W + xx] - mean) / (std * 3.0);
+                luma[yy * W + xx] = Math.max(0, Math.min(1, 0.5 + z * 0.5));
+              }
+            }
+          }
+        }
+
+        // 4x4 spatial cells x 4 edge orientation bins (64-D HOG) + 16-D Harris/Shi-Tomasi corner density
         const hog = new Float32Array(64);
+        const corners = new Float32Array(16);
         const cellW = W / 4;
         const cellH = H / 4;
         for (let y = 1; y < H - 1; y++) {
@@ -1241,16 +1324,26 @@ function extractEdgeAndLumaDescriptor(srcUrl: string): Promise<{
             if (ang < 0) ang += 180;
             const bin = Math.min(3, Math.floor((ang / 180) * 4));
             hog[(cy * 4 + cx) * 4 + bin] += mag;
+            // Corner response: strong simultaneous horizontal & vertical gradient (doorframe corners, plaques, pillars)
+            const cornerStrength = Math.min(Math.abs(gx), Math.abs(gy));
+            if (cornerStrength > 0.035) {
+              corners[cy * 4 + cx] += cornerStrength;
+            }
           }
         }
-        // L2 normalize HOG vector
         let norm = 0;
         for (let i = 0; i < 64; i++) norm += hog[i] * hog[i];
         norm = Math.sqrt(norm);
         if (norm > 1e-6) {
           for (let i = 0; i < 64; i++) hog[i] /= norm;
         }
-        const desc = { hog, luma };
+        let cNorm = 0;
+        for (let i = 0; i < 16; i++) cNorm += corners[i] * corners[i];
+        cNorm = Math.sqrt(cNorm);
+        if (cNorm > 1e-6) {
+          for (let i = 0; i < 16; i++) corners[i] /= cNorm;
+        }
+        const desc = { hog, luma, corners };
         if (canCache) {
           if (refDescCache.size > 250) {
             const firstKey = refDescCache.keys().next().value;
@@ -1272,18 +1365,18 @@ function extractEdgeAndLumaDescriptor(srcUrl: string): Promise<{
 }
 
 /**
- * Shift-invariant ZNCC + Oriented Edge (HOG) structural match between query and reference view.
- * Strongly distinguishes look-alike corridors using vertical doorframes, windows & ceiling geometry!
+ * Multi-cue geometric match: Lighting-invariant HOG + Corner Keypoint Grid + Shift-invariant ZNCC!
  */
 function scoreGeometricPatchMatch(
-  q: { hog: Float32Array; luma: Float32Array },
-  r: { hog: Float32Array; luma: Float32Array },
+  q: { hog: Float32Array; luma: Float32Array; corners: Float32Array },
+  r: { hog: Float32Array; luma: Float32Array; corners: Float32Array },
 ): number {
-  // 1. Lighting-invariant HOG edge orientation cosine
   let hogDot = 0;
   for (let i = 0; i < 64; i++) hogDot += q.hog[i] * r.hog[i];
 
-  // 2. Shift-invariant ZNCC across horizontal pan offsets dx in [-8..+8] on 48x32 luminance grid
+  let cornerDot = 0;
+  for (let i = 0; i < 16; i++) cornerDot += q.corners[i] * r.corners[i];
+
   const W = 48;
   const H = 32;
   let bestZncc = 0;
@@ -1321,7 +1414,7 @@ function scoreGeometricPatchMatch(
     if (zncc > bestZncc) bestZncc = zncc;
   }
 
-  return Math.max(0, Math.min(1, hogDot * 0.55 + bestZncc * 0.45));
+  return Math.max(0, Math.min(1, hogDot * 0.44 + cornerDot * 0.21 + bestZncc * 0.35));
 }
 
 export async function computeOfflineLocalize(
@@ -1371,6 +1464,10 @@ export async function computeOfflineLocalize(
     ]);
 
     const ocrTokensLow = ocrRes.tokens.map((t) => t.toLowerCase());
+    const venueGraph = bundle.graphs?.[slug] ?? null;
+    const graphNodeById = new Map((venueGraph?.nodes ?? []).map((n) => [n.id, n]));
+    const priorDistances =
+      venueGraph && priorNodeId ? computeDistancesFromNode(venueGraph, priorNodeId) : {};
 
     const nodeBest = new Map<
       string,
@@ -1385,7 +1482,7 @@ export async function computeOfflineLocalize(
       }
     >();
 
-    // Stage 1: Shift-tolerant global 48-D retrieval + Pixel Signboard OCR fusion
+    // Stage 1: Shift-tolerant global 48-D retrieval + Alphanumeric Signboard OCR Lock + Topological Walk Prior
     for (const item of sigs) {
       if (level !== undefined && level !== null && item.level !== level) continue;
       const visualScore =
@@ -1395,19 +1492,38 @@ export async function computeOfflineLocalize(
 
       let ocrBonus = 0;
       let ocrHit: string | null = null;
+      const gNode = graphNodeById.get(item.node_id);
       const itemNameLow = item.node_name.toLowerCase();
-      const itemOcrLow = (item.ocr_text || '').toLowerCase();
+      const itemOcrLow = `${item.ocr_text || ''} ${gNode?.keywords || ''}`.toLowerCase();
+      const itemDigits: string[] = itemNameLow.match(/\d{2,4}/g) ?? [];
 
       for (const tok of ocrTokensLow) {
         if (tok.length < 2) continue;
-        if (itemOcrLow.includes(tok) || itemNameLow.includes(tok)) {
-          ocrBonus = /^\d{2,4}$/.test(tok) ? 0.3 : 0.22;
-          ocrHit = tok.toUpperCase();
+        const tokDigits: string[] = tok.match(/\d{2,4}/g) ?? [];
+        const matchedDigit = tokDigits[0];
+        if (matchedDigit && itemDigits.some((d) => tokDigits.includes(d))) {
+          // Exact room number match (e.g. "308" === "Room 308") — decisive disambiguation lock!
+          ocrBonus = 0.42;
+          ocrHit = matchedDigit;
           break;
+        }
+        if (itemOcrLow.includes(tok) || itemNameLow.includes(tok)) {
+          ocrBonus = Math.max(ocrBonus, /^\d{2,4}$/.test(tok) ? 0.34 : 0.24);
+          ocrHit = tok.toUpperCase();
         }
       }
 
-      const priorBonus = priorNodeId && item.node_id === priorNodeId ? 0.06 : 0;
+      // Topological walk continuity prior: nearby reachable rooms on same/adjacent floor outrank distant lookalikes!
+      let priorBonus = 0;
+      if (priorNodeId) {
+        if (item.node_id === priorNodeId) {
+          priorBonus = 0.08;
+        } else {
+          const dInfo = priorDistances[item.node_id];
+          if (dInfo && dInfo.floorDiff === 0 && dInfo.distance_m <= 28) priorBonus = 0.07;
+          else if (dInfo && Math.abs(dInfo.floorDiff) <= 1 && dInfo.distance_m <= 55) priorBonus = 0.035;
+        }
+      }
       const totalScore = Math.min(0.99, visualScore * 0.82 + ocrBonus + priorBonus);
 
       const prev = nodeBest.get(item.node_id);
