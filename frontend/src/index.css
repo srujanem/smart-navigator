@@ -5,6 +5,7 @@
 html {
   -webkit-tap-highlight-color: transparent;
   -webkit-text-size-adjust: 100%;
+  overscroll-behavior-x: none;
   overscroll-behavior-y: none;
   overflow-x: clip;
   max-width: 100vw;
@@ -16,8 +17,14 @@ html {
   }
 }
 
-/* Prevent unwanted auto-zoom on mobile when focusing inputs/selects & ensure 44px phone ergonomics */
+/* Prevent unwanted auto-zoom on mobile (iOS Safari) when focusing inputs/selects & ensure 44px phone ergonomics */
 @media (max-width: 767px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+
   .btn,
   .btn-primary,
   .btn-indigo,

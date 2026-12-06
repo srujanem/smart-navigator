@@ -67,6 +67,9 @@ export const CorridorWalkVideoModal: React.FC<CorridorWalkVideoModalProps> = ({
       className="fixed inset-0 !m-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/85 p-0 sm:p-4 overflow-y-auto backdrop-blur-md"
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`1-Walk Video Auto-Mapper for ${venueName}`}
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-lg max-h-[92dvh] overflow-y-auto smooth-scroll rounded-t-3xl sm:rounded-3xl bg-white p-5 sm:p-6 text-slate-900 shadow-2xl ring-1 ring-slate-200 space-y-4 safe-bottom-bar"
       >
@@ -113,7 +116,7 @@ export const CorridorWalkVideoModal: React.FC<CorridorWalkVideoModalProps> = ({
               value={activeFloor?.floorId || ''}
               onChange={(e) => setFloorId(e.target.value)}
               disabled={running}
-              className="w-full rounded-xl bg-slate-50 px-3 py-2.5 text-xs font-bold text-slate-900 ring-1 ring-slate-200"
+              className="w-full min-h-[44px] rounded-xl bg-slate-50 px-3 py-2.5 text-xs font-bold text-slate-900 ring-1 ring-slate-200"
             >
               {floors.map((fl) => (
                 <option key={fl.floorId} value={fl.floorId}>
@@ -130,7 +133,7 @@ export const CorridorWalkVideoModal: React.FC<CorridorWalkVideoModalProps> = ({
               value={String(maxStops)}
               onChange={(e) => setMaxStops(Number(e.target.value))}
               disabled={running}
-              className="w-full rounded-xl bg-slate-50 px-3 py-2.5 text-xs font-bold text-slate-900 ring-1 ring-slate-200"
+              className="w-full min-h-[44px] rounded-xl bg-slate-50 px-3 py-2.5 text-xs font-bold text-slate-900 ring-1 ring-slate-200"
             >
               <option value="8">Up to 8 rooms / waypoints (Short Hallway)</option>
               <option value="12">Up to 12 rooms / waypoints (Standard Floor)</option>

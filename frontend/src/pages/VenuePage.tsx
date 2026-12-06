@@ -1782,7 +1782,7 @@ export const VenuePage: React.FC = () => {
                     </div>
 
                     <div className="p-4">
-                      <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
                         <span className="text-[11px] font-semibold text-indigo-600/90 truncate">
                           {place.building_name}
                         </span>
