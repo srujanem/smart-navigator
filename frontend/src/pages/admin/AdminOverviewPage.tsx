@@ -4,7 +4,6 @@ import {
   Activity,
   AlertTriangle,
   Camera,
-  CheckCircle2,
   Compass,
   HelpCircle,
   Layers,

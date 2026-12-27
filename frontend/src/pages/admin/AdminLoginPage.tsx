@@ -60,55 +60,6 @@ export const AdminLoginPage: React.FC = () => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
 
-  const handleQuickCreatorStart = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      let devEmail = '';
-      let devSecret = '';
-      try {
-        devEmail = localStorage.getItem('navigator_device_creator_email') || '';
-        if (!devEmail) {
-          devEmail = `creator-${Math.random().toString(36).slice(2, 8)}@studio.local`;
-          localStorage.setItem('navigator_device_creator_email', devEmail);
-        }
-        devSecret = localStorage.getItem('navigator_device_creator_secret') || '';
-        if (!devSecret) {
-          const rnd = new Uint8Array(12);
-          if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
-            window.crypto.getRandomValues(rnd);
-          }
-          const hex = Array.from(rnd, (b) => b.toString(16).padStart(2, '0')).join('');
-          devSecret = `Vault#${hex || Math.random().toString(36).slice(2)}9A`;
-          localStorage.setItem('navigator_device_creator_secret', devSecret);
-        }
-      } catch {
-        devEmail = 'creator@studio.local';
-        devSecret = 'StudioVault1!';
-      }
-      try {
-        await adminLogin(devEmail, devSecret);
-      } catch (loginErr) {
-        const msg = loginErr instanceof Error ? loginErr.message : '';
-        if (msg.toLowerCase().includes('not registered')) {
-          await registerUploader({
-            name: 'Campus Creator',
-            email: devEmail,
-            password: devSecret,
-            organization: 'Private Device Studio',
-          });
-        } else {
-          throw loginErr;
-        }
-      }
-      navigate('/admin/dataset', { replace: true });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to open Creator Studio.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   // Register state
   const [regName, setRegName] = useState('');
   const [regEmail, setRegEmail] = useState('');
@@ -255,30 +206,6 @@ export const AdminLoginPage: React.FC = () => {
 
           {tab === 'login' ? (
             <form onSubmit={(e) => void handleLogin(e)} className="space-y-4">
-              <div className="rounded-2xl bg-emerald-500/10 p-3.5 ring-1 ring-emerald-500/30 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
-                    ⚡ Instant Creator Workspace
-                  </span>
-                  <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[10px] font-bold text-emerald-200 whitespace-nowrap">
-                    Private Device Vault
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={() => void handleQuickCreatorStart()}
-                  className="w-full flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-600 px-4 py-3 text-xs sm:text-sm font-extrabold text-white shadow-lg shadow-emerald-500/25 hover:from-emerald-400 hover:to-cyan-500 active:scale-[0.99] transition"
-                >
-                  {loading ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <CheckCircle2 className="h-4 w-4" />
-                  )}
-                  1-Tap Start My Own Venue Studio
-                </button>
-              </div>
-
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
                   Account Email

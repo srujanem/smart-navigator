@@ -8,26 +8,26 @@ import React, {
 } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
-  AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Bot,
   Box,
   Camera,
   Check,
   CheckCircle2,
   Compass,
   Download,
+  Flag,
   Footprints,
   GraduationCap,
-  Hash,
   Layers,
   ListChecks,
   Loader2,
-  Lock,
   Map as MapIcon,
   MapPin,
   Mic,
   MicOff,
+  Moon,
   Navigation,
   Plus,
   QrCode,
@@ -36,6 +36,7 @@ import {
   ShieldCheck,
   Siren,
   Sparkles,
+  Sun,
   Upload,
   User,
   Users,
@@ -44,8 +45,9 @@ import {
 import { FloorPlan2D } from '../components/FloorPlan2D';
 import { IsometricVenueArt } from '../components/VenueCard';
 import { PhotoLocateModal, type ConfirmedSpot } from '../components/PhotoLocateModal';
-import { PrintableQrSheetModal } from '../components/PrintableQrSheetModal';
 import { QrScannerModal } from '../components/QrScannerModal';
+import { AiConciergeModal } from '../components/AiConciergeModal';
+import { ReportMapIssueModal } from '../components/ReportMapIssueModal';
 import { StatusChip, VenueTypeBadge } from '../components/StatusChip';
 import { ErrorState, Skeleton3D, VenueHubSkeleton } from '../components/ErrorState';
 import { Canvas3DErrorBoundary } from '../components/ErrorBoundary';
@@ -64,6 +66,7 @@ import {
   formatLevel,
   useVisitorLocation,
 } from '../lib/locationStore';
+import { buildVenueAccentStyle, useVisualTheme } from '../lib/themeStore';
 import {
   computeDistancesFromNode,
   loadBundledOfflineSnapshot,
@@ -114,6 +117,7 @@ export const VenuePage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const { location: visitorLoc, setLocation: setVisitorLoc } = useVisitorLocation(slug);
+  const { isCyber, toggleTheme } = useVisualTheme();
 
   const meetNodeParam = searchParams.get('meet') || '';
   const atNodeParam = searchParams.get('at') || '';
@@ -149,23 +153,21 @@ export const VenuePage: React.FC = () => {
   const [searching, setSearching] = useState(false);
   const [listening, setListening] = useState(false);
 
-  // Offline Pack & Printable QR Sheet State
-  const [qrSheetOpen, setQrSheetOpen] = useState(false);
+  // Offline Pack State
+  const [conciergeOpen, setConciergeOpen] = useState(false);
+  const [reportIssueOpen, setReportIssueOpen] = useState(false);
   const [savingOfflinePct, setSavingOfflinePct] = useState<number | null>(null);
   const [savedOfflineReady, setSavedOfflineReady] = useState<boolean>(() =>
     Boolean(getSavedOfflineVenues()[slug]),
   );
 
-  // Twin & Places State (default 2D on mobile phones for instant zero-lag startup)
-  const [twinMode, setTwinMode] = useState<'3d' | '2d'>(() =>
-    typeof window !== 'undefined' && window.innerWidth < 768 ? '2d' : '3d',
-  );
+  // Twin & Places State (default 2D floorplan for instant clarity & blueprint visibility)
+  const [twinMode, setTwinMode] = useState<'3d' | '2d'>('2d');
   const [selectedLevel, setSelectedLevel] = useState<number | 'all'>('all');
   const [inspectedNode, setInspectedNode] = useState<GNode | null>(null);
   const [activeCategory, setActiveCategory] = useState<string>('all');
   const [showAllPlaces, setShowAllPlaces] = useState(false);
   const [doorPadQuery, setDoorPadQuery] = useState('');
-  const [showDoorKeypad, setShowDoorKeypad] = useState(false);
   const [failedPhotoUrls, setFailedPhotoUrls] = useState<Set<string>>(() => new Set());
   const markPhotoFailed = (rawUrl: string) => {
     setFailedPhotoUrls((prev) => {
@@ -562,14 +564,17 @@ export const VenuePage: React.FC = () => {
         : 'Directory & Staff On-Duty';
 
   return (
-    <div className="min-h-[100dvh] w-full max-w-[100vw] overflow-x-clip bg-slate-50 text-slate-900 pb-24">
+    <div
+      style={buildVenueAccentStyle(venue.accent)}
+      className="visitor-surface venue-aurora-backdrop min-h-[100dvh] w-full max-w-[100vw] overflow-x-clip bg-slate-50 text-slate-900 pb-24"
+    >
       {/* =================================================================== */}
-      {/* STICKY TOP VENUE HUB BAR                                            */}
+      {/* STICKY TOP VENUE HUB BAR (Strict Single-Row on Phones)              */}
       {/* =================================================================== */}
       <header className="sticky top-0 z-40 border-b border-white/10 bg-[#070B18] sm:bg-[#070B18]/95 sm:backdrop-blur-md text-white safe-top-header">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 sm:gap-3 px-3 sm:px-6 lg:px-8 py-2.5 sm:py-3">
+        <div className="mx-auto flex max-w-7xl flex-nowrap items-center justify-between gap-2 sm:gap-3 px-3 sm:px-6 lg:px-8 py-2.5 sm:py-3">
           {/* Left: Back + Venue Identity */}
-          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
             <Link
               to="/venues"
               className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/[0.07] text-slate-300 ring-1 ring-white/10 hover:bg-white/15 hover:text-white transition"
@@ -598,7 +603,7 @@ export const VenuePage: React.FC = () => {
             </div>
           </div>
 
-          {/* Right: Current Location Pill + Quick Links + Emergency CTA */}
+          {/* Right: Current Location Pill + Essential Quick Actions */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {/* Visitor Current Location Pill */}
             <button
@@ -608,7 +613,7 @@ export const VenuePage: React.FC = () => {
                 setDroppedFile(null);
                 setLocateOpen(true);
               }}
-              className={`inline-flex h-10 items-center justify-center gap-1.5 sm:gap-2 rounded-xl px-3 text-xs font-semibold transition ring-1 ${
+              className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs font-semibold transition ring-1 ${
                 visitorLoc
                   ? 'bg-emerald-500/15 text-emerald-200 ring-emerald-400/35 hover:bg-emerald-500/25'
                   : 'bg-amber-500/15 text-amber-200 ring-amber-400/35 hover:bg-amber-500/25'
@@ -617,7 +622,7 @@ export const VenuePage: React.FC = () => {
               {visitorLoc ? (
                 <>
                   <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0" />
-                  <span className="max-w-[92px] sm:max-w-[160px] truncate">
+                  <span className="max-w-[76px] sm:max-w-[160px] truncate">
                     {visitorLoc.name}
                   </span>
                   <span className="hidden sm:inline text-[10px] underline opacity-80">Change</span>
@@ -625,80 +630,36 @@ export const VenuePage: React.FC = () => {
               ) : (
                 <>
                   <Camera className="h-3.5 w-3.5 text-amber-300 shrink-0" />
-                  <span className="lg:hidden">Set Spot</span>
-                  <span className="hidden lg:inline">Location not set · Upload photo</span>
+                  <span className="lg:hidden">Spot</span>
+                  <span className="hidden lg:inline">Set Start Spot</span>
                 </>
               )}
             </button>
 
             <button
               type="button"
-              onClick={() => void handleSaveCampusOffline()}
-              className={`inline-flex h-10 min-w-[40px] items-center justify-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs font-semibold transition ring-1 ${
-                savedOfflineReady
-                  ? 'bg-emerald-500/15 text-emerald-200 ring-emerald-400/35'
-                  : 'bg-white/[0.07] text-cyan-200 ring-white/10 hover:bg-white/15'
+              onClick={toggleTheme}
+              className={`inline-flex h-10 w-10 items-center justify-center rounded-xl ring-1 transition ${
+                isCyber
+                  ? 'bg-cyan-500/20 text-amber-300 ring-cyan-400/40 hover:bg-cyan-500/30'
+                  : 'bg-white/[0.07] text-cyan-300 ring-white/10 hover:bg-white/15'
               }`}
-              title="Download this venue's photos & map for zero-internet basement offline use"
-              aria-label="Save venue offline"
+              title={isCyber ? 'Switch to Daylight Theme' : 'Switch to Dark Theme'}
+              aria-label="Toggle visual theme"
             >
-              {savingOfflinePct !== null ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin text-cyan-300" />
-                  <span>{savingOfflinePct}%</span>
-                </>
-              ) : savedOfflineReady ? (
-                <>
-                  <Check className="h-4 w-4 text-emerald-400" />
-                  <span className="hidden sm:inline">Offline Ready</span>
-                </>
-              ) : (
-                <>
-                  <Download className="h-4 w-4 text-cyan-300" />
-                  <span className="hidden sm:inline">Save Offline</span>
-                </>
-              )}
+              {isCyber ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
 
-            <button
-              type="button"
-              onClick={() => setQrSheetOpen(true)}
-              className="hidden sm:inline-flex h-10 items-center gap-1.5 rounded-xl bg-white/[0.07] px-2.5 text-xs font-semibold text-slate-200 ring-1 ring-white/10 hover:bg-white/15 transition"
-              title="Printable QR Checkpoints"
-            >
-              <QrCode className="h-3.5 w-3.5 text-emerald-400" />
-              <span>QR</span>
-            </button>
-
-            <Link
-              to={`/v/${slug}/people`}
-              className="inline-flex h-10 min-w-[40px] items-center justify-center gap-1.5 rounded-xl bg-white/[0.07] px-2.5 sm:px-3 text-xs font-semibold text-slate-200 ring-1 ring-white/10 hover:bg-white/15 hover:text-white transition"
-              title={venue.type === 'hospital' ? 'Doctors Directory' : 'People Directory'}
-              aria-label={venue.type === 'hospital' ? 'Doctors Directory' : 'People Directory'}
-            >
-              <Users className="h-4 w-4 text-cyan-400" />
-              <span className="hidden sm:inline">
-                {venue.type === 'hospital' ? 'Doctors' : 'People'}
-              </span>
-            </Link>
-
-            <Link
-              to={`/admin/map-editor?venue=${encodeURIComponent(slug)}`}
-              className="hidden md:inline-flex items-center gap-1.5 rounded-xl bg-white/[0.07] px-3 py-1.5 text-xs font-semibold text-slate-300 ring-1 ring-white/10 hover:bg-white/15 hover:text-white transition"
-            >
-              <Lock className="h-3.5 w-3.5 text-indigo-400" />
-              Map Studio
-            </Link>
-
-            <button
-              type="button"
-              onClick={handleEmergencyRoute}
-              className="hidden sm:inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-extrabold text-white shadow-md shadow-rose-600/25 ring-1 ring-rose-400/50 hover:bg-rose-500 transition"
-              title="One-Click Nearest Emergency Exit Route"
-            >
-              <Siren className="h-3.5 w-3.5" />
-              Emergency Exit
-            </button>
+            {people.length > 0 && (
+              <Link
+                to={`/v/${slug}/people`}
+                className="inline-flex h-10 min-w-[40px] items-center justify-center gap-1.5 rounded-xl bg-white/[0.07] px-2.5 sm:px-3 text-xs font-semibold text-slate-200 ring-1 ring-white/10 hover:bg-white/15 hover:text-white transition"
+                title="People Directory"
+              >
+                <Users className="h-4 w-4 text-cyan-400" />
+                <span className="hidden sm:inline">People</span>
+              </Link>
+            )}
           </div>
         </div>
       </header>
@@ -847,206 +808,54 @@ export const VenuePage: React.FC = () => {
 
               <div className="relative z-10 space-y-3">
                 <div className="inline-flex items-center gap-1.5 rounded-full bg-cyan-500/15 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-cyan-300 ring-1 ring-cyan-400/30">
-                  <Camera className="h-3.5 w-3.5" />
-                  Visual Start Localization (Optional)
+                  <MapPin className="h-3.5 w-3.5" />
+                  Step 1 · Your Starting Point
                 </div>
 
                 <h2 className="font-display text-2xl font-extrabold leading-tight">
-                  📷 Where am I? Upload Photo
+                  Where are you right now?
                 </h2>
                 <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                  Snap a still photo of the corridor or signboard in front of you — or drop an image right onto this card. No QR codes or beacons needed.
+                  Pick your current room/entrance below, or snap a photo of the nearest room door so we detect it automatically.
                 </p>
 
                 {visitorLoc && (
-                  <div className="rounded-2xl bg-emerald-500/15 px-3.5 py-2.5 ring-1 ring-emerald-400/30 text-xs space-y-2">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-                        <div className="truncate">
-                          <span className="text-emerald-200">Current start: </span>
-                          <strong className="text-white">{visitorLoc.name}</strong>
-                          <span className="text-emerald-300/80 ml-1">
-                            ({formatLevel(visitorLoc.level, visitorLoc.floorName)})
-                          </span>
-                        </div>
+                  <div className="rounded-2xl bg-emerald-500/15 px-3.5 py-2.5 ring-1 ring-emerald-400/30 text-xs flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                      <div className="truncate">
+                        <span className="text-emerald-200">Starting at: </span>
+                        <strong className="text-white">{visitorLoc.name}</strong>
+                        <span className="text-emerald-300/80 ml-1">
+                          ({formatLevel(visitorLoc.level, visitorLoc.floorName)})
+                        </span>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setVisitorLoc(null)}
-                        className="text-emerald-300 hover:text-white ml-2"
-                        title="Clear start location"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
                     </div>
-                    <div className="flex items-center gap-2 pt-0.5">
-                      <button
-                        type="button"
-                        onClick={() => void handleShareMySpot(false)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/20 transition"
-                      >
-                        {copiedSpotLink ? (
-                          <>
-                            <Check className="h-3 w-3 text-emerald-300" /> Meet Link Copied!
-                          </>
-                        ) : (
-                          <>
-                            <Share2 className="h-3 w-3 text-cyan-300" /> Share My Spot
-                          </>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleShareMySpot(true)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600/90 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-500 transition"
-                      >
-                        WhatsApp
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setVisitorLoc(null)}
+                      className="text-emerald-300 hover:text-white shrink-0"
+                      title="Clear start location"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
                   </div>
                 )}
               </div>
 
               <div className="relative z-10 mt-5 space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setQueuedDest(null);
-                      setDroppedFile(null);
-                      setLocateOpen(true);
-                    }}
-                    className="w-full flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-cyan-400 via-sky-500 to-indigo-600 px-4 py-3.5 text-xs sm:text-sm font-extrabold text-white shadow-lg shadow-cyan-500/25 hover:from-cyan-300 hover:to-indigo-500 transition"
-                  >
-                    <Upload className="h-4 w-4 shrink-0" />
-                    <span>{visitorLoc ? 'Re-check via Photo' : 'Upload / Snap Photo'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setQrScanOpen(true)}
-                    className="w-full flex items-center justify-center gap-2 rounded-2xl bg-emerald-500/20 hover:bg-emerald-500/30 px-4 py-3.5 text-xs sm:text-sm font-extrabold text-emerald-200 ring-1 ring-emerald-400/40 transition"
-                  >
-                    <QrCode className="h-4 w-4 text-emerald-300 shrink-0" />
-                    <span>Scan Door QR</span>
-                  </button>
-                </div>
-
-                {/* 3-Second Quick Door Number Pad (Zero-Camera Instant Spot Lock) */}
-                <div className="rounded-2xl bg-white/[0.06] p-3 ring-1 ring-white/15 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-cyan-300">
-                      🔢 3-Sec Door Number Locator
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowDoorKeypad((v) => !v)}
-                      className="min-h-[36px] rounded-xl bg-white/10 px-3 py-1.5 text-xs font-bold text-cyan-200 hover:bg-white/20 transition"
-                    >
-                      {showDoorKeypad ? 'Hide Keypad' : '0–9 Keypad'}
-                    </button>
-                  </div>
-
-                  <div className="relative flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={doorPadQuery}
-                      onChange={(e) => setDoorPadQuery(e.target.value)}
-                      placeholder="Door # (e.g. 308, 201)"
-                      className="w-full min-h-[44px] rounded-xl bg-slate-950/70 px-3 py-2 text-base sm:text-sm font-bold text-white ring-1 ring-white/15 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-cyan-400"
-                    />
-                    {doorPadQuery && (
-                      <button
-                        type="button"
-                        onClick={() => setDoorPadQuery('')}
-                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/10 text-slate-300 hover:text-white"
-                        title="Clear number"
-                        aria-label="Clear door number"
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
-                    )}
-                  </div>
-
-                  {showDoorKeypad && (
-                    <div className="grid grid-cols-5 gap-1.5 pt-0.5">
-                      {['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'].map((d) => (
-                        <button
-                          key={d}
-                          type="button"
-                          onClick={() => setDoorPadQuery((prev) => (prev + d).slice(0, 6))}
-                          className="h-11 rounded-xl bg-white/15 text-sm font-extrabold text-white hover:bg-cyan-500 hover:text-slate-950 active:scale-95 transition"
-                        >
-                          {d}
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={() => setDoorPadQuery((prev) => prev.slice(0, -1))}
-                        className="col-span-3 h-11 rounded-xl bg-rose-500/20 text-xs font-extrabold text-rose-200 hover:bg-rose-500/35 active:scale-95 transition"
-                      >
-                        ⌫ Backspace
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDoorPadQuery('')}
-                        className="col-span-2 h-11 rounded-xl bg-white/10 text-xs font-bold text-slate-200 hover:bg-white/20 active:scale-95 transition"
-                      >
-                        Clear
-                      </button>
-                    </div>
-                  )}
-
-                  {doorPadMatches.length > 0 && (
-                    <div className="space-y-1.5 pt-1">
-                      {doorPadMatches.map((m) => (
-                        <div
-                          key={m.id}
-                          className="flex items-center justify-between gap-2 rounded-xl bg-slate-950/85 px-2.5 py-2 text-xs ring-1 ring-cyan-400/30"
-                        >
-                          <div className="min-w-0">
-                            <div className="font-extrabold text-white truncate">{m.name}</div>
-                            <div className="text-[10px] text-cyan-300/80 truncate">
-                              {formatLevel(m.level, m.floor_name)}
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setVisitorLoc({
-                                  nodeId: m.id,
-                                  name: m.name,
-                                  buildingName: m.building_name,
-                                  level: m.level,
-                                  floorName: m.floor_name,
-                                  headingDeg: null,
-                                  source: 'manual',
-                                  updatedAt: Date.now(),
-                                });
-                                setDoorPadQuery('');
-                              }}
-                              className="min-h-[38px] rounded-xl bg-emerald-500 px-2.5 py-1.5 text-[11px] font-extrabold text-slate-950 hover:bg-emerald-400 transition"
-                            >
-                              📍 Here
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setDoorPadQuery('');
-                                handleNavigateToDestination(m.id, m.name);
-                              }}
-                              className="min-h-[38px] rounded-xl bg-cyan-500/20 px-2.5 py-1.5 text-[11px] font-bold text-cyan-200 ring-1 ring-cyan-400/40 hover:bg-cyan-500 hover:text-slate-950 transition"
-                            >
-                              🚶 Go
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQueuedDest(null);
+                    setDroppedFile(null);
+                    setLocateOpen(true);
+                  }}
+                  className="w-full flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-cyan-400 via-sky-500 to-indigo-600 px-4 py-3.5 text-sm font-extrabold text-white shadow-lg shadow-cyan-500/25 hover:from-cyan-300 hover:to-indigo-500 transition"
+                >
+                  <Camera className="h-4 w-4 shrink-0" />
+                  <span>{visitorLoc ? 'Re-check Spot with Photo' : 'Snap / Upload Door Photo'}</span>
+                </button>
 
                 {/* Manual Start Selector */}
                 <div className="flex items-center gap-2 pt-1">
@@ -1069,15 +878,15 @@ export const VenuePage: React.FC = () => {
                         });
                       }
                     }}
-                    className="flex-1 rounded-xl bg-white/[0.07] px-3 py-2 text-xs text-slate-200 ring-1 ring-white/15 focus:outline-none focus:ring-2 focus:ring-cyan-400"
-                    aria-label="Or pick starting spot manually"
+                    className="flex-1 min-h-[42px] rounded-xl bg-white/[0.08] px-3 py-2 text-xs font-semibold text-white ring-1 ring-white/15 focus:outline-none focus:ring-2 focus:ring-cyan-400"
+                    aria-label="Pick starting location manually"
                   >
                     <option value="" className="text-slate-900">
-                      Or pick starting spot manually...
+                      Or pick your current room / entrance...
                     </option>
                     {placeNodes.map((n) => (
                       <option key={n.id} value={n.id} className="text-slate-900">
-                        {n.name} ({n.building_name} · {formatLevel(n.level, n.floor_name)})
+                        {n.name} ({formatLevel(n.level, n.floor_name)})
                       </option>
                     ))}
                   </select>
@@ -1097,7 +906,7 @@ export const VenuePage: React.FC = () => {
                           updatedAt: Date.now(),
                         })
                       }
-                      className="shrink-0 rounded-xl bg-white/10 px-3 py-2 text-xs font-semibold text-cyan-300 ring-1 ring-white/15 hover:bg-white/15 transition"
+                      className="shrink-0 min-h-[42px] rounded-xl bg-white/10 px-3 py-2 text-xs font-semibold text-cyan-300 ring-1 ring-white/15 hover:bg-white/15 transition"
                     >
                       Main Entrance
                     </button>
@@ -1107,16 +916,16 @@ export const VenuePage: React.FC = () => {
             </div>
 
             {/* Smart Destination, Symptom & Doctor Search Card (First on Mobile for instant 1-tap routing!) */}
-            <div className="order-1 lg:order-2 lg:col-span-7 rounded-3xl bg-white p-4 sm:p-6 shadow-lift ring-1 ring-slate-900/[0.07] flex flex-col justify-between">
+            <div className="card order-1 lg:order-2 lg:col-span-7 rounded-3xl bg-white p-4 sm:p-6 shadow-lift ring-1 ring-slate-900/[0.07] flex flex-col justify-between">
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <div>
                     <span className="inline-flex items-center gap-1 text-xs font-bold uppercase tracking-wider text-indigo-600">
-                      <Sparkles className="h-3.5 w-3.5" />
-                      Smart Destination &amp; Directory Search
+                      <Navigation className="h-3.5 w-3.5" />
+                      Step 2 · Pick Your Destination
                     </span>
                     <h2 className="font-display text-xl sm:text-2xl font-extrabold text-slate-950 mt-0.5">
-                      Where do you need to go?
+                      Where do you want to go?
                     </h2>
                   </div>
                 </div>
@@ -1129,11 +938,7 @@ export const VenuePage: React.FC = () => {
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder={
-                        venue.type === 'hospital'
-                          ? 'Room, doctor, or symptom...'
-                          : 'Room, USN ("4MT23CS024"), or staff...'
-                      }
+                      placeholder="Search room number, stairs, lift, washroom..."
                       className="w-full rounded-2xl bg-slate-50 pl-11 pr-10 py-3.5 text-sm font-medium text-slate-900 ring-1 ring-slate-200/90 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     />
                     {searchQuery && (
@@ -1379,11 +1184,11 @@ export const VenuePage: React.FC = () => {
         <section className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="font-display text-xl sm:text-2xl font-extrabold text-slate-950 flex items-center gap-2">
+              <h2 className="visitor-heading font-display text-xl sm:text-2xl font-extrabold text-slate-950 flex items-center gap-2">
                 <Compass className="h-6 w-6 text-indigo-600" />
                 Interactive Spatial Digital Twin
               </h2>
-              <p className="text-xs sm:text-sm text-slate-500">
+              <p className="visitor-muted text-xs sm:text-sm text-slate-500">
                 Click any room, department, lift, or entrance node to view its photo, set it as your location, or route straight there.
               </p>
             </div>
@@ -1491,12 +1296,13 @@ export const VenuePage: React.FC = () => {
                 startNodeId={visitorLoc?.nodeId}
                 headingDeg={visitorLoc?.headingDeg ?? null}
                 onSelectNode={(n) => setInspectedNode(n)}
+                dark={isCyber}
               />
             )}
 
             {/* Selected Node Inspector Overlay Card (Anchored Bottom-Right so it NEVER overlaps 3D/2D top toolbars!) */}
             {inspectedNode && (
-              <div className="absolute inset-x-3 bottom-3 sm:left-auto sm:right-3 sm:w-80 z-30 overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-slate-900/10 transition-all">
+              <div className="card absolute inset-x-3 bottom-3 sm:left-auto sm:right-3 sm:w-80 z-30 overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-slate-900/10 transition-all">
                 <div className="relative h-40 w-full bg-slate-950 overflow-hidden">
                   {inspectedNode.photo_url && !failedPhotoUrls.has(inspectedNode.photo_url) ? (
                     <img
@@ -1586,10 +1392,10 @@ export const VenuePage: React.FC = () => {
           <section className="space-y-4">
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="font-display text-xl font-extrabold text-slate-950">
+                <h2 className="visitor-heading font-display text-xl font-extrabold text-slate-950">
                   {peopleSectionTitle}
                 </h2>
-                <p className="text-xs sm:text-sm text-slate-500">
+                <p className="visitor-muted text-xs sm:text-sm text-slate-500">
                   Live status & automatic cabin relocation routing
                 </p>
               </div>
@@ -1672,13 +1478,13 @@ export const VenuePage: React.FC = () => {
         <section className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h2 className="font-display text-xl font-extrabold text-slate-950 flex items-center gap-2">
+              <h2 className="visitor-heading font-display text-xl font-extrabold text-slate-950 flex items-center gap-2">
                 <Layers className="h-5 w-5 text-cyan-600" />
                 Departments, Rooms & Facilities
               </h2>
-              <p className="text-xs sm:text-sm text-slate-500">
+              <p className="visitor-muted text-xs sm:text-sm text-slate-500">
                 Walking distances measured from{' '}
-                <strong className="text-slate-800">{distanceOriginLabel}</strong> · tap{' '}
+                <strong className="visitor-heading text-slate-800">{distanceOriginLabel}</strong> · tap{' '}
                 <strong>+ Trip</strong> for multi-stop visits
               </p>
             </div>
@@ -1744,7 +1550,7 @@ export const VenuePage: React.FC = () => {
               return (
                 <div
                   key={place.id}
-                  className="group overflow-hidden rounded-2xl bg-white ring-1 ring-slate-200/85 hover:ring-indigo-500/45 shadow-soft hover:shadow-xl hover:-translate-y-1 transition-all duration-300 flex flex-col justify-between"
+                  className="card group overflow-hidden rounded-2xl bg-white ring-1 ring-slate-200/85 hover:ring-indigo-500/45 shadow-soft hover:shadow-xl hover:-translate-y-1 transition-all duration-300 flex flex-col justify-between"
                 >
                   <div>
                     <div className="relative h-40 w-full overflow-hidden bg-[#060A16]">
@@ -1868,8 +1674,8 @@ export const VenuePage: React.FC = () => {
 
       {/* MOBILE THUMB-FRIENDLY BOTTOM QUICK ACTION BAR */}
       {tripStops.length === 0 && (
-        <div className="sm:hidden fixed bottom-0 inset-x-0 z-30 border-t border-slate-200 bg-white px-3 pt-2 safe-bottom-bar shadow-[0_-4px_20px_rgba(15,23,42,0.12)]">
-          <div className="grid grid-cols-3 gap-2">
+        <div className="sm:hidden fixed bottom-0 inset-x-0 z-30 border-t border-white/15 bg-[#070B18] px-2.5 pt-2 text-white safe-bottom-bar shadow-[0_-8px_28px_rgba(0,0,0,0.5)]">
+          <div className="grid grid-cols-4 gap-1.5">
             <button
               type="button"
               onClick={() => {
@@ -1877,29 +1683,34 @@ export const VenuePage: React.FC = () => {
                 setDroppedFile(null);
                 setLocateOpen(true);
               }}
-              className="flex h-11 items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-2 text-[11px] font-extrabold text-white whitespace-nowrap shadow-sm active:scale-[0.98]"
+              className="flex min-h-[44px] items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-1.5 text-[11px] font-extrabold text-white whitespace-nowrap shadow-sm active:scale-[0.98]"
             >
-              <Camera className="h-4 w-4 shrink-0" />
-              <span>Snap Spot</span>
+              <Camera className="h-3.5 w-3.5 shrink-0" />
+              <span>Snap</span>
             </button>
             <button
               type="button"
-              onClick={() => {
-                setShowDoorKeypad((prev) => !prev);
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              className="flex h-11 items-center justify-center gap-1.5 rounded-xl bg-slate-100 px-2.5 text-xs font-extrabold text-slate-800 ring-1 ring-slate-200 active:scale-[0.98]"
+              onClick={() => setConciergeOpen(true)}
+              className="flex min-h-[44px] items-center justify-center gap-1 rounded-xl bg-white/10 px-1.5 text-[11px] font-extrabold text-cyan-200 ring-1 ring-white/15 active:scale-[0.98]"
             >
-              <Hash className="h-4 w-4 shrink-0 text-indigo-600" />
-              <span>Door #</span>
+              <Bot className="h-3.5 w-3.5 shrink-0" />
+              <span>Ask AI</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setReportIssueOpen(true)}
+              className="flex min-h-[44px] items-center justify-center gap-1 rounded-xl bg-amber-500/20 px-1.5 text-[11px] font-extrabold text-amber-200 ring-1 ring-amber-400/35 active:scale-[0.98]"
+            >
+              <Flag className="h-3.5 w-3.5 shrink-0" />
+              <span>Report</span>
             </button>
             <button
               type="button"
               onClick={handleEmergencyRoute}
-              className="flex h-11 items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-2.5 text-xs font-extrabold text-white shadow-sm active:scale-[0.98]"
+              className="flex min-h-[44px] items-center justify-center gap-1 rounded-xl bg-rose-600 px-1.5 text-[11px] font-extrabold text-white shadow-sm active:scale-[0.98]"
             >
-              <Siren className="h-4 w-4 shrink-0" />
-              <span>Emergency</span>
+              <Siren className="h-3.5 w-3.5 shrink-0" />
+              <span>Exit</span>
             </button>
           </div>
         </div>
@@ -1907,7 +1718,7 @@ export const VenuePage: React.FC = () => {
 
       {/* FLOATING MULTI-STOP VISIT CHECKLIST DRAWER */}
       {tripStops.length > 0 && (
-        <div className="fixed bottom-4 inset-x-4 z-40 mx-auto max-w-4xl rounded-2xl bg-[#070B18]/95 p-4 text-white shadow-2xl ring-1 ring-cyan-400/40 backdrop-blur-xl">
+        <div className="fixed bottom-3 inset-x-3 z-40 mx-auto max-w-4xl max-h-[48dvh] overflow-y-auto rounded-2xl bg-[#070B18]/95 p-4 text-white shadow-2xl ring-1 ring-cyan-400/40 backdrop-blur-xl safe-bottom-bar">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-1 min-w-0">
               <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-cyan-300">
@@ -1982,13 +1793,6 @@ export const VenuePage: React.FC = () => {
         onConfirmedLocation={handleSpotConfirmed}
       />
 
-      <PrintableQrSheetModal
-        open={qrSheetOpen}
-        onClose={() => setQrSheetOpen(false)}
-        venue={venue}
-        nodes={graph.nodes}
-      />
-
       <QrScannerModal
         open={qrScanOpen}
         onClose={() => setQrScanOpen(false)}
@@ -2012,6 +1816,32 @@ export const VenuePage: React.FC = () => {
             );
           }
         }}
+      />
+
+      {/* AI Campus & Hospital Concierge Modal */}
+      <AiConciergeModal
+        open={conciergeOpen}
+        onClose={() => setConciergeOpen(false)}
+        venue={venue}
+        graph={graph}
+        people={people}
+        currentStartNodeId={visitorLoc?.nodeId ?? venue.entrance_node_id ?? null}
+      />
+
+      {/* Visitor Live Map Issue Reporter Modal */}
+      <ReportMapIssueModal
+        open={reportIssueOpen}
+        onClose={() => setReportIssueOpen(false)}
+        slug={venue.slug}
+        venueName={venue.name}
+        nodes={graph.nodes}
+        defaultNodeId={
+          inspectedNode?.id ||
+          visitorLoc?.nodeId ||
+          venue.entrance_node_id ||
+          graph.nodes[0]?.id ||
+          ''
+        }
       />
     </div>
   );

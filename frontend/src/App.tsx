@@ -25,6 +25,9 @@ const RoutePage = lazy(() =>
 const PeoplePage = lazy(() =>
   import('./pages/PeoplePage').then((m) => ({ default: m.PeoplePage })),
 );
+const LobbyKioskPage = lazy(() =>
+  import('./pages/LobbyKioskPage').then((m) => ({ default: m.LobbyKioskPage })),
+);
 const AdminLoginPage = lazy(() =>
   import('./pages/admin/AdminLoginPage').then((m) => ({ default: m.AdminLoginPage })),
 );
@@ -86,6 +89,8 @@ const App: React.FC = () => {
             <Route path="/v/:slug" element={<VenuePage />} />
             <Route path="/v/:slug/route" element={<RoutePage />} />
             <Route path="/v/:slug/people" element={<PeoplePage />} />
+            <Route path="/v/:slug/kiosk" element={<LobbyKioskPage />} />
+            <Route path="/kiosk/:slug" element={<LobbyKioskPage />} />
 
             <Route path="/admin/login" element={<AdminLoginPage />} />
             <Route path="/admin" element={<AdminLayout />}>

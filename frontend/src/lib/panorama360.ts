@@ -239,6 +239,9 @@ export function isImageFile(file: File): boolean {
 export function rotateDataUrl90(dataUrl: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const img = new Image();
+    if (!dataUrl.startsWith('data:') && !dataUrl.startsWith('blob:')) {
+      img.crossOrigin = 'anonymous';
+    }
     img.onload = () => {
       const w = img.naturalWidth || img.width;
       const h = img.naturalHeight || img.height;

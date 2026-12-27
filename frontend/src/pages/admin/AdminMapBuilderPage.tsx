@@ -1,61 +1,110 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Building2,
   Camera,
   CheckCircle2,
   Compass,
+  Copy,
   Crosshair,
+  Film,
+  Flame,
   GitCommit,
   Globe,
+  Grid,
   Image as ImageIcon,
   Layers,
+  LayoutGrid,
   Loader2,
+  Lock,
   MapPin,
   MousePointer,
+  MousePointerClick,
+  Navigation,
   Pencil,
   Plus,
   RotateCcw,
+  RotateCw,
   Ruler,
   Save,
+  ScanText,
+  Search,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Star,
   Trash2,
+  Undo2,
+  Unlock,
   Upload,
+  Video,
+  Wand2,
   X,
 } from 'lucide-react';
 import {
+  analyzeImageQualityGate,
+  applySmartHdrRescue,
   autoConnectAdminGraph,
   autoMapAdminDataset,
+  autoPlotBlueprintRooms,
   calibrateAdminVenueScale,
   cleanAdminVenueData,
+  computeRoute,
   createAdminBuilding,
   createAdminEdge,
   createAdminFloor,
   createAdminNode,
   deleteAdminEdge,
   deleteAdminNode,
+  deleteAdminPhoto,
   deleteAdminVenue,
+  getAdminDataset,
   getVenue,
   getVenueGraph,
+  mapCorridorWalkVideo,
   mediaUrl,
+  promoteAdminPhotoCover,
+  removeFloorBlueprint,
+  rotateAdminPhoto90,
   updateAdminBuilding,
+  updateAdminEdge,
   updateAdminEdgeDistance,
   updateAdminNode,
+  updateAdminPhoto,
   updateAdminVenue,
+  updateFloorBlueprintTransform,
   uploadAdminPhotos,
   uploadAdminVenueCover,
   uploadFloorBlueprint,
 } from '../../lib/api';
+import { isImageFile, isVideoFile, stitchMultiplePhotosTo360 } from '../../lib/panorama360';
+import { extractSignboardTextFromImage } from '../../lib/visionEngine';
 import { estimateWalkSteps, formatEta, formatLevel } from '../../lib/locationStore';
 import { FloorPlan2D } from '../../components/FloorPlan2D';
 import { Camera360CaptureModal } from '../../components/Camera360CaptureModal';
+import { CorridorWalkVideoModal } from '../../components/CorridorWalkVideoModal';
+import { HotspotEditorModal } from '../../components/AdminSmartToolsModals';
+import { SmartBulkOcrSortModal } from '../../components/DatasetSmartModals';
+import {
+  BlueprintOcrScannerModal,
+  CopyFloorModal,
+  MapHealthCheckModal,
+} from '../../components/MapStudioPowerModals';
+import { PhotoStudioEditorModal } from '../../components/PhotoStudioEditorModal';
+import { runVenueMapHealthCheck, type MapHealthIssue } from '../../lib/mapHealthCheck';
 import { ErrorState } from '../../components/ErrorState';
 import { useAdminVenue } from './adminVenueContext';
 import type {
+  BlueprintTransform,
+  CoverageLevel,
+  DatasetNode,
+  DatasetResponse,
   EdgeKind,
   GEdge,
   GNode,
   Graph,
+  Route,
+  RouteProfile,
   VenueDetail,
 } from '../../lib/types';
 
@@ -82,7 +131,6 @@ const QUICK_STAMP_PALETTE: {
   isPlace: boolean;
 }[] = [
   { kind: 'room', emoji: '🚪', label: 'Room', prefix: 'Room', category: 'rooms', isPlace: true },
-  { kind: 'corridor', emoji: '🚶', label: 'Corridor', prefix: 'Corridor', category: 'transit', isPlace: false },
   { kind: 'lift', emoji: '🛗', label: 'Lift', prefix: 'Lift', category: 'transit', isPlace: true },
   { kind: 'stairs', emoji: '🪜', label: 'Stairs', prefix: 'Stairs', category: 'transit', isPlace: true },
   { kind: 'washroom', emoji: '🚻', label: 'Washroom', prefix: 'Washroom', category: 'facilities', isPlace: true },
@@ -102,8 +150,38 @@ const COMPASS_HEADINGS: { label: string; value: string }[] = [
   { label: '315° North-West', value: '315' },
 ];
 
+interface QueuedPhotoStamp {
+  id: string;
+  file: File;
+  previewUrl: string;
+  suggestedName: string;
+  kind: string;
+  ocrHint: string;
+}
+
+type UndoAction =
+  | { type: 'move_node'; nodeId: string; prevX: number; prevY: number; label: string }
+  | { type: 'create_node'; nodeId: string; label: string }
+  | { type: 'create_edge'; edgeId: string; label: string };
+
+function deriveRoomNameFromFilename(filename: string, fallbackIndex: number): string {
+  const stem = filename
+    .replace(/\.[^.]+$/, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const isGeneric =
+    /^(img|dsc|pxl|photo|image|vid|whatsapp|snap|screenshot|capture)\b/i.test(stem) ||
+    stem.length < 2;
+  if (isGeneric) {
+    return `Room ${fallbackIndex}`;
+  }
+  return stem.replace(/\b\w/g, (c) => c.toUpperCase()).slice(0, 36);
+}
+
 export const AdminMapBuilderPage: React.FC = () => {
   const { selectedSlug, refreshVenues } = useAdminVenue();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const coverInputRef = useRef<HTMLInputElement>(null);
   const blueprintInputRef = useRef<HTMLInputElement>(null);
@@ -111,9 +189,13 @@ export const AdminMapBuilderPage: React.FC = () => {
   const newNodeCameraRef = useRef<HTMLInputElement>(null);
   const inspectorPhotoRef = useRef<HTMLInputElement>(null);
   const inspectorCameraRef = useRef<HTMLInputElement>(null);
+  const inspectorStitchRef = useRef<HTMLInputElement>(null);
+  const photoStampInputRef = useRef<HTMLInputElement>(null);
+  const newPinFormRef = useRef<HTMLDivElement>(null);
 
   const [venue, setVenue] = useState<VenueDetail | null>(null);
   const [graph, setGraph] = useState<Graph | null>(null);
+  const [dataset, setDataset] = useState<DatasetResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -123,10 +205,65 @@ export const AdminMapBuilderPage: React.FC = () => {
   const [selectedLevel, setSelectedLevel] = useState<number>(0);
 
   // Editor Canvas Mode
-  const [editorMode, setEditorMode] = useState<'select' | 'add_node' | 'connect'>('select');
+  const [editorMode, setEditorMode] = useState<'select' | 'add_node' | 'draw_corridor' | 'connect'>('select');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [connectFromNodeId, setConnectFromNodeId] = useState<string | null>(null);
+  const [corridorChainNodeId, setCorridorChainNodeId] = useState<string | null>(null);
+
+  // Undo History Stack (Ctrl+Z)
+  const [undoStack, setUndoStack] = useState<UndoAction[]>([]);
+
+  // Visual Map Overlays & Precision Aids
+  const [showCoverageHeatmap, setShowCoverageHeatmap] = useState(false);
+  const [showGridOverlay, setShowGridOverlay] = useState(false);
+  const [showEdgeDistances, setShowEdgeDistances] = useState(true);
+  const [gridStep, setGridStep] = useState<number>(2);
+  const [autoHdrRescue, setAutoHdrRescue] = useState(true);
+  const [pinSearchQuery, setPinSearchQuery] = useState('');
+
+  // Live Route Simulator inside Map Builder
+  const [showRouteTester, setShowRouteTester] = useState(false);
+  const [testRouteFrom, setTestRouteFrom] = useState('');
+  const [testRouteTo, setTestRouteTo] = useState('');
+  const [testRouteProfile, setTestRouteProfile] = useState<RouteProfile>('walk');
+  const [testedRoute, setTestedRoute] = useState<Route | null>(null);
+  const [testingRoute, setTestingRoute] = useState(false);
+
+  // Blueprint Alignment & Calibration Studio
+  const [showBlueprintCalibrator, setShowBlueprintCalibrator] = useState(false);
+
+  // Batch Wing / Corridor & Room Row Generator
+  const [showBatchGenerator, setShowBatchGenerator] = useState(false);
+  const [batchPrefix, setBatchPrefix] = useState('Room');
+  const [batchStartNum, setBatchStartNum] = useState('101');
+  const [batchCount, setBatchCount] = useState('5');
+  const [batchStepNum, setBatchStepNum] = useState('1');
+  const [batchSpacingM, setBatchSpacingM] = useState('10');
+  const [batchLayout, setBatchLayout] = useState<'horizontal' | 'vertical' | 'double_corridor'>(
+    'double_corridor',
+  );
+  const [batchIncludeCorridor, setBatchIncludeCorridor] = useState(true);
+
+  // Sequential Photo-Pin Stamper ("Click on Floorplan to Stamp Queued Room Photos!")
+  const [photoStampQueue, setPhotoStampQueue] = useState<QueuedPhotoStamp[]>([]);
+  const [preparingPhotoStamps, setPreparingPhotoStamps] = useState(false);
+
+  // Smart Modals accessible directly in Map Builder
+  const [smartSortModalOpen, setSmartSortModalOpen] = useState(false);
+  const [walkVideoModalOpen, setWalkVideoModalOpen] = useState(false);
+  const [hotspotRoom, setHotspotRoom] = useState<DatasetNode | null>(null);
+  const [blueprintOcrModalOpen, setBlueprintOcrModalOpen] = useState(false);
+  const [copyFloorModalOpen, setCopyFloorModalOpen] = useState(false);
+  const [studioPhotoTarget, setStudioPhotoTarget] = useState<{
+    photoId: string;
+    nodeId: string;
+    roomName: string;
+    photoUrl: string;
+    ocrText?: string;
+  } | null>(null);
+  const [healthModalOpen, setHealthModalOpen] = useState(false);
+  const [fixingHealthId, setFixingHealthId] = useState<string | null>(null);
 
   // Edge Connector Settings
   const [edgeKind, setEdgeKind] = useState<EdgeKind>('walk');
@@ -141,19 +278,33 @@ export const AdminMapBuilderPage: React.FC = () => {
   const [newNodeCategory, setNewNodeCategory] = useState('general');
   const [newNodeKeywords, setNewNodeKeywords] = useState('');
   const [newNodeIsPlace, setNewNodeIsPlace] = useState(true);
-  const [newNodeFiles, setNewNodeFiles] = useState<File[]>([]);
+  const [newNodeFiles, setNewNodeFiles] = useState<{ file: File; preview: string; isVid: boolean }[]>([]);
+  const [stitchNewNode360, setStitchNewNode360] = useState(false);
   const [newNodeHeading, setNewNodeHeading] = useState('');
   const [creatingNode, setCreatingNode] = useState(false);
 
-  // Selected Node Edit Form
+  // Selected Node Edit Form (including exact X/Y & Floor reassignment + Photo Gallery!)
   const [editName, setEditName] = useState('');
   const [editKind, setEditKind] = useState('room');
   const [editCategory, setEditCategory] = useState('');
   const [editKeywords, setEditKeywords] = useState('');
   const [editIsPlace, setEditIsPlace] = useState(true);
+  const [editX, setEditX] = useState('0');
+  const [editY, setEditY] = useState('0');
+  const [editFloorId, setEditFloorId] = useState('');
   const [savingNode, setSavingNode] = useState(false);
   const [inspectorHeading, setInspectorHeading] = useState('');
   const [uploadingPhotos, setUploadingPhotos] = useState(false);
+  const [uploadProgressText, setUploadProgressText] = useState<string | null>(null);
+  const [inspectorPanoYaw, setInspectorPanoYaw] = useState(50);
+  const inspectorDragRef = useRef<{ startX: number; initYaw: number } | null>(null);
+
+  // Selected Edge Edit Form
+  const [edgeDistDraft, setEdgeDistDraft] = useState<string>('');
+  const [edgeDistUnit, setEdgeDistUnit] = useState<'meters' | 'steps'>('meters');
+  const [editEdgeKind, setEditEdgeKind] = useState<EdgeKind>('walk');
+  const [editEdgeAccessible, setEditEdgeAccessible] = useState<boolean>(true);
+  const [editEdgeStretcher, setEditEdgeStretcher] = useState<boolean>(true);
 
   // Add / Edit Building & Add Floor Modals
   const [showAddBuilding, setShowAddBuilding] = useState(false);
@@ -177,17 +328,15 @@ export const AdminMapBuilderPage: React.FC = () => {
   const [camera360Open, setCamera360Open] = useState(false);
   const [mobileMapToolsOpen, setMobileMapToolsOpen] = useState(false);
 
-  // 2-Point Map Scale Calibration & Direct Edge Distance Edit
+  // 2-Point Map Scale Calibration
   const [showScaleCalibrator, setShowScaleCalibrator] = useState(false);
   const [calNodeA, setCalNodeA] = useState<string>('');
   const [calNodeB, setCalNodeB] = useState<string>('');
   const [calValue, setCalValue] = useState<string>('20');
   const [calUnit, setCalUnit] = useState<'meters' | 'steps'>('meters');
   const [calScope, setCalScope] = useState<'floor' | 'all'>('all');
-  const [edgeDistDraft, setEdgeDistDraft] = useState<string>('');
-  const [edgeDistUnit, setEdgeDistUnit] = useState<'meters' | 'steps'>('meters');
 
-  // Touch-First Drag & Drop Studio State (Palette, Grid Snap, Auto-Link, Quick Rename)
+  // Touch-First Drag & Drop Studio State
   const [snapToGrid, setSnapToGrid] = useState(true);
   const [autoLinkDropped, setAutoLinkDropped] = useState(true);
   const [activeStampKind, setActiveStampKind] = useState<string | null>(null);
@@ -195,17 +344,24 @@ export const AdminMapBuilderPage: React.FC = () => {
     kind: string;
     label: string;
     emoji: string;
+    startX: number;
+    startY: number;
     clientX: number;
     clientY: number;
     moved: boolean;
   } | null>(null);
+  const touchDragSuppressClickRef = useRef<number>(0);
   const [quickRenameOpen, setQuickRenameOpen] = useState(false);
   const [quickRenameValue, setQuickRenameValue] = useState('');
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 3500);
-  };
+    window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3800);
+  }, []);
+
+  const pushUndo = useCallback((action: UndoAction) => {
+    setUndoStack((prev) => [action, ...prev].slice(0, 20));
+  }, []);
 
   const loadMapBundle = useCallback(
     async (silent = false) => {
@@ -216,12 +372,14 @@ export const AdminMapBuilderPage: React.FC = () => {
       if (!silent) setLoading(true);
       setError(null);
       try {
-        const [v, g] = await Promise.all([
+        const [v, g, ds] = await Promise.all([
           getVenue(selectedSlug),
           getVenueGraph(selectedSlug),
+          getAdminDataset(selectedSlug),
         ]);
         setVenue(v);
         setGraph(g);
+        setDataset(ds);
         if (v.buildings.length > 0) {
           setSelectedBuildingId((prev) =>
             prev && v.buildings.some((b) => b.id === prev) ? prev : v.buildings[0].id,
@@ -246,6 +404,37 @@ export const AdminMapBuilderPage: React.FC = () => {
     void loadMapBundle();
   }, [loadMapBundle]);
 
+  // Honor deep-link `?node=<id>` from Dataset Studio Room Cards!
+  useEffect(() => {
+    const deepNodeId = searchParams.get('node');
+    if (!deepNodeId || !graph || !venue) return;
+    const found = graph.nodes.find((n) => n.id === deepNodeId);
+    if (found) {
+      setSelectedNodeId(found.id);
+      setSelectedLevel(found.level);
+      if (found.building_id && venue.buildings.some((b) => b.id === found.building_id)) {
+        setSelectedBuildingId(found.building_id);
+      }
+      setEditorMode('select');
+      const next = new URLSearchParams(searchParams);
+      next.delete('node');
+      setSearchParams(next, { replace: true });
+    }
+  }, [graph, venue, searchParams, setSearchParams]);
+
+  // Clean up object URLs on unmount
+  useEffect(() => {
+    return () => {
+      newNodeFiles.forEach((f) => {
+        if (f.preview) URL.revokeObjectURL(f.preview);
+      });
+      photoStampQueue.forEach((q) => {
+        if (q.previewUrl) URL.revokeObjectURL(q.previewUrl);
+      });
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const activeBuilding = useMemo(
     () =>
       venue?.buildings.find((b) => b.id === selectedBuildingId) ??
@@ -267,21 +456,78 @@ export const AdminMapBuilderPage: React.FC = () => {
     if (!activeBuilding) return null;
     return (
       activeBuilding.floors.find((f) => f.level === selectedLevel) ??
-      venue?.buildings.flatMap((b) => b.floors).find((f) => f.level === selectedLevel) ??
       activeBuilding.floors[0] ??
       null
     );
-  }, [activeBuilding, venue, selectedLevel]);
+  }, [activeBuilding, selectedLevel]);
+
+  const allVenueFloors = useMemo(() => {
+    if (!venue) return [];
+    const list: {
+      buildingId: string;
+      buildingName: string;
+      floorId: string;
+      level: number;
+      label: string;
+      hasBlueprint: boolean;
+    }[] = [];
+    for (const b of venue.buildings) {
+      for (const f of b.floors.slice().sort((a, c) => a.level - c.level)) {
+        list.push({
+          buildingId: b.id,
+          buildingName: b.name,
+          floorId: f.id,
+          level: f.level,
+          hasBlueprint: Boolean(f.blueprint_url),
+          label:
+            venue.buildings.length > 1
+              ? `${b.name} · ${formatLevel(f.level, f.name)}`
+              : formatLevel(f.level, f.name),
+        });
+      }
+    }
+    return list;
+  }, [venue]);
+
+  // Ensure a floor exists on `activeBuilding` for `selectedLevel` before placing pins!
+  const ensureTargetFloorOnActiveBuilding = useCallback(async () => {
+    if (!selectedSlug || !activeBuilding) return null;
+    const match = activeBuilding.floors.find((f) => f.level === selectedLevel);
+    if (match) return { building: activeBuilding, floor: match };
+    const createdFloor = await createAdminFloor(selectedSlug, {
+      building_id: activeBuilding.id,
+      level: selectedLevel,
+      name: formatLevel(selectedLevel),
+    });
+    return { building: activeBuilding, floor: createdFloor };
+  }, [selectedSlug, activeBuilding, selectedLevel]);
 
   const selectedNode = useMemo(
     () => (selectedNodeId ? graph?.nodes.find((n) => n.id === selectedNodeId) ?? null : null),
     [graph, selectedNodeId],
   );
 
+  const selectedDatasetNode = useMemo(
+    () =>
+      selectedNodeId
+        ? dataset?.nodes.find((dn) => dn.node_id === selectedNodeId) ?? null
+        : null,
+    [dataset, selectedNodeId],
+  );
+
   const selectedEdge = useMemo(
     () => (selectedEdgeId ? graph?.edges.find((e) => e.id === selectedEdgeId) ?? null : null),
     [graph, selectedEdgeId],
   );
+
+  const coverageByNode = useMemo<Record<string, CoverageLevel> | undefined>(() => {
+    if (!showCoverageHeatmap || !dataset) return undefined;
+    const map: Record<string, CoverageLevel> = {};
+    for (const dn of dataset.nodes) {
+      map[dn.node_id] = dn.coverage;
+    }
+    return map;
+  }, [showCoverageHeatmap, dataset]);
 
   // Sync edit form whenever selectedNode changes
   useEffect(() => {
@@ -291,14 +537,240 @@ export const AdminMapBuilderPage: React.FC = () => {
     setEditCategory(selectedNode.category || '');
     setEditKeywords(selectedNode.keywords || '');
     setEditIsPlace(selectedNode.is_place);
+    setEditX(String(Math.round(selectedNode.x * 10) / 10));
+    setEditY(String(Math.round(selectedNode.y * 10) / 10));
+    setEditFloorId(selectedNode.floor_id || '');
   }, [selectedNode]);
 
-  // Sync edge distance draft whenever selectedEdge changes
+  // Sync edge edit form whenever selectedEdge changes
   useEffect(() => {
     if (!selectedEdge) return;
     setEdgeDistUnit('meters');
     setEdgeDistDraft(String(Math.round(selectedEdge.distance * 10) / 10));
+    setEditEdgeKind(selectedEdge.kind);
+    setEditEdgeAccessible(selectedEdge.accessible);
+    setEditEdgeStretcher(selectedEdge.stretcher_ok ?? selectedEdge.accessible);
   }, [selectedEdge]);
+
+  // Undo last action handler + Ctrl+Z keyboard shortcut
+  const handleUndoLastAction = useCallback(async () => {
+    if (!selectedSlug || undoStack.length === 0 || busyAction) return;
+    const [top, ...rest] = undoStack;
+    setUndoStack(rest);
+    setBusyAction(true);
+    try {
+      if (top.type === 'move_node') {
+        await updateAdminNode(top.nodeId, { x: top.prevX, y: top.prevY });
+      } else if (top.type === 'create_node') {
+        await deleteAdminNode(top.nodeId);
+        if (selectedNodeId === top.nodeId) setSelectedNodeId(null);
+      } else if (top.type === 'create_edge') {
+        await deleteAdminEdge(top.edgeId);
+        if (selectedEdgeId === top.edgeId) setSelectedEdgeId(null);
+      }
+      await loadMapBundle(true);
+      await refreshVenues();
+      showToast(`Undid: ${top.label}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not undo action.');
+    } finally {
+      setBusyAction(false);
+    }
+  }, [selectedSlug, undoStack, busyAction, selectedNodeId, selectedEdgeId, loadMapBundle, refreshVenues, showToast]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isInput =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey && !isInput) {
+        if (undoStack.length > 0) {
+          e.preventDefault();
+          void handleUndoLastAction();
+        }
+      }
+      if (e.key === 'Escape' && !isInput) {
+        setActiveStampKind(null);
+        setConnectFromNodeId(null);
+        setCorridorChainNodeId(null);
+        setPendingCoords(null);
+        setEditorMode((cur) => (cur === 'draw_corridor' ? 'select' : cur));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [undoStack.length, handleUndoLastAction]);
+
+  // Helper: Pre-process files through optional Smart HDR Rescue & multi-photo 360° stitch
+  const prepareFilesForUpload = useCallback(
+    async (
+      rawFiles: File[],
+      roomLabel: string,
+      stitch360 = false,
+      onStage?: (txt: string) => void,
+    ): Promise<{ files: File[]; rescuedCount: number }> => {
+      let rescuedCount = 0;
+      const checked: File[] = [];
+      for (const f of rawFiles) {
+        if (autoHdrRescue && isImageFile(f) && !stitch360) {
+          onStage?.(`Checking exposure & clarity (${f.name})...`);
+          const q = await analyzeImageQualityGate(f);
+          if (!q.passed && q.canAutoFix) {
+            onStage?.(`Auto-fixing dark/glare lighting (${f.name})...`);
+            checked.push(await applySmartHdrRescue(f));
+            rescuedCount++;
+            continue;
+          }
+        }
+        checked.push(f);
+      }
+      if (stitch360 && checked.filter(isImageFile).length >= 2) {
+        const cleanStem = roomLabel.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24) || 'room';
+        const pano = await stitchMultiplePhotosTo360(checked, cleanStem, (_pct, st) =>
+          onStage?.(st),
+        );
+        return { files: [pano.file], rescuedCount };
+      }
+      return { files: checked, rescuedCount };
+    },
+    [autoHdrRescue],
+  );
+
+  // Upload files directly to any node (used by Selected Pin Inspector, Drag-Drop onto Pin, Ctrl+V Paste, and 360° Camera!)
+  const uploadFilesToTargetNode = useCallback(
+    async (targetNode: GNode, incomingFiles: File[], stitch360 = false) => {
+      if (!selectedSlug || incomingFiles.length === 0) return;
+      const valid = incomingFiles.filter((f) => isImageFile(f) || isVideoFile(f));
+      if (valid.length === 0) {
+        showToast('Please select valid image or video files.');
+        return;
+      }
+
+      setUploadingPhotos(true);
+      setUploadProgressText(stitch360 ? 'Stitching 360° panorama...' : 'Optimizing & indexing...');
+      try {
+        const { files: readyFiles, rescuedCount } = await prepareFilesForUpload(
+          valid,
+          targetNode.name,
+          stitch360,
+          (st) => setUploadProgressText(st),
+        );
+        const parsedHeading = inspectorHeading !== '' ? Number(inspectorHeading) : null;
+        const res = await uploadAdminPhotos(
+          selectedSlug,
+          targetNode.id,
+          readyFiles,
+          parsedHeading,
+          true,
+          (_pct, stage) => setUploadProgressText(stage),
+        );
+        await loadMapBundle(true);
+        await refreshVenues();
+        setSelectedNodeId(targetNode.id);
+        if (res.accepted.length > 0) {
+          showToast(
+            `Saved ${res.accepted.length} ${
+              stitch360 || res.accepted[0]?.media_type === 'video' ? '360° panorama' : 'photo'
+            }${res.accepted.length > 1 ? 's' : ''} to ${targetNode.name}${
+              rescuedCount > 0 ? ` (✨ HDR-rescued ${rescuedCount})` : '!'
+            }`,
+          );
+        } else if (res.rejected.length > 0) {
+          showToast(`Upload rejected: ${res.rejected[0].reason}`);
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Photo upload failed.');
+      } finally {
+        setUploadingPhotos(false);
+        setUploadProgressText(null);
+      }
+    },
+    [selectedSlug, inspectorHeading, prepareFilesForUpload, loadMapBundle, refreshVenues, showToast],
+  );
+
+  // Global Clipboard Image Paste (`Ctrl+V` / `Cmd+V`) right inside Map Builder!
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      const pastedFiles: File[] = [];
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.type.startsWith('image/')) {
+          const f = item.getAsFile();
+          if (f) {
+            const ext = f.type.includes('png') ? 'png' : f.type.includes('webp') ? 'webp' : 'jpg';
+            pastedFiles.push(
+              new File([f], `pasted_${Date.now().toString().slice(-5)}.${ext}`, { type: f.type }),
+            );
+          }
+        }
+      }
+      if (pastedFiles.length === 0) return;
+      e.preventDefault();
+      if (editorMode === 'add_node' && pendingCoords) {
+        const mapped = pastedFiles.map((f) => ({
+          file: f,
+          preview: URL.createObjectURL(f),
+          isVid: false,
+        }));
+        setNewNodeFiles((prev) => [...prev, ...mapped]);
+        showToast(`Pasted ${pastedFiles.length} image(s) into New Pin drawer!`);
+      } else if (selectedNode) {
+        void uploadFilesToTargetNode(selectedNode, pastedFiles, false);
+      } else {
+        showToast('Select a room pin (or click a spot in Custom Pin mode) first to paste an image.');
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [editorMode, pendingCoords, selectedNode, uploadFilesToTargetNode, showToast]);
+
+  // Helper: Connect a newly dropped pin to the nearest existing pin on the same floor
+  const autoConnectPinToNearestOnFloor = useCallback(
+    async (created: GNode, currentNodes: GNode[]): Promise<GEdge | null> => {
+      if (!selectedSlug) return null;
+      const sameFloorOthers = currentNodes.filter(
+        (n) =>
+          n.level === created.level &&
+          n.id !== created.id &&
+          (!n.building_id || n.building_id === created.building_id),
+      );
+      if (sameFloorOthers.length === 0) return null;
+      const hubs = sameFloorOthers.filter(
+        (n) => !n.is_place || ['corridor', 'entrance', 'lift', 'stairs'].includes(n.kind.toLowerCase()),
+      );
+      const pool = hubs.length > 0 && created.is_place ? hubs : sameFloorOthers;
+      let nearest = pool[0];
+      let bestD = Math.hypot(nearest.x - created.x, nearest.y - created.y);
+      for (const cand of pool.slice(1)) {
+        const d = Math.hypot(cand.x - created.x, cand.y - created.y);
+        if (d < bestD) {
+          bestD = d;
+          nearest = cand;
+        }
+      }
+      return createAdminEdge(selectedSlug, {
+        source: created.id,
+        target: nearest.id,
+        kind: created.kind === 'corridor' ? 'walk' : 'door',
+        accessible: true,
+        stretcher_ok: true,
+      });
+    },
+    [selectedSlug],
+  );
 
   // Default calibration anchor pins for current floor
   const floorNodesForCalibration = useMemo(
@@ -316,6 +788,47 @@ export const AdminMapBuilderPage: React.FC = () => {
       if (other) setCalNodeB(other.id);
     }
   }, [floorNodesForCalibration, calNodeA, calNodeB]);
+
+  // Default route tester endpoints
+  useEffect(() => {
+    if (!graph || graph.nodes.length < 2) return;
+    if (!testRouteFrom || !graph.nodes.some((n) => n.id === testRouteFrom)) {
+      const ent =
+        graph.nodes.find((n) => n.id === venue?.entrance_node_id) ?? graph.nodes[0];
+      setTestRouteFrom(ent.id);
+    }
+    if (
+      !testRouteTo ||
+      !graph.nodes.some((n) => n.id === testRouteTo) ||
+      testRouteTo === testRouteFrom
+    ) {
+      const dest =
+        graph.nodes.find((n) => n.id !== testRouteFrom && n.is_place) ??
+        graph.nodes.find((n) => n.id !== testRouteFrom);
+      if (dest) setTestRouteTo(dest.id);
+    }
+  }, [graph, venue?.entrance_node_id, testRouteFrom, testRouteTo]);
+
+  const handleRunRouteTest = async () => {
+    if (!selectedSlug || !testRouteFrom || !testRouteTo || testRouteFrom === testRouteTo) return;
+    setTestingRoute(true);
+    try {
+      const r = await computeRoute(selectedSlug, testRouteFrom, testRouteTo, testRouteProfile);
+      setTestedRoute(r);
+      showToast(
+        `Route verified: ${Math.round(r.distance_m)}m · ${formatEta(r.eta_s)} (${r.path.length} hops)`,
+      );
+    } catch (err) {
+      setTestedRoute(null);
+      showToast(
+        err instanceof Error
+          ? `Route gap detected: ${err.message} (Tip: click Auto-Connect)`
+          : 'No connected path between those 2 spots yet.',
+      );
+    } finally {
+      setTestingRoute(false);
+    }
+  };
 
   const currentCalibrationPairMeters = useMemo(() => {
     if (!graph || !calNodeA || !calNodeB || calNodeA === calNodeB) return 0;
@@ -348,35 +861,40 @@ export const AdminMapBuilderPage: React.FC = () => {
         multiplier,
         calScope === 'floor' ? selectedLevel : 'all',
       );
-      const g = await getVenueGraph(venue.slug);
-      setGraph(g);
+      await loadMapBundle(true);
       showToast(
         `Calibrated ${res.updatedEdges} path${res.updatedEdges === 1 ? '' : 's'} (${multiplier.toFixed(2)}× scale → ${Math.round(targetMeters * 10) / 10}m)!`,
       );
       setShowScaleCalibrator(false);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Scale calibration failed.');
+      showToast(err instanceof Error ? err.message : 'Scale calibration failed.');
     } finally {
       setBusyAction(false);
     }
   };
 
-  const handleSaveSelectedEdgeDistance = async (e: React.FormEvent) => {
+  const handleSaveSelectedEdge = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!venue || !selectedEdge) return;
     const raw = Number(edgeDistDraft);
     if (!Number.isFinite(raw) || raw <= 0) return;
-    const meters = edgeDistUnit === 'steps' ? raw * 0.72 : raw;
+    const meters = Math.round((edgeDistUnit === 'steps' ? raw * 0.72 : raw) * 10) / 10;
     setBusyAction(true);
     try {
-      const res = await updateAdminEdgeDistance(selectedEdge.id, meters);
-      const g = await getVenueGraph(venue.slug);
-      setGraph(g);
+      await updateAdminEdge(selectedEdge.id, {
+        kind: editEdgeKind,
+        distance: meters,
+        accessible: editEdgeKind === 'stairs' ? false : editEdgeAccessible,
+        stretcher_ok:
+          editEdgeKind === 'stairs' || !editEdgeAccessible ? false : editEdgeStretcher,
+      });
+      await updateAdminEdgeDistance(selectedEdge.id, meters);
+      await loadMapBundle(true);
       showToast(
-        `Updated path distance to ${res.distance} m (~${estimateWalkSteps(res.distance)} steps)`,
+        `Updated path (${editEdgeKind}, ${meters}m · ~${estimateWalkSteps(meters)} steps)!`,
       );
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to update path distance.');
+      showToast(err instanceof Error ? err.message : 'Failed to update path.');
     } finally {
       setBusyAction(false);
     }
@@ -384,79 +902,518 @@ export const AdminMapBuilderPage: React.FC = () => {
 
   // Instant 1-Tap or Drag-and-Drop Room / Facility Stamp Creator
   const handleInstantDropStamp = async (kind: string, targetX?: number, targetY?: number) => {
-    if (!selectedSlug || !activeBuilding || !activeFloor || !graph) return;
+    if (!selectedSlug || !activeBuilding || !graph) return;
     const preset = QUICK_STAMP_PALETTE.find((s) => s.kind === kind) ?? QUICK_STAMP_PALETTE[0];
     const sameKindCount =
-      graph.nodes.filter((n) => n.kind === preset.kind && n.level === activeFloor.level).length + 1;
+      graph.nodes.filter((n) => n.kind === preset.kind && n.level === selectedLevel).length + 1;
     const autoName =
       preset.kind === 'room'
-        ? `${preset.prefix} ${Math.max(1, activeFloor.level + 1)}0${sameKindCount}`
+        ? `${preset.prefix} ${Math.max(1, selectedLevel + 1)}0${sameKindCount}`
         : `${preset.prefix} ${sameKindCount}`;
 
-    // If tapped (no drop coordinates), place neatly in an unoccupied grid slot inside the active building
     let dropX = targetX;
     let dropY = targetY;
     if (dropX === undefined || dropY === undefined) {
-      const floorCount = graph.nodes.filter((n) => n.level === activeFloor.level).length;
+      const floorCount = graph.nodes.filter((n) => n.level === selectedLevel).length;
       const cols = Math.max(2, Math.floor((activeBuilding.w - 10) / 10));
       const col = floorCount % cols;
       const row = Math.floor(floorCount / cols);
-      dropX = Math.round((activeBuilding.x + 8 + col * 10) / 2) * 2;
-      dropY = Math.round((activeBuilding.y + 8 + (row % 4) * 8) / 2) * 2;
+      dropX = Math.round((activeBuilding.x + 8 + col * 10) / gridStep) * gridStep;
+      dropY = Math.round((activeBuilding.y + 8 + (row % 4) * 8) / gridStep) * gridStep;
     }
 
     setBusyAction(true);
     try {
+      const ensured = await ensureTargetFloorOnActiveBuilding();
+      if (!ensured) return;
       const created = await createAdminNode(selectedSlug, {
-        building_id: activeBuilding.id,
-        floor_id: activeFloor.id,
+        building_id: ensured.building.id,
+        floor_id: ensured.floor.id,
         name: autoName,
         kind: preset.kind,
         category: preset.category,
         x: dropX,
         y: dropY,
         is_place: preset.isPlace,
+        auto_connect: false,
       });
+      pushUndo({ type: 'create_node', nodeId: created.id, label: `Drop ${created.name}` });
 
-      // Auto-link to nearest existing pin on the same floor so routes work immediately!
       if (autoLinkDropped) {
-        const sameFloorOthers = graph.nodes.filter(
-          (n) => n.level === activeFloor.level && n.id !== created.id,
-        );
-        if (sameFloorOthers.length > 0) {
-          let nearest = sameFloorOthers[0];
-          let bestD = Math.hypot(nearest.x - created.x, nearest.y - created.y);
-          for (const cand of sameFloorOthers.slice(1)) {
-            const d = Math.hypot(cand.x - created.x, cand.y - created.y);
-            if (d < bestD) {
-              bestD = d;
-              nearest = cand;
-            }
-          }
-          await createAdminEdge(selectedSlug, {
-            source: created.id,
-            target: nearest.id,
-            kind: preset.kind === 'corridor' ? 'walk' : 'door',
-            accessible: true,
-            stretcher_ok: true,
-          });
-        }
+        await autoConnectPinToNearestOnFloor(created, graph.nodes);
       }
 
-      const [v, g] = await Promise.all([
-        getVenue(selectedSlug),
-        getVenueGraph(selectedSlug),
-      ]);
-      setVenue(v);
-      setGraph(g);
+      await loadMapBundle(true);
+      await refreshVenues();
+      setEditorMode('select');
       setSelectedNodeId(created.id);
       setQuickRenameValue(created.name);
       setQuickRenameOpen(false);
       showToast(
-        `Dropped ${preset.emoji} ${created.name}${autoLinkDropped ? ' & auto-linked path' : ''}! Drag to reposition.`,
+        `Placed ${preset.emoji} ${created.name}${autoLinkDropped ? ' & linked path' : ''}! Drag to fine-tune.`,
       );
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Could not drop room pin.');
+      showToast(err instanceof Error ? err.message : 'Could not drop room pin.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  // Window-level touch-drag tracker for QUICK_STAMP_PALETTE (lets horizontal swipes scroll the bar, vertical drags drop cleanly onto the map!)
+  useEffect(() => {
+    if (!touchDraggingStamp) return;
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      const t = e.touches[0];
+      const dx = t.clientX - touchDraggingStamp.startX;
+      const dy = t.clientY - touchDraggingStamp.startY;
+      if (!touchDraggingStamp.moved) {
+        if (Math.hypot(dx, dy) < 7) return;
+        // Pure horizontal swipe inside palette bar -> let native scroll run
+        if (Math.abs(dx) > Math.abs(dy) * 1.25 && Math.abs(dy) < 14) {
+          setTouchDraggingStamp(null);
+          return;
+        }
+      }
+      e.preventDefault();
+      setTouchDraggingStamp((prev) =>
+        prev
+          ? {
+              ...prev,
+              clientX: t.clientX,
+              clientY: t.clientY,
+              moved: true,
+            }
+          : null,
+      );
+    };
+
+    const handleTouchEnd = (e: TouchEvent) => {
+      const drag = touchDraggingStamp;
+      setTouchDraggingStamp(null);
+      if (!drag.moved || !e.changedTouches[0]) return;
+      touchDragSuppressClickRef.current = Date.now() + 400;
+      const t = e.changedTouches[0];
+      const canvasEl = document.querySelector('[data-floorplan-canvas="true"]');
+      const svgEl = canvasEl?.querySelector('svg') as SVGSVGElement | null;
+      if (!canvasEl || !svgEl) return;
+      const rect = canvasEl.getBoundingClientRect();
+      if (
+        t.clientX < rect.left ||
+        t.clientX > rect.right ||
+        t.clientY < rect.top ||
+        t.clientY > rect.bottom
+      ) {
+        return;
+      }
+      const pt = svgEl.createSVGPoint();
+      pt.x = t.clientX;
+      pt.y = t.clientY;
+      const ctm = svgEl.getScreenCTM();
+      if (!ctm) return;
+      const world = pt.matrixTransform(ctm.inverse());
+      const step = Math.max(0.5, gridStep || 2);
+      const sx = snapToGrid
+        ? Math.round(world.x / step) * step
+        : Math.round(world.x * 10) / 10;
+      const sy = snapToGrid
+        ? Math.round(world.y / step) * step
+        : Math.round(world.y * 10) / 10;
+      void handleInstantDropStamp(drag.kind, sx, sy);
+    };
+
+    const handleTouchCancel = () => {
+      setTouchDraggingStamp(null);
+    };
+
+    window.addEventListener('touchmove', handleTouchMove, { passive: false });
+    window.addEventListener('touchend', handleTouchEnd);
+    window.addEventListener('touchcancel', handleTouchCancel);
+    return () => {
+      window.removeEventListener('touchmove', handleTouchMove);
+      window.removeEventListener('touchend', handleTouchEnd);
+      window.removeEventListener('touchcancel', handleTouchCancel);
+    };
+  });
+
+  // Drag-and-Drop Image Files directly onto Empty Floorplan Canvas -> Creates Pin(s) + Indexes Photo(s)!
+  const handleDropFilesOnCanvas = async (rawFiles: File[], x: number, y: number) => {
+    if (!selectedSlug || !activeBuilding || !graph) return;
+    const valid = rawFiles.filter((f) => isImageFile(f) || isVideoFile(f));
+    if (valid.length === 0) return;
+
+    setBusyAction(true);
+    try {
+      const ensured = await ensureTargetFloorOnActiveBuilding();
+      if (!ensured) return;
+      let createdCount = 0;
+      let lastCreatedId: string | null = null;
+      const liveNodes = [...graph.nodes];
+
+      for (let i = 0; i < valid.length; i++) {
+        const f = valid[i];
+        let spotName = deriveRoomNameFromFilename(f.name, liveNodes.length + 1);
+        let ocrTokens: string[] = [];
+        if (isImageFile(f)) {
+          try {
+            const ocr = await extractSignboardTextFromImage(f);
+            ocrTokens = ocr.tokens;
+            const numTok = ocr.tokens.find((t) => /^\d{2,4}$/.test(t));
+            if (numTok && /^Room \d+$/i.test(spotName)) {
+              spotName = `Room ${numTok}`;
+            } else if (ocr.tokens[0] && /^Room \d+$/i.test(spotName)) {
+              spotName = `Room ${ocr.tokens[0]}`;
+            }
+          } catch {
+            // Keep filename-derived name
+          }
+        }
+
+        const px = Math.round((x + (i % 4) * 8) * 10) / 10;
+        const py = Math.round((y + Math.floor(i / 4) * 8) * 10) / 10;
+        const created = await createAdminNode(selectedSlug, {
+          building_id: ensured.building.id,
+          floor_id: ensured.floor.id,
+          name: spotName,
+          kind: 'room',
+          category: 'rooms',
+          x: px,
+          y: py,
+          keywords: ocrTokens.join(' '),
+          is_place: true,
+          auto_connect: false,
+        });
+        pushUndo({ type: 'create_node', nodeId: created.id, label: `Photo Pin ${created.name}` });
+        if (autoLinkDropped) {
+          await autoConnectPinToNearestOnFloor(created, liveNodes);
+        }
+        liveNodes.push(created);
+
+        const { files: readyFiles } = await prepareFilesForUpload([f], created.name, false);
+        await uploadAdminPhotos(selectedSlug, created.id, readyFiles, null, true);
+        createdCount++;
+        lastCreatedId = created.id;
+      }
+
+      await loadMapBundle(true);
+      await refreshVenues();
+      if (lastCreatedId) setSelectedNodeId(lastCreatedId);
+      showToast(
+        `Dropped & indexed ${createdCount} photo pin${createdCount === 1 ? '' : 's'} at (${x}m, ${y}m)!`,
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to drop photo pin.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  // Sequential Photo-Pin Stamper Queue: Pick 1..30 photos -> Click exact spots on blueprint to place each!
+  const handleEnqueuePhotoStamps = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const valid = Array.from(fileList)
+      .filter((f) => isImageFile(f) || isVideoFile(f))
+      .slice(0, 30);
+    if (valid.length === 0) return;
+
+    setPreparingPhotoStamps(true);
+    try {
+      const nextQueue: QueuedPhotoStamp[] = [];
+      const startIdx = (graph?.nodes.length ?? 0) + photoStampQueue.length + 1;
+      for (let i = 0; i < valid.length; i++) {
+        const f = valid[i];
+        let suggested = deriveRoomNameFromFilename(f.name, startIdx + i);
+        let ocrHint = '';
+        if (isImageFile(f)) {
+          try {
+            const ocr = await extractSignboardTextFromImage(f);
+            ocrHint = ocr.tokens.slice(0, 4).join(' ');
+            const numTok = ocr.tokens.find((t) => /^\d{2,4}$/.test(t));
+            if (numTok && /^Room \d+$/i.test(suggested)) {
+              suggested = `Room ${numTok}`;
+            } else if (ocr.tokens[0] && /^Room \d+$/i.test(suggested)) {
+              suggested = `Room ${ocr.tokens[0]}`;
+            }
+          } catch {
+            // Ignore OCR fallback error
+          }
+        }
+        nextQueue.push({
+          id: `pstamp-${Date.now()}-${i}`,
+          file: f,
+          previewUrl: isVideoFile(f) ? '' : URL.createObjectURL(f),
+          suggestedName: suggested,
+          kind: 'room',
+          ocrHint,
+        });
+      }
+      setPhotoStampQueue((prev) => [...prev, ...nextQueue]);
+      setActiveStampKind(null);
+      setEditorMode('select');
+      showToast(
+        `Queued ${nextQueue.length} photo(s)! Click each room's exact location on the floorplan to place.`,
+      );
+    } finally {
+      setPreparingPhotoStamps(false);
+    }
+  };
+
+  const handlePlaceNextQueuedPhotoStamp = async (x: number, y: number) => {
+    if (!selectedSlug || !activeBuilding || !graph || photoStampQueue.length === 0) return;
+    const current = photoStampQueue[0];
+    setBusyAction(true);
+    try {
+      const ensured = await ensureTargetFloorOnActiveBuilding();
+      if (!ensured) return;
+      const created = await createAdminNode(selectedSlug, {
+        building_id: ensured.building.id,
+        floor_id: ensured.floor.id,
+        name: current.suggestedName.trim() || 'Room',
+        kind: current.kind,
+        category: current.kind === 'corridor' ? 'transit' : 'rooms',
+        x,
+        y,
+        keywords: current.ocrHint,
+        is_place: current.kind !== 'corridor',
+        auto_connect: false,
+      });
+      pushUndo({ type: 'create_node', nodeId: created.id, label: `Stamp ${created.name}` });
+      if (autoLinkDropped) {
+        await autoConnectPinToNearestOnFloor(created, graph.nodes);
+      }
+      const { files: readyFiles } = await prepareFilesForUpload(
+        [current.file],
+        created.name,
+        false,
+      );
+      await uploadAdminPhotos(selectedSlug, created.id, readyFiles, null, true);
+
+      if (current.previewUrl) URL.revokeObjectURL(current.previewUrl);
+      const remaining = photoStampQueue.slice(1);
+      setPhotoStampQueue(remaining);
+      await loadMapBundle(true);
+      await refreshVenues();
+      setSelectedNodeId(created.id);
+      showToast(
+        remaining.length > 0
+          ? `Mapped "${created.name}" + photo! Click next spot for "${remaining[0].suggestedName}" (${remaining.length} left).`
+          : `All queued photo pins placed & indexed!`,
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not place photo pin.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  // Advanced Batch Corridor & Room Row Generator
+  const handleGenerateBatchWing = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedSlug || !activeBuilding || !graph) return;
+    const count = Math.max(2, Math.min(24, Number(batchCount) || 4));
+    const startN = Number(batchStartNum) || 101;
+    const stepN = Math.max(1, Number(batchStepNum) || 1);
+    const spacing = Math.max(4, Math.min(40, Number(batchSpacingM) || 10));
+    const originX = pendingCoords ? pendingCoords.x : activeBuilding.x + 12;
+    const originY = pendingCoords ? pendingCoords.y : activeBuilding.y + 16;
+
+    setBusyAction(true);
+    try {
+      const ensured = await ensureTargetFloorOnActiveBuilding();
+      if (!ensured) return;
+
+      let roomsMade = 0;
+      const corridorIds: string[] = [];
+
+      if (batchLayout === 'double_corridor') {
+        const pairs = Math.ceil(count / 2);
+        for (let col = 0; col < pairs; col++) {
+          const cx = Math.round((originX + col * spacing) * 10) / 10;
+          const cy = Math.round((originY + 8) * 10) / 10;
+          let hubId: string | null = null;
+          if (batchIncludeCorridor) {
+            const hub = await createAdminNode(selectedSlug, {
+              building_id: ensured.building.id,
+              floor_id: ensured.floor.id,
+              name: `Corridor ${startN + col * 2}`,
+              kind: 'corridor',
+              category: 'transit',
+              x: cx,
+              y: cy,
+              is_place: false,
+              auto_connect: false,
+            });
+            hubId = hub.id;
+            if (corridorIds.length > 0) {
+              await createAdminEdge(selectedSlug, {
+                source: corridorIds[corridorIds.length - 1],
+                target: hub.id,
+                kind: 'walk',
+                accessible: true,
+                stretcher_ok: true,
+              });
+            } else if (autoLinkDropped && graph.nodes.length > 0) {
+              await autoConnectPinToNearestOnFloor(hub, graph.nodes);
+            }
+            corridorIds.push(hub.id);
+          }
+
+          // Top side room
+          if (roomsMade < count) {
+            const rNum = startN + roomsMade * stepN;
+            const topRoom = await createAdminNode(selectedSlug, {
+              building_id: ensured.building.id,
+              floor_id: ensured.floor.id,
+              name: `${batchPrefix.trim() || 'Room'} ${rNum}`,
+              kind: 'room',
+              category: 'rooms',
+              x: cx,
+              y: Math.round(originY * 10) / 10,
+              keywords: String(rNum),
+              is_place: true,
+              auto_connect: false,
+            });
+            roomsMade++;
+            if (hubId) {
+              await createAdminEdge(selectedSlug, {
+                source: hubId,
+                target: topRoom.id,
+                kind: 'door',
+                accessible: true,
+                stretcher_ok: true,
+              });
+            }
+          }
+
+          // Bottom side room
+          if (roomsMade < count) {
+            const rNum = startN + roomsMade * stepN;
+            const botRoom = await createAdminNode(selectedSlug, {
+              building_id: ensured.building.id,
+              floor_id: ensured.floor.id,
+              name: `${batchPrefix.trim() || 'Room'} ${rNum}`,
+              kind: 'room',
+              category: 'rooms',
+              x: cx,
+              y: Math.round((originY + 16) * 10) / 10,
+              keywords: String(rNum),
+              is_place: true,
+              auto_connect: false,
+            });
+            roomsMade++;
+            if (hubId) {
+              await createAdminEdge(selectedSlug, {
+                source: hubId,
+                target: botRoom.id,
+                kind: 'door',
+                accessible: true,
+                stretcher_ok: true,
+              });
+            }
+          }
+        }
+      } else {
+        const isHoriz = batchLayout === 'horizontal';
+        let prevRoomId: string | null = null;
+        for (let i = 0; i < count; i++) {
+          const rNum = startN + i * stepN;
+          const rx = Math.round((isHoriz ? originX + i * spacing : originX) * 10) / 10;
+          const ry = Math.round((isHoriz ? originY : originY + i * spacing) * 10) / 10;
+          const rm = await createAdminNode(selectedSlug, {
+            building_id: ensured.building.id,
+            floor_id: ensured.floor.id,
+            name: `${batchPrefix.trim() || 'Room'} ${rNum}`,
+            kind: 'room',
+            category: 'rooms',
+            x: rx,
+            y: ry,
+            keywords: String(rNum),
+            is_place: true,
+            auto_connect: false,
+          });
+          roomsMade++;
+
+          if (batchIncludeCorridor) {
+            const hx = isHoriz ? rx : Math.round((rx + 8) * 10) / 10;
+            const hy = isHoriz ? Math.round((ry + 8) * 10) / 10 : ry;
+            const hub = await createAdminNode(selectedSlug, {
+              building_id: ensured.building.id,
+              floor_id: ensured.floor.id,
+              name: `Corridor ${rNum}`,
+              kind: 'corridor',
+              category: 'transit',
+              x: hx,
+              y: hy,
+              is_place: false,
+              auto_connect: false,
+            });
+            await createAdminEdge(selectedSlug, {
+              source: hub.id,
+              target: rm.id,
+              kind: 'door',
+              accessible: true,
+              stretcher_ok: true,
+            });
+            if (corridorIds.length > 0) {
+              await createAdminEdge(selectedSlug, {
+                source: corridorIds[corridorIds.length - 1],
+                target: hub.id,
+                kind: 'walk',
+                accessible: true,
+                stretcher_ok: true,
+              });
+            } else if (autoLinkDropped && graph.nodes.length > 0) {
+              await autoConnectPinToNearestOnFloor(hub, graph.nodes);
+            }
+            corridorIds.push(hub.id);
+          } else if (prevRoomId) {
+            await createAdminEdge(selectedSlug, {
+              source: prevRoomId,
+              target: rm.id,
+              kind: 'walk',
+              accessible: true,
+              stretcher_ok: true,
+            });
+          } else if (autoLinkDropped && graph.nodes.length > 0) {
+            await autoConnectPinToNearestOnFloor(rm, graph.nodes);
+          }
+          prevRoomId = rm.id;
+        }
+      }
+
+      // Auto-expand building footprint if generated wing extends beyond right/bottom wall
+      const neededW =
+        batchLayout === 'vertical'
+          ? activeBuilding.w
+          : Math.max(
+              activeBuilding.w,
+              originX -
+                activeBuilding.x +
+                (batchLayout === 'double_corridor' ? Math.ceil(count / 2) : count) * spacing +
+                10,
+            );
+      const neededD =
+        batchLayout === 'vertical'
+          ? Math.max(activeBuilding.d, originY - activeBuilding.y + count * spacing + 10)
+          : Math.max(activeBuilding.d, originY - activeBuilding.y + 26);
+      if (neededW > activeBuilding.w || neededD > activeBuilding.d) {
+        await updateAdminBuilding(activeBuilding.id, {
+          w: Math.round(neededW),
+          d: Math.round(neededD),
+        });
+      }
+
+      await loadMapBundle(true);
+      await refreshVenues();
+      setShowBatchGenerator(false);
+      showToast(
+        `Generated ${roomsMade} aligned rooms${
+          batchIncludeCorridor ? ' + connected corridor spine' : ''
+        }!`,
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Batch wing generation failed.');
     } finally {
       setBusyAction(false);
     }
@@ -481,22 +1438,17 @@ export const AdminMapBuilderPage: React.FC = () => {
         initial_level: selectedLevel,
         initial_floor_name: formatLevel(selectedLevel),
       });
-      const [v, g] = await Promise.all([
-        getVenue(selectedSlug),
-        getVenueGraph(selectedSlug),
-      ]);
-      setVenue(v);
-      setGraph(g);
+      await loadMapBundle(true);
       setSelectedBuildingId(created.id);
       showToast(`Added ${created.name}! Grab its title bar to drag or corner knob ↘ to resize.`);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Could not add building block.');
+      showToast(err instanceof Error ? err.message : 'Could not add building block.');
     } finally {
       setBusyAction(false);
     }
   };
 
-  // Move entire building + all rooms inside it together when dragged on canvas!
+  // Move entire building + all rooms belonging to it together when dragged on canvas!
   const handleBuildingDragEnd = async (
     buildingId: string,
     nextX: number,
@@ -504,12 +1456,13 @@ export const AdminMapBuilderPage: React.FC = () => {
     dx: number,
     dy: number,
   ) => {
-    if (!selectedSlug || !graph) return;
+    if (!selectedSlug || !graph || !venue) return;
     setBusyAction(true);
     try {
       await updateAdminBuilding(buildingId, { x: nextX, y: nextY });
+      const singleBuilding = venue.buildings.length <= 1;
       const affectedNodes = graph.nodes.filter(
-        (n) => !n.building_id || n.building_id === buildingId,
+        (n) => n.building_id === buildingId || (singleBuilding && !n.building_id),
       );
       await Promise.all(
         affectedNodes.map((nd) =>
@@ -519,15 +1472,12 @@ export const AdminMapBuilderPage: React.FC = () => {
           }),
         ),
       );
-      const [v, g] = await Promise.all([
-        getVenue(selectedSlug),
-        getVenueGraph(selectedSlug),
-      ]);
-      setVenue(v);
-      setGraph(g);
-      showToast(`Moved building & ${affectedNodes.length} room pin${affectedNodes.length === 1 ? '' : 's'}!`);
+      await loadMapBundle(true);
+      showToast(
+        `Moved building & ${affectedNodes.length} room pin${affectedNodes.length === 1 ? '' : 's'}!`,
+      );
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Could not move building.');
+      showToast(err instanceof Error ? err.message : 'Could not move building.');
     } finally {
       setBusyAction(false);
     }
@@ -543,15 +1493,10 @@ export const AdminMapBuilderPage: React.FC = () => {
     setBusyAction(true);
     try {
       await updateAdminBuilding(buildingId, { w: nextW, d: nextD });
-      const [v, g] = await Promise.all([
-        getVenue(selectedSlug),
-        getVenueGraph(selectedSlug),
-      ]);
-      setVenue(v);
-      setGraph(g);
+      await loadMapBundle(true);
       showToast(`Resized building to ${Math.round(nextW)}m × ${Math.round(nextD)}m!`);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Could not resize building.');
+      showToast(err instanceof Error ? err.message : 'Could not resize building.');
     } finally {
       setBusyAction(false);
     }
@@ -559,19 +1504,23 @@ export const AdminMapBuilderPage: React.FC = () => {
 
   // 1-Tap Clone selected room right beside it
   const handleDuplicateSelectedNode = async () => {
-    if (!selectedSlug || !selectedNode || !activeBuilding || !activeFloor) return;
+    if (!selectedSlug || !selectedNode || !activeBuilding) return;
     setBusyAction(true);
     try {
+      const ensured = await ensureTargetFloorOnActiveBuilding();
       const cloned = await createAdminNode(selectedSlug, {
         building_id: selectedNode.building_id || activeBuilding.id,
-        floor_id: selectedNode.floor_id || activeFloor.id,
+        floor_id: selectedNode.floor_id || ensured?.floor.id || '',
         name: `${selectedNode.name} Copy`,
         kind: selectedNode.kind,
         category: selectedNode.category || 'general',
-        x: Math.round((selectedNode.x + 8) / 2) * 2,
+        x: Math.round((selectedNode.x + 8) / gridStep) * gridStep,
         y: selectedNode.y,
+        keywords: selectedNode.keywords || '',
         is_place: selectedNode.is_place,
+        auto_connect: false,
       });
+      pushUndo({ type: 'create_node', nodeId: cloned.id, label: `Clone ${cloned.name}` });
       if (autoLinkDropped) {
         await createAdminEdge(selectedSlug, {
           source: selectedNode.id,
@@ -581,16 +1530,11 @@ export const AdminMapBuilderPage: React.FC = () => {
           stretcher_ok: true,
         });
       }
-      const [v, g] = await Promise.all([
-        getVenue(selectedSlug),
-        getVenueGraph(selectedSlug),
-      ]);
-      setVenue(v);
-      setGraph(g);
+      await loadMapBundle(true);
       setSelectedNodeId(cloned.id);
       showToast(`Duplicated ${selectedNode.name}! Drag to place.`);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Could not duplicate pin.');
+      showToast(err instanceof Error ? err.message : 'Could not duplicate pin.');
     } finally {
       setBusyAction(false);
     }
@@ -602,12 +1546,11 @@ export const AdminMapBuilderPage: React.FC = () => {
     setBusyAction(true);
     try {
       await updateAdminNode(selectedNode.id, { name: quickRenameValue.trim() });
-      const g = await getVenueGraph(selectedSlug);
-      setGraph(g);
+      await loadMapBundle(true);
       setQuickRenameOpen(false);
       showToast(`Renamed to "${quickRenameValue.trim()}"!`);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Rename failed.');
+      showToast(err instanceof Error ? err.message : 'Rename failed.');
     } finally {
       setBusyAction(false);
     }
@@ -628,19 +1571,23 @@ export const AdminMapBuilderPage: React.FC = () => {
       }
       if (!selectedSlug) return;
       try {
-        await createAdminEdge(selectedSlug, {
+        const createdEdge = await createAdminEdge(selectedSlug, {
           source: connectFromNodeId,
           target: node.id,
           kind: edgeKind,
           accessible: edgeAccessible,
           stretcher_ok: edgeStretcherOk,
         });
+        pushUndo({
+          type: 'create_edge',
+          edgeId: createdEdge.id,
+          label: `Path to ${node.name}`,
+        });
         setConnectFromNodeId(node.id);
-        const freshGraph = await getVenueGraph(selectedSlug);
-        setGraph(freshGraph);
+        await loadMapBundle(true);
         showToast(`Connected walkable path to ${node.name}! Click next pin to chain.`);
       } catch (err) {
-        alert(err instanceof Error ? err.message : 'Could not create connection.');
+        showToast(err instanceof Error ? err.message : 'Could not create connection.');
         setConnectFromNodeId(null);
       }
       return;
@@ -650,15 +1597,170 @@ export const AdminMapBuilderPage: React.FC = () => {
     setPendingCoords(null);
   };
 
+  // Draw a real walkable Corridor Pathway segment (drag from A -> B, or tap-to-chain corners!)
+  const handleDrawCorridorSegment = async (
+    start: { x: number; y: number; snapNodeId?: string },
+    end: { x: number; y: number; snapNodeId?: string },
+  ) => {
+    if (!selectedSlug || !activeBuilding || !graph) return;
+    if (Math.hypot(end.x - start.x, end.y - start.y) < 0.8 && start.snapNodeId === end.snapNodeId) {
+      return;
+    }
+
+    setBusyAction(true);
+    try {
+      const ensured = await ensureTargetFloorOnActiveBuilding();
+      if (!ensured) return;
+
+      const floorNodesList = graph.nodes.filter((n) => n.level === selectedLevel);
+      const baseCorridorIdx =
+        floorNodesList.filter((n) => !n.is_place || n.kind === 'corridor').length + 1;
+
+      const resolveEndpoint = async (
+        pt: { x: number; y: number; snapNodeId?: string },
+        labelIdx: number,
+        excludeId?: string,
+      ): Promise<GNode> => {
+        if (pt.snapNodeId && pt.snapNodeId !== excludeId) {
+          const snapped = graph.nodes.find((n) => n.id === pt.snapNodeId);
+          if (snapped) return snapped;
+        }
+        const nearby = floorNodesList.find(
+          (n) => n.id !== excludeId && Math.hypot(n.x - pt.x, n.y - pt.y) <= 2.4,
+        );
+        if (nearby) return nearby;
+
+        return createAdminNode(selectedSlug, {
+          building_id: ensured.building.id,
+          floor_id: ensured.floor.id,
+          name: `Corridor ${labelIdx}`,
+          kind: 'corridor',
+          category: 'transit',
+          x: pt.x,
+          y: pt.y,
+          is_place: false,
+          auto_connect: false,
+        });
+      };
+
+      const startNode = await resolveEndpoint(start, baseCorridorIdx);
+      const endNode = await resolveEndpoint(end, baseCorridorIdx + 1, startNode.id);
+
+      if (startNode.id !== endNode.id) {
+        const alreadyLinked = graph.edges.some(
+          (e) =>
+            (e.source === startNode.id && e.target === endNode.id) ||
+            (e.source === endNode.id && e.target === startNode.id),
+        );
+        if (!alreadyLinked) {
+          const createdEdge = await createAdminEdge(selectedSlug, {
+            source: startNode.id,
+            target: endNode.id,
+            kind: 'walk',
+            accessible: true,
+            stretcher_ok: true,
+          });
+          pushUndo({
+            type: 'create_edge',
+            edgeId: createdEdge.id,
+            label: 'Corridor Pathway',
+          });
+        }
+      }
+
+      await loadMapBundle(true);
+      await refreshVenues();
+      setCorridorChainNodeId(endNode.id);
+      const segLen = Math.hypot(endNode.x - startNode.x, endNode.y - startNode.y);
+      showToast(
+        `🛤️ Drew ${segLen.toFixed(1)}m corridor pathway! Drag another hallway or tap next corner to continue.`,
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not draw corridor pathway.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleCorridorCanvasTap = async (x: number, y: number) => {
+    if (!selectedSlug || !activeBuilding || !graph) return;
+    const floorNodesList = graph.nodes.filter((n) => n.level === selectedLevel);
+    const snapTarget = floorNodesList.find((n) => Math.hypot(n.x - x, n.y - y) <= 2.8);
+
+    if (corridorChainNodeId) {
+      const prevNode = graph.nodes.find((n) => n.id === corridorChainNodeId);
+      if (prevNode && prevNode.level === selectedLevel) {
+        if (snapTarget?.id === prevNode.id) {
+          setCorridorChainNodeId(null);
+          showToast('Finished corridor pathway chain.');
+          return;
+        }
+        await handleDrawCorridorSegment(
+          { x: prevNode.x, y: prevNode.y, snapNodeId: prevNode.id },
+          {
+            x: snapTarget ? snapTarget.x : x,
+            y: snapTarget ? snapTarget.y : y,
+            snapNodeId: snapTarget?.id,
+          },
+        );
+        return;
+      }
+    }
+
+    if (snapTarget) {
+      setCorridorChainNodeId(snapTarget.id);
+      showToast(`🛤️ Pathway anchored at ${snapTarget.name} — tap next corner or drag to draw corridor!`);
+      return;
+    }
+
+    setBusyAction(true);
+    try {
+      const ensured = await ensureTargetFloorOnActiveBuilding();
+      if (!ensured) return;
+      const idx = floorNodesList.filter((n) => !n.is_place || n.kind === 'corridor').length + 1;
+      const startJoint = await createAdminNode(selectedSlug, {
+        building_id: ensured.building.id,
+        floor_id: ensured.floor.id,
+        name: `Corridor ${idx}`,
+        kind: 'corridor',
+        category: 'transit',
+        x,
+        y,
+        is_place: false,
+        auto_connect: false,
+      });
+      pushUndo({ type: 'create_node', nodeId: startJoint.id, label: 'Pathway Start' });
+      await loadMapBundle(true);
+      setCorridorChainNodeId(startJoint.id);
+      showToast('🛤️ Pathway start placed — tap next corner (or drag) to draw the hallway!');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not start corridor pathway.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
   const handleCanvasClick = (x: number, y: number) => {
+    if (photoStampQueue.length > 0) {
+      void handlePlaceNextQueuedPhotoStamp(x, y);
+      return;
+    }
     if (activeStampKind) {
       void handleInstantDropStamp(activeStampKind, x, y);
+      return;
+    }
+    if (editorMode === 'draw_corridor') {
+      void handleCorridorCanvasTap(x, y);
       return;
     }
     if (editorMode === 'add_node') {
       setPendingCoords({ x, y });
       setSelectedNodeId(null);
       setSelectedEdgeId(null);
+      showToast(`Pin target locked at (${x}m, ${y}m) — enter spot name & optional photo!`);
+      window.setTimeout(() => {
+        newPinFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 80);
     } else if (editorMode === 'connect') {
       setConnectFromNodeId(null);
     }
@@ -666,13 +1768,20 @@ export const AdminMapBuilderPage: React.FC = () => {
 
   const handleNodeDragEnd = async (node: GNode, x: number, y: number) => {
     if (!selectedSlug) return;
+    if (Math.abs(node.x - x) < 0.05 && Math.abs(node.y - y) < 0.05) return;
+    pushUndo({
+      type: 'move_node',
+      nodeId: node.id,
+      prevX: node.x,
+      prevY: node.y,
+      label: `Move ${node.name}`,
+    });
     try {
       await updateAdminNode(node.id, { x, y });
-      const freshGraph = await getVenueGraph(selectedSlug);
-      setGraph(freshGraph);
+      await loadMapBundle(true);
       showToast(`Moved ${node.name} to (${x.toFixed(1)}m, ${y.toFixed(1)}m)`);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to move node.');
+      showToast(err instanceof Error ? err.message : 'Failed to move node.');
     }
   };
 
@@ -683,24 +1792,12 @@ export const AdminMapBuilderPage: React.FC = () => {
     }
     setCreatingNode(true);
     try {
-      // Guarantee target floor matches the currently viewed selectedLevel!
-      let targetBuilding =
-        activeBuilding.floors.some((f) => f.level === selectedLevel)
-          ? activeBuilding
-          : venue?.buildings.find((b) => b.floors.some((f) => f.level === selectedLevel)) ??
-            activeBuilding;
-      let targetFloor =
-        targetBuilding.floors.find((f) => f.level === selectedLevel) ?? null;
-      if (!targetFloor) {
-        targetFloor = await createAdminFloor(selectedSlug, {
-          building_id: targetBuilding.id,
-          level: selectedLevel,
-        });
-      }
+      const ensured = await ensureTargetFloorOnActiveBuilding();
+      if (!ensured) return;
 
       const created = await createAdminNode(selectedSlug, {
-        building_id: targetBuilding.id,
-        floor_id: targetFloor.id,
+        building_id: ensured.building.id,
+        floor_id: ensured.floor.id,
         name: newNodeName.trim(),
         kind: newNodeKind,
         category: newNodeCategory.trim() || null,
@@ -708,34 +1805,54 @@ export const AdminMapBuilderPage: React.FC = () => {
         y: pendingCoords.y,
         keywords: newNodeKeywords.trim(),
         is_place: newNodeKind === 'corridor' ? false : newNodeIsPlace,
+        auto_connect: false,
       });
+      pushUndo({ type: 'create_node', nodeId: created.id, label: `Create ${created.name}` });
 
-      if (newNodeFiles.length > 0) {
-        const parsedHeading = newNodeHeading !== '' ? Number(newNodeHeading) : null;
-        await uploadAdminPhotos(selectedSlug, created.id, newNodeFiles, parsedHeading);
+      if (autoLinkDropped && graph) {
+        await autoConnectPinToNearestOnFloor(created, graph.nodes);
       }
 
-      const [v, g] = await Promise.all([
-        getVenue(selectedSlug),
-        getVenueGraph(selectedSlug),
-      ]);
-      setVenue(v);
-      setGraph(g);
-      await refreshVenues();
+      const rawAttached = newNodeFiles.map((item) => item.file);
+      let indexedCount = 0;
+      if (rawAttached.length > 0) {
+        const shouldStitch = stitchNewNode360 && rawAttached.filter(isImageFile).length >= 2;
+        const { files: readyFiles } = await prepareFilesForUpload(
+          rawAttached,
+          created.name,
+          shouldStitch,
+        );
+        const parsedHeading = newNodeHeading !== '' ? Number(newNodeHeading) : null;
+        const upRes = await uploadAdminPhotos(
+          selectedSlug,
+          created.id,
+          readyFiles,
+          parsedHeading,
+          true,
+        );
+        indexedCount = upRes.accepted.length;
+      }
 
+      newNodeFiles.forEach((it) => {
+        if (it.preview) URL.revokeObjectURL(it.preview);
+      });
+      setNewNodeFiles([]);
+      setStitchNewNode360(false);
       setNewNodeName('');
       setNewNodeKeywords('');
-      setNewNodeFiles([]);
       setPendingCoords(null);
+
+      await loadMapBundle(true);
+      await refreshVenues();
       setSelectedNodeId(created.id);
       setEditorMode('select');
       showToast(
-        newNodeFiles.length > 0
-          ? `Created "${created.name}" & indexed ${newNodeFiles.length} real photo(s)!`
-          : `Created "${created.name}"! Connect it to corridors next.`,
+        indexedCount > 0
+          ? `Created "${created.name}" & indexed ${indexedCount} photo/360°!`
+          : `Created "${created.name}"${autoLinkDropped ? ' & linked path' : ''}!`,
       );
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Could not create node.');
+      showToast(err instanceof Error ? err.message : 'Could not create node.');
     } finally {
       setCreatingNode(false);
     }
@@ -746,63 +1863,69 @@ export const AdminMapBuilderPage: React.FC = () => {
     if (!selectedNode || !selectedSlug) return;
     setSavingNode(true);
     try {
+      const nextX = Number(editX);
+      const nextY = Number(editY);
+      const targetFloorInfo = allVenueFloors.find((fl) => fl.floorId === editFloorId);
       await updateAdminNode(selectedNode.id, {
         name: editName.trim(),
         kind: editKind,
         category: editCategory.trim() || null,
         keywords: editKeywords.trim(),
         is_place: editIsPlace,
+        x: Number.isFinite(nextX) ? nextX : selectedNode.x,
+        y: Number.isFinite(nextY) ? nextY : selectedNode.y,
+        building_id: targetFloorInfo?.buildingId,
+        floor_id: targetFloorInfo?.floorId,
       });
-      const [v, g] = await Promise.all([
-        getVenue(selectedSlug),
-        getVenueGraph(selectedSlug),
-      ]);
-      setVenue(v);
-      setGraph(g);
-      showToast(`Saved changes to ${editName.trim()}`);
+      if (targetFloorInfo && targetFloorInfo.level !== selectedLevel) {
+        setSelectedBuildingId(targetFloorInfo.buildingId);
+        setSelectedLevel(targetFloorInfo.level);
+      }
+      await loadMapBundle(true);
+      await refreshVenues();
+      showToast(`Saved changes to ${editName.trim()}!`);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to update spot.');
+      showToast(err instanceof Error ? err.message : 'Failed to update spot.');
     } finally {
       setSavingNode(false);
     }
   };
 
-  const handleUploadPhotosForSelectedNode = async (fileList: FileList | null) => {
-    if (!fileList || !selectedNode || !selectedSlug) return;
-    const files = Array.from(fileList).filter(
-      (f) =>
-        f.type.startsWith('image/') ||
-        f.type.startsWith('video/') ||
-        /\.(jpg|jpeg|png|webp|heic|heif|avif|mp4|webm|mov|mkv|m4v|3gp)$/i.test(f.name),
+  // Snap selected pin vertically or horizontally to align cleanly with nearest corridor waypoint
+  const handleAlignSelectedPinToCorridor = async (axis: 'x' | 'y') => {
+    if (!selectedNode || !graph || !selectedSlug) return;
+    const peers = graph.nodes.filter(
+      (n) => n.level === selectedNode.level && n.id !== selectedNode.id,
     );
-    if (files.length === 0) return;
-
-    setUploadingPhotos(true);
-    try {
-      const parsedHeading = inspectorHeading !== '' ? Number(inspectorHeading) : null;
-      const res = await uploadAdminPhotos(
-        selectedSlug,
-        selectedNode.id,
-        files,
-        parsedHeading,
-      );
-      const [v, g] = await Promise.all([
-        getVenue(selectedSlug),
-        getVenueGraph(selectedSlug),
-      ]);
-      setVenue(v);
-      setGraph(g);
-      await refreshVenues();
-      showToast(
-        `Indexed ${res.accepted.length} photo(s) on ${selectedNode.name}${
-          res.rejected.length > 0 ? ` (${res.rejected.length} rejected)` : ''
-        }`,
-      );
-    } catch (err) {
-      alert(err instanceof Error ? err.message : 'Photo upload failed.');
-    } finally {
-      setUploadingPhotos(false);
+    if (peers.length === 0) return;
+    const corridors = peers.filter(
+      (n) => !n.is_place || n.kind.toLowerCase() === 'corridor',
+    );
+    const pool = corridors.length > 0 ? corridors : peers;
+    let nearest = pool[0];
+    let bestD = Math.hypot(nearest.x - selectedNode.x, nearest.y - selectedNode.y);
+    for (const c of pool.slice(1)) {
+      const d = Math.hypot(c.x - selectedNode.x, c.y - selectedNode.y);
+      if (d < bestD) {
+        bestD = d;
+        nearest = c;
+      }
     }
+    pushUndo({
+      type: 'move_node',
+      nodeId: selectedNode.id,
+      prevX: selectedNode.x,
+      prevY: selectedNode.y,
+      label: `Align ${selectedNode.name}`,
+    });
+    const patch = axis === 'x' ? { x: nearest.x } : { y: nearest.y };
+    await updateAdminNode(selectedNode.id, patch);
+    await loadMapBundle(true);
+    showToast(
+      `Aligned ${selectedNode.name} ${axis.toUpperCase()} to ${nearest.name} (${
+        axis === 'x' ? nearest.x : nearest.y
+      }m)!`,
+    );
   };
 
   const handleDeleteSelectedNode = async () => {
@@ -812,16 +1935,11 @@ export const AdminMapBuilderPage: React.FC = () => {
     try {
       await deleteAdminNode(selectedNode.id);
       setSelectedNodeId(null);
-      const [v, g] = await Promise.all([
-        getVenue(selectedSlug),
-        getVenueGraph(selectedSlug),
-      ]);
-      setVenue(v);
-      setGraph(g);
+      await loadMapBundle(true);
       await refreshVenues();
       showToast(`Deleted ${selectedNode.name}`);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to delete node.');
+      showToast(err instanceof Error ? err.message : 'Failed to delete node.');
     } finally {
       setBusyAction(false);
     }
@@ -833,11 +1951,10 @@ export const AdminMapBuilderPage: React.FC = () => {
     try {
       await deleteAdminEdge(selectedEdge.id);
       setSelectedEdgeId(null);
-      const g = await getVenueGraph(selectedSlug);
-      setGraph(g);
+      await loadMapBundle(true);
       showToast('Removed corridor edge.');
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to delete edge.');
+      showToast(err instanceof Error ? err.message : 'Failed to delete edge.');
     } finally {
       setBusyAction(false);
     }
@@ -847,19 +1964,19 @@ export const AdminMapBuilderPage: React.FC = () => {
     if (!selectedSlug || !connectFromNodeId || !crossFloorTargetId) return;
     setBusyAction(true);
     try {
-      await createAdminEdge(selectedSlug, {
+      const created = await createAdminEdge(selectedSlug, {
         source: connectFromNodeId,
         target: crossFloorTargetId,
         kind: edgeKind === 'walk' ? 'lift' : edgeKind,
         accessible: edgeAccessible,
         stretcher_ok: edgeStretcherOk,
       });
+      pushUndo({ type: 'create_edge', edgeId: created.id, label: 'Cross-floor shaft' });
       setCrossFloorTargetId('');
-      const g = await getVenueGraph(selectedSlug);
-      setGraph(g);
+      await loadMapBundle(true);
       showToast('Connected cross-floor vertical shaft (Lift / Stairs)!');
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to connect floors.');
+      showToast(err instanceof Error ? err.message : 'Failed to connect floors.');
     } finally {
       setBusyAction(false);
     }
@@ -884,7 +2001,7 @@ export const AdminMapBuilderPage: React.FC = () => {
       await refreshVenues();
       showToast(`Added building "${created.name}"!`);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to create building.');
+      showToast(err instanceof Error ? err.message : 'Failed to create building.');
     } finally {
       setBusyAction(false);
     }
@@ -907,7 +2024,7 @@ export const AdminMapBuilderPage: React.FC = () => {
       await refreshVenues();
       showToast(`Updated building "${editBldgName.trim()}"!`);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to update building.');
+      showToast(err instanceof Error ? err.message : 'Failed to update building.');
     } finally {
       setBusyAction(false);
     }
@@ -927,13 +2044,15 @@ export const AdminMapBuilderPage: React.FC = () => {
       const res = await cleanAdminVenueData(venue.slug, true);
       setSelectedNodeId(null);
       setSelectedEdgeId(null);
+      setTestedRoute(null);
+      setUndoStack([]);
       await loadMapBundle(true);
       await refreshVenues();
       showToast(
         `Cleaned workspace: ${res.nodes_deleted} pins, ${res.edges_deleted} paths, and ${res.photos_deleted} photos cleared.`,
       );
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Could not clean venue data.');
+      showToast(err instanceof Error ? err.message : 'Could not clean venue data.');
     } finally {
       setBusyAction(false);
     }
@@ -957,25 +2076,89 @@ export const AdminMapBuilderPage: React.FC = () => {
       await refreshVenues();
       showToast(`Added ${formatLevel(lvl)} to ${activeBuilding.name}!`);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to add floor.');
+      showToast(err instanceof Error ? err.message : 'Failed to add floor.');
     } finally {
       setBusyAction(false);
     }
   };
 
   const handleUploadBlueprint = async (file: File | undefined) => {
-    if (!file || !activeFloor || !selectedSlug) return;
+    if (!file || !activeBuilding || !selectedSlug) return;
     setBusyAction(true);
     try {
-      await uploadFloorBlueprint(activeFloor.id, file);
-      const v = await getVenue(selectedSlug);
-      setVenue(v);
-      showToast(`Blueprint uploaded underneath ${activeFloor.name}!`);
+      const ensured = await ensureTargetFloorOnActiveBuilding();
+      if (!ensured) return;
+      const up = await uploadFloorBlueprint(ensured.floor.id, file);
+      // Automatically match building depth to the uploaded architectural drawing's aspect ratio!
+      if (up.width > 0 && up.height > 0) {
+        const aspect = up.width / up.height;
+        const nextD = Math.max(20, Math.round(ensured.building.w / Math.max(0.35, aspect)));
+        await updateAdminBuilding(ensured.building.id, { d: nextD });
+      }
+      showToast('Scanning blueprint with RapidOCR to auto-plot room numbers...');
+      const autoRes = await autoPlotBlueprintRooms(
+        selectedSlug,
+        ensured.building.id,
+        ensured.floor.id,
+        file,
+        true,
+      );
+      await loadMapBundle(true);
+      await refreshVenues();
+      setShowBlueprintCalibrator(true);
+      if (autoRes.plotted > 0) {
+        showToast(
+          `✅ Blueprint uploaded & auto-plotted ${autoRes.plotted} room(s) (${autoRes.roomNames.slice(0, 5).join(', ')}${autoRes.roomNames.length > 5 ? '...' : ''})! Now upload your walkthrough video to attach room views.`,
+        );
+      } else {
+        showToast(
+          `Floorplan uploaded to ${ensured.floor.name}! Click "Blueprint + Video Auto-Map" or "Scan Rooms (OCR)" to map rooms.`,
+        );
+      }
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Blueprint upload failed.');
+      showToast(err instanceof Error ? err.message : 'Blueprint upload failed.');
     } finally {
       setBusyAction(false);
     }
+  };
+
+  const handlePatchBlueprintTransform = async (patch: Partial<BlueprintTransform>) => {
+    if (!activeFloor || !selectedSlug) return;
+    await updateFloorBlueprintTransform(activeFloor.id, patch);
+    await loadMapBundle(true);
+  };
+
+  const handleFitBuildingToBlueprintAspect = async () => {
+    if (!activeFloor?.blueprint_url || !activeBuilding) return;
+    const bpUrl = mediaUrl(activeFloor.blueprint_url);
+    const dims = await new Promise<{ w: number; h: number } | null>((resolve) => {
+      const im = new Image();
+      im.onload = () => resolve({ w: im.naturalWidth || 1, h: im.naturalHeight || 1 });
+      im.onerror = () => resolve(null);
+      im.src = bpUrl;
+    });
+    if (!dims) return;
+    const rot = activeFloor.blueprint_transform?.rotationDeg ?? 0;
+    const effW = rot === 90 || rot === 270 ? dims.h : dims.w;
+    const effH = rot === 90 || rot === 270 ? dims.w : dims.h;
+    const nextD = Math.max(18, Math.round(activeBuilding.w * (effH / Math.max(1, effW))));
+    await updateAdminBuilding(activeBuilding.id, { d: nextD });
+    await updateFloorBlueprintTransform(activeFloor.id, {
+      scale: 1,
+      offsetX: 0,
+      offsetY: 0,
+      fitMode: 'contain',
+    });
+    await loadMapBundle(true);
+    showToast(`Matched ${activeBuilding.name} aspect ratio (${activeBuilding.w}m × ${nextD}m) 1:1 to floorplan!`);
+  };
+
+  const handleRemoveFloorBlueprint = async () => {
+    if (!activeFloor) return;
+    await removeFloorBlueprint(activeFloor.id);
+    setShowBlueprintCalibrator(false);
+    await loadMapBundle(true);
+    showToast(`Removed floorplan blueprint from ${activeFloor.name}.`);
   };
 
   const handleUploadCover = async (file: File | undefined) => {
@@ -983,11 +2166,11 @@ export const AdminMapBuilderPage: React.FC = () => {
     setBusyAction(true);
     try {
       await uploadAdminVenueCover(selectedSlug, file);
-      await loadMapBundle();
+      await loadMapBundle(true);
       await refreshVenues();
       showToast('Venue cover photo updated!');
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Cover upload failed.');
+      showToast(err instanceof Error ? err.message : 'Cover upload failed.');
     } finally {
       setBusyAction(false);
     }
@@ -1000,15 +2183,14 @@ export const AdminMapBuilderPage: React.FC = () => {
     if (!selectedSlug) return;
     try {
       await updateAdminVenue(selectedSlug, { [field]: nodeId || null });
-      const v = await getVenue(selectedSlug);
-      setVenue(v);
+      await loadMapBundle(true);
       showToast(
         field === 'entrance_node_id'
           ? 'Updated Main Entrance pin!'
           : 'Updated Emergency Destination pin!',
       );
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Could not update venue setting.');
+      showToast(err instanceof Error ? err.message : 'Could not update venue setting.');
     }
   };
 
@@ -1026,9 +2208,261 @@ export const AdminMapBuilderPage: React.FC = () => {
       await deleteAdminVenue(venue.slug);
       await refreshVenues();
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Could not delete venue.');
+      showToast(err instanceof Error ? err.message : 'Could not delete venue.');
     } finally {
       setBusyAction(false);
+    }
+  };
+
+  // Per-photo actions inside Selected Pin Inspector
+  const handleInspectorRotatePhoto = async (photoId: string) => {
+    try {
+      await rotateAdminPhoto90(photoId);
+      await loadMapBundle(true);
+      showToast('Rotated photo 90°!');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not rotate photo.');
+    }
+  };
+
+  const handleInspectorPromotePhoto = async (photoId: string) => {
+    if (!selectedSlug) return;
+    await promoteAdminPhotoCover(selectedSlug, photoId, false);
+    await loadMapBundle(true);
+    showToast('Set as primary photo for this spot!');
+  };
+
+  const handleInspectorDeletePhoto = async (photoId: string) => {
+    await deleteAdminPhoto(photoId);
+    await loadMapBundle(true);
+    await refreshVenues();
+    showToast('Removed photo.');
+  };
+
+  const handleInspectorUpdatePhotoMeta = async (
+    photoId: string,
+    patch: { heading_deg?: number | null; ocr_text?: string; node_id?: string },
+  ) => {
+    await updateAdminPhoto(photoId, patch);
+    await loadMapBundle(true);
+    showToast(patch.node_id ? 'Moved photo to selected room!' : 'Updated photo metadata!');
+  };
+
+  const matchingQuickJumpPins = useMemo(() => {
+    if (!graph) return [];
+    const q = pinSearchQuery.trim().toLowerCase();
+    const list = graph.nodes.filter((n) => {
+      if (!q) return n.level === selectedLevel;
+      return (
+        n.name.toLowerCase().includes(q) ||
+        (n.keywords || '').toLowerCase().includes(q) ||
+        n.kind.toLowerCase().includes(q)
+      );
+    });
+    return list.slice(0, 30);
+  }, [graph, pinSearchQuery, selectedLevel]);
+
+  // Live Map Health Check Report (updates reactively on every edit in <1ms)
+  const healthReport = useMemo(
+    () => runVenueMapHealthCheck(venue, graph, dataset),
+    [venue, graph, dataset],
+  );
+
+  // Blueprint OCR Scanner: upload a blueprint directly from inside the scanner modal & match aspect ratio
+  const handleUploadBlueprintForScanner = async (file: File) => {
+    if (!activeBuilding || !selectedSlug) return null;
+    const ensured = await ensureTargetFloorOnActiveBuilding();
+    if (!ensured) return null;
+    const up = await uploadFloorBlueprint(ensured.floor.id, file);
+    let nextD = ensured.building.d;
+    if (up.width > 0 && up.height > 0) {
+      const aspect = up.width / up.height;
+      nextD = Math.max(20, Math.round(ensured.building.w / Math.max(0.35, aspect)));
+      await updateAdminBuilding(ensured.building.id, { d: nextD });
+    }
+    await loadMapBundle(true);
+    return {
+      url: up.blueprint_url,
+      building: { ...ensured.building, d: nextD },
+    };
+  };
+
+  // Blueprint OCR Scanner: drop all admin-approved detected room labels onto the floorplan
+  const handleCommitBlueprintOcrPins = async (
+    pins: {
+      name: string;
+      kind: string;
+      category: string;
+      is_place: boolean;
+      x: number;
+      y: number;
+      raw_text: string;
+    }[],
+    autoConnect: boolean,
+  ) => {
+    if (!selectedSlug || !activeBuilding || pins.length === 0) return;
+    setBusyAction(true);
+    try {
+      const ensured = await ensureTargetFloorOnActiveBuilding();
+      if (!ensured) return;
+      let firstCreatedId: string | null = null;
+      for (const p of pins) {
+        const created = await createAdminNode(selectedSlug, {
+          building_id: ensured.building.id,
+          floor_id: ensured.floor.id,
+          name: p.name,
+          kind: p.kind,
+          category: p.category,
+          x: p.x,
+          y: p.y,
+          keywords: p.raw_text,
+          is_place: p.is_place,
+          auto_connect: false,
+        });
+        if (!firstCreatedId) firstCreatedId = created.id;
+        pushUndo({ type: 'create_node', nodeId: created.id, label: `OCR Pin ${created.name}` });
+      }
+      if (autoConnect) {
+        await autoConnectAdminGraph(selectedSlug);
+      }
+      await loadMapBundle(true);
+      await refreshVenues();
+      if (firstCreatedId) setSelectedNodeId(firstCreatedId);
+      setEditorMode('select');
+      showToast(
+        `Dropped ${pins.length} scanned room pin${pins.length === 1 ? '' : 's'} onto ${ensured.floor.name}${autoConnect ? ' & auto-connected paths' : ''}!`,
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to create scanned room pins.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  // Map Health Check: Jump straight to the pin or floor mentioned in an issue
+  const handleJumpToHealthIssue = (issue: MapHealthIssue) => {
+    if (issue.nodeId && graph) {
+      const target = graph.nodes.find((n) => n.id === issue.nodeId);
+      if (target) {
+        if (target.building_id) setSelectedBuildingId(target.building_id);
+        setSelectedLevel(target.level);
+        setSelectedNodeId(target.id);
+        setSelectedEdgeId(null);
+        setEditorMode('select');
+        return;
+      }
+    }
+    if (issue.level !== undefined) {
+      setSelectedLevel(issue.level);
+    }
+  };
+
+  // Map Health Check: 1-Click Fix for an individual issue
+  const handleApplyHealthFix = async (issue: MapHealthIssue) => {
+    if (!selectedSlug || !issue.fixAction) return;
+    const action = issue.fixAction;
+    if (action.type === 'jump_to_photo_upload') {
+      handleJumpToHealthIssue(issue);
+      setHealthModalOpen(false);
+      window.setTimeout(() => {
+        inspectorPhotoRef.current?.click();
+      }, 150);
+      return;
+    }
+    if (action.type === 'jump_to_level') {
+      setSelectedLevel(action.level);
+      setHealthModalOpen(false);
+      return;
+    }
+
+    setFixingHealthId(issue.id);
+    try {
+      if (action.type === 'auto_connect_node') {
+        if (action.targetNodeId) {
+          await createAdminEdge(selectedSlug, {
+            source: action.nodeId,
+            target: action.targetNodeId,
+            kind: 'walk',
+            accessible: true,
+            stretcher_ok: true,
+          });
+        } else {
+          await autoConnectAdminGraph(selectedSlug);
+        }
+      } else if (action.type === 'auto_connect_all') {
+        await autoConnectAdminGraph(selectedSlug);
+      } else if (action.type === 'make_edge_accessible') {
+        await updateAdminEdge(action.edgeId, { accessible: true, stretcher_ok: true });
+      } else if (action.type === 'rename_duplicate') {
+        await updateAdminNode(action.nodeId, { name: action.suggestedName });
+      } else if (
+        action.type === 'separate_pins' ||
+        action.type === 'clamp_pin_inside_building'
+      ) {
+        await updateAdminNode(action.nodeId, { x: action.targetX, y: action.targetY });
+      } else if (action.type === 'set_entrance') {
+        await updateAdminVenue(selectedSlug, { entrance_node_id: action.nodeId });
+      } else if (action.type === 'set_emergency') {
+        await updateAdminVenue(selectedSlug, { emergency_node_id: action.nodeId });
+      }
+
+      await loadMapBundle(true);
+      await refreshVenues();
+      showToast(`Fixed: ${issue.title}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Auto-fix failed.');
+    } finally {
+      setFixingHealthId(null);
+    }
+  };
+
+  // Map Health Check: 1-Click Fix ALL auto-fixable issues in a single pass
+  const handleFixAllHealthIssues = async () => {
+    if (!selectedSlug) return;
+    const fixables = healthReport.issues.filter((i) => i.autoFixable && i.fixAction);
+    if (fixables.length === 0) return;
+
+    setFixingHealthId('__all__');
+    let fixedCount = 0;
+    let needsAutoConnect = false;
+    try {
+      for (const issue of fixables) {
+        const action = issue.fixAction!;
+        if (action.type === 'auto_connect_all' || action.type === 'auto_connect_node') {
+          needsAutoConnect = true;
+          fixedCount++;
+          continue;
+        }
+        if (action.type === 'make_edge_accessible') {
+          await updateAdminEdge(action.edgeId, { accessible: true, stretcher_ok: true });
+          fixedCount++;
+        } else if (action.type === 'rename_duplicate') {
+          await updateAdminNode(action.nodeId, { name: action.suggestedName });
+          fixedCount++;
+        } else if (
+          action.type === 'separate_pins' ||
+          action.type === 'clamp_pin_inside_building'
+        ) {
+          await updateAdminNode(action.nodeId, { x: action.targetX, y: action.targetY });
+          fixedCount++;
+        } else if (action.type === 'set_entrance') {
+          await updateAdminVenue(selectedSlug, { entrance_node_id: action.nodeId });
+          fixedCount++;
+        } else if (action.type === 'set_emergency') {
+          await updateAdminVenue(selectedSlug, { emergency_node_id: action.nodeId });
+          fixedCount++;
+        }
+      }
+      if (needsAutoConnect) {
+        await autoConnectAdminGraph(selectedSlug);
+      }
+      await loadMapBundle(true);
+      await refreshVenues();
+      showToast(`Auto-fixed ${fixedCount} map health issue${fixedCount === 1 ? '' : 's'}!`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Bulk auto-fix encountered an error.');
+    } finally {
+      setFixingHealthId(null);
     }
   };
 
@@ -1040,7 +2474,7 @@ export const AdminMapBuilderPage: React.FC = () => {
           Create Your First Venue Map
         </h2>
         <p className="text-xs sm:text-sm text-slate-500">
-          Click <strong>"+ New Venue Map"</strong> in the left sidebar to initialize a clean venue workspace with zero fake demo images, then upload your floorplan and drop pins!
+          Click <strong>&ldquo;+ New Place&rdquo;</strong> in the top bar to initialize a clean venue workspace, then upload your floorplan and drop pins!
         </p>
       </div>
     );
@@ -1069,28 +2503,113 @@ export const AdminMapBuilderPage: React.FC = () => {
   const connectFromNode = connectFromNodeId
     ? graph.nodes.find((n) => n.id === connectFromNodeId) ?? null
     : null;
+  const bpTransform: BlueprintTransform = activeFloor?.blueprint_transform ?? {
+    opacity: 0.8,
+    scale: 1,
+    offsetX: 0,
+    offsetY: 0,
+    rotationDeg: 0,
+    fitMode: 'contain',
+    locked: false,
+  };
+  const selectedNodePhotos = selectedDatasetNode?.photos ?? [];
 
   return (
-    <div className="max-w-7xl mx-auto space-y-3 sm:space-y-5">
-      {/* Compact Studio Bar (Keeps 2D Interactive Map immediately above the fold on 360px phones!) */}
+    <div className="max-w-7xl mx-auto space-y-3 sm:space-y-4 pb-8">
+      {/* Floating Non-Blocking Toast */}
+      {toast && (
+        <div className="fixed bottom-20 sm:bottom-4 left-1/2 -translate-x-1/2 z-40 max-w-md w-[calc(100%-1.5rem)] flex items-center justify-between gap-2 rounded-2xl bg-slate-950 px-4 py-3 text-xs font-extrabold text-emerald-300 shadow-2xl ring-1 ring-emerald-400/50">
+          <div className="flex items-center gap-2 min-w-0">
+            <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+            <span className="truncate">{toast}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            className="text-slate-400 hover:text-white shrink-0"
+            aria-label="Dismiss notification"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Hidden Shared Inputs */}
+      <input
+        ref={coverInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          void handleUploadCover(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={photoStampInputRef}
+        type="file"
+        accept="image/*,video/*"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          void handleEnqueuePhotoStamps(e.target.files);
+          e.target.value = '';
+        }}
+      />
+
+      {/* TOP STUDIO HEADER + POWER ACTION BAR */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
         <div className="flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <h1 className="font-display text-base sm:text-2xl font-extrabold text-slate-950 truncate">
-                Map · {venue.name}
+                Map Studio · {venue.name}
               </h1>
               <span className="chip bg-cyan-50 text-cyan-800 ring-1 ring-cyan-200 text-[11px]">
-                {graph.nodes.length} Pins · {graph.edges.length} Paths
+                {graph.nodes.length} Pins · {graph.edges.length} Paths ·{' '}
+                {dataset?.totals.photos ?? 0} Photos
               </span>
+              <button
+                type="button"
+                onClick={() => setHealthModalOpen(true)}
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-extrabold ring-1 transition hover:brightness-95 ${
+                  healthReport.counts.critical > 0 || healthReport.score < 60
+                    ? 'bg-rose-50 text-rose-800 ring-rose-300'
+                    : healthReport.counts.warning > 0 || healthReport.score < 85
+                      ? 'bg-amber-50 text-amber-800 ring-amber-300'
+                      : 'bg-emerald-50 text-emerald-800 ring-emerald-300'
+                }`}
+                title="Run Map Health Check (detect unreachable rooms, shaft gaps, duplicates & 1-click fixes)"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                <span>Health {healthReport.score}%</span>
+                {healthReport.counts.critical + healthReport.counts.warning > 0 && (
+                  <span className="rounded-full bg-white/80 px-1.5 py-0.2 text-[10px]">
+                    {healthReport.counts.critical > 0
+                      ? `${healthReport.counts.critical} err`
+                      : `${healthReport.counts.warning} warn`}
+                  </span>
+                )}
+              </button>
             </div>
             <p className="hidden sm:block text-xs text-slate-500 mt-0.5">
-              Upload floorplan blueprints, drag pins, and connect walkable/lift paths.
+              Drop pins, drag images directly onto rooms or floorplans, press <kbd className="rounded bg-slate-200 px-1 py-0.5 font-mono text-[10px] text-slate-700">Ctrl+V</kbd> to paste photos, or generate entire corridor wings.
             </p>
           </div>
 
-          {/* Mobile Compact Quick Controls (360° Camera + Collapsible Building/Venue Controls) */}
+          {/* Mobile Compact Quick Controls */}
           <div className="flex lg:hidden items-center gap-1.5 shrink-0">
+            {undoStack.length > 0 && (
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => void handleUndoLastAction()}
+                className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-white text-slate-800 ring-1 ring-slate-300"
+                title="Undo last map action"
+              >
+                <Undo2 className="h-4 w-4" />
+              </button>
+            )}
             <button
               type="button"
               disabled={busyAction}
@@ -1110,44 +2629,91 @@ export const AdminMapBuilderPage: React.FC = () => {
               }`}
             >
               <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-              <span>{mobileMapToolsOpen ? 'Hide' : 'Setup'}</span>
+              <span>{mobileMapToolsOpen ? 'Hide' : 'Tools'}</span>
             </button>
           </div>
         </div>
-
-        <input
-          ref={coverInputRef}
-          type="file"
-          accept="image/*"
-          className="hidden"
-          onChange={(e) => {
-            void handleUploadCover(e.target.files?.[0]);
-            e.target.value = '';
-          }}
-        />
 
         <div
           className={`${
             mobileMapToolsOpen ? 'grid grid-cols-2' : 'hidden'
           } lg:flex lg:flex-wrap items-center gap-1.5`}
         >
+          {undoStack.length > 0 && (
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={() => void handleUndoLastAction()}
+              className="hidden lg:inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-2 text-xs font-bold text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50 transition"
+              title={`Undo: ${undoStack[0].label} (Ctrl+Z)`}
+            >
+              <Undo2 className="h-3.5 w-3.5 text-indigo-600" />
+              <span>Undo</span>
+            </button>
+          )}
+
           <button
             type="button"
             disabled={busyAction}
             onClick={() => setCamera360Open(true)}
             className="hidden lg:inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-3 py-2 text-xs font-extrabold text-white shadow-sm hover:from-cyan-400 hover:to-indigo-500 transition"
+            title={
+              selectedNode
+                ? `Capture HD Photo or 360° Panorama for ${selectedNode.name}`
+                : 'Capture HD Photo or 360° Panorama'
+            }
           >
             <Globe className="h-3.5 w-3.5" />
-            <span>360° Camera</span>
+            <span>{selectedNode ? `360° → ${selectedNode.name}` : '360° Camera'}</span>
           </button>
 
           <button
             type="button"
-            onClick={() => coverInputRef.current?.click()}
-            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-2 text-xs font-bold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 transition"
+            disabled={preparingPhotoStamps || busyAction}
+            onClick={() => photoStampInputRef.current?.click()}
+            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-indigo-50 px-3 py-2 text-xs font-extrabold text-indigo-800 ring-1 ring-indigo-200 hover:bg-indigo-100 transition"
+            title="Pick multiple room photos and click each room's exact location on the floorplan!"
           >
-            <ImageIcon className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
-            <span>Cover Photo</span>
+            {preparingPhotoStamps ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
+            ) : (
+              <Wand2 className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+            )}
+            <span>Photo-Pin Stamper</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSmartSortModalOpen(true)}
+            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-cyan-50 px-3 py-2 text-xs font-extrabold text-cyan-900 ring-1 ring-cyan-200 hover:bg-cyan-100 transition"
+            title="Bulk upload up to 60 door photos — Signboard OCR auto-matches each photo to its room!"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-cyan-600 shrink-0" />
+            <span>OCR Bulk Upload</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setWalkVideoModalOpen(true)}
+            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-2 text-xs font-bold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 transition"
+            title="Auto-map corridor rooms & door numbers from a single walkthrough video!"
+          >
+            <Film className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+            <span>Walk Video</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowBatchGenerator((v) => !v)}
+            className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold ring-1 transition ${
+              showBatchGenerator
+                ? 'bg-indigo-600 text-white ring-indigo-600 shadow-sm'
+                : 'bg-white text-slate-700 ring-slate-200 hover:bg-slate-50'
+            }`}
+            title="Generate an aligned row or double-sided corridor of rooms (e.g. 101–110) in 1 click!"
+          >
+            <LayoutGrid className="h-3.5 w-3.5 shrink-0" />
+            <span>Batch Wing</span>
           </button>
 
           <button
@@ -1157,23 +2723,19 @@ export const AdminMapBuilderPage: React.FC = () => {
               setBusyAction(true);
               try {
                 const res = await autoConnectAdminGraph(venue.slug);
-                const [v, g] = await Promise.all([
-                  getVenue(venue.slug),
-                  getVenueGraph(venue.slug),
-                ]);
-                setVenue(v);
-                setGraph(g);
+                await loadMapBundle(true);
                 await refreshVenues();
                 showToast(
-                  `Connected ${res.total_nodes} rooms & ${res.total_edges} walk paths (+${res.edges_created} new)`,
+                  `Smart MST connected ${res.total_nodes} spots & ${res.total_edges} paths (+${res.edges_created} new)!`,
                 );
               } catch (err) {
-                alert(err instanceof Error ? err.message : 'Auto-plot graph failed.');
+                showToast(err instanceof Error ? err.message : 'Auto-connect failed.');
               } finally {
                 setBusyAction(false);
               }
             }}
             className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white shadow-sm hover:bg-emerald-500 transition"
+            title="Connect all disconnected rooms, corridors, and vertical lift/stair shafts intelligently"
           >
             <GitCommit className="h-3.5 w-3.5 shrink-0" />
             <span>Auto-Connect</span>
@@ -1185,7 +2747,7 @@ export const AdminMapBuilderPage: React.FC = () => {
             className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold ring-1 transition ${
               showScaleCalibrator
                 ? 'bg-cyan-600 text-white ring-cyan-600 shadow-sm'
-                : 'bg-cyan-50 text-cyan-900 ring-cyan-200 hover:bg-cyan-100'
+                : 'bg-white text-slate-700 ring-slate-200 hover:bg-slate-50'
             }`}
             title="Calibrate real-world meters or walking steps between any 2 pins"
           >
@@ -1195,36 +2757,235 @@ export const AdminMapBuilderPage: React.FC = () => {
 
           <button
             type="button"
+            onClick={() => coverInputRef.current?.click()}
+            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-2 text-xs font-bold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 transition"
+          >
+            <ImageIcon className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+            <span>Cover</span>
+          </button>
+
+          <button
+            type="button"
             disabled={busyAction}
             onClick={() => void handleCleanVenueMapData()}
-            className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800 ring-1 ring-amber-200 hover:bg-amber-500 hover:text-white transition"
+            className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl bg-amber-50 px-2.5 py-2 text-xs font-bold text-amber-800 ring-1 ring-amber-200 hover:bg-amber-500 hover:text-white transition"
             title="Reset added pins, paths & uploaded photos"
           >
             <RotateCcw className="h-3.5 w-3.5 shrink-0" />
-            <span>Reset Data</span>
+            <span>Reset</span>
           </button>
 
           <button
             type="button"
             disabled={busyAction}
             onClick={() => void handleDeleteCurrentVenue()}
-            className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-600 hover:text-white transition"
+            className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl bg-rose-50 px-2.5 py-2 text-xs font-bold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-600 hover:text-white transition"
             title="Delete venue"
           >
             <Trash2 className="h-3.5 w-3.5 shrink-0" />
-            <span>Delete Venue</span>
           </button>
         </div>
       </div>
 
-      {toast && (
-        <div className="flex items-center gap-2 rounded-2xl bg-emerald-950 px-4 py-2.5 text-xs font-bold text-emerald-200 shadow-lg ring-1 ring-emerald-400/40">
-          <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-          <span>{toast}</span>
+      {/* SEQUENTIAL PHOTO-PIN STAMPER ACTIVE BANNER */}
+      {photoStampQueue.length > 0 && (
+        <div className="rounded-3xl bg-slate-950 p-3.5 text-white ring-2 ring-cyan-400 shadow-xl space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              {photoStampQueue[0].previewUrl ? (
+                <img
+                  src={photoStampQueue[0].previewUrl}
+                  alt=""
+                  className="h-12 w-16 rounded-xl object-cover ring-2 ring-cyan-400 shrink-0"
+                />
+              ) : (
+                <div className="flex h-12 w-16 items-center justify-center rounded-xl bg-slate-800 text-cyan-300 shrink-0">
+                  <Video className="h-5 w-5" />
+                </div>
+              )}
+              <div className="min-w-0">
+                <div className="text-[10px] font-black uppercase tracking-wider text-cyan-300">
+                  👆 Click Exact Room Location on Floorplan ({photoStampQueue.length} Queued)
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                  <input
+                    type="text"
+                    value={photoStampQueue[0].suggestedName}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPhotoStampQueue((prev) =>
+                        prev.map((q, idx) => (idx === 0 ? { ...q, suggestedName: val } : q)),
+                      );
+                    }}
+                    className="rounded-lg bg-white/15 px-2.5 py-1 text-xs font-extrabold text-white ring-1 ring-white/25 focus:outline-none focus:ring-2 focus:ring-cyan-400"
+                    placeholder="Spot Name..."
+                  />
+                  <select
+                    value={photoStampQueue[0].kind}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPhotoStampQueue((prev) =>
+                        prev.map((q, idx) => (idx === 0 ? { ...q, kind: val } : q)),
+                      );
+                    }}
+                    className="rounded-lg bg-slate-900 px-2 py-1 text-xs font-bold text-cyan-200 ring-1 ring-white/20"
+                  >
+                    {NODE_KINDS.map((nk) => (
+                      <option key={nk.value} value={nk.value}>
+                        {nk.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const skipped = photoStampQueue[0];
+                  if (skipped?.previewUrl) URL.revokeObjectURL(skipped.previewUrl);
+                  setPhotoStampQueue((prev) => prev.slice(1));
+                }}
+                className="rounded-xl bg-white/10 px-3 py-1.5 text-xs font-bold text-slate-200 hover:bg-white/20"
+              >
+                Skip This Photo
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  photoStampQueue.forEach((q) => {
+                    if (q.previewUrl) URL.revokeObjectURL(q.previewUrl);
+                  });
+                  setPhotoStampQueue([]);
+                }}
+                className="rounded-xl bg-rose-500/25 px-3 py-1.5 text-xs font-bold text-rose-200 ring-1 ring-rose-400/40 hover:bg-rose-600"
+              >
+                Clear Queue
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
-      {/* 2-Point Map Scale Calibration Bar (Real Meters or Walking Steps -> Auto-Calibrates All Paths!) */}
+      {/* BATCH CORRIDOR & ROOM ROW GENERATOR PANEL */}
+      {showBatchGenerator && (
+        <form
+          onSubmit={(e) => void handleGenerateBatchWing(e)}
+          className="card p-4 bg-gradient-to-br from-indigo-50 via-white to-cyan-50 ring-2 ring-indigo-400/60 space-y-3"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-indigo-800">
+                <LayoutGrid className="h-4 w-4 text-indigo-600" />
+                Batch Corridor &amp; Room Wing Generator
+              </div>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Generate an entire aligned hallway of rooms (e.g. Room 101 – Room 108) with automatic central corridor waypoints and doorway paths in 1 click!
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowBatchGenerator(false)}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white text-slate-500 ring-1 ring-slate-200 hover:text-slate-900"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2.5 items-end">
+            <div>
+              <label className="label">Name Prefix</label>
+              <input
+                type="text"
+                value={batchPrefix}
+                onChange={(e) => setBatchPrefix(e.target.value)}
+                placeholder="Room / Lab"
+                className="input min-h-[40px] py-1.5 text-xs font-bold"
+              />
+            </div>
+            <div>
+              <label className="label">Start Number</label>
+              <input
+                type="number"
+                value={batchStartNum}
+                onChange={(e) => setBatchStartNum(e.target.value)}
+                className="input min-h-[40px] py-1.5 text-xs font-bold"
+              />
+            </div>
+            <div>
+              <label className="label">Room Count</label>
+              <input
+                type="number"
+                min="2"
+                max="24"
+                value={batchCount}
+                onChange={(e) => setBatchCount(e.target.value)}
+                className="input min-h-[40px] py-1.5 text-xs font-bold"
+              />
+            </div>
+            <div>
+              <label className="label">Number Step</label>
+              <input
+                type="number"
+                min="1"
+                max="10"
+                value={batchStepNum}
+                onChange={(e) => setBatchStepNum(e.target.value)}
+                className="input min-h-[40px] py-1.5 text-xs font-bold"
+              />
+            </div>
+            <div>
+              <label className="label">Spacing (m)</label>
+              <input
+                type="number"
+                min="4"
+                max="40"
+                value={batchSpacingM}
+                onChange={(e) => setBatchSpacingM(e.target.value)}
+                className="input min-h-[40px] py-1.5 text-xs font-bold"
+              />
+            </div>
+            <div>
+              <label className="label">Wing Layout</label>
+              <select
+                value={batchLayout}
+                onChange={(e) =>
+                  setBatchLayout(
+                    e.target.value as 'horizontal' | 'vertical' | 'double_corridor',
+                  )
+                }
+                className="input min-h-[40px] py-1.5 text-xs font-bold"
+              >
+                <option value="double_corridor">Double-Sided Hallway</option>
+                <option value="horizontal">Horizontal Row</option>
+                <option value="vertical">Vertical Wing</option>
+              </select>
+            </div>
+            <button
+              type="submit"
+              disabled={busyAction}
+              className="col-span-2 sm:col-span-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-extrabold text-white shadow hover:bg-indigo-500 disabled:opacity-50"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Generate</span>
+            </button>
+          </div>
+
+          <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={batchIncludeCorridor}
+              onChange={(e) => setBatchIncludeCorridor(e.target.checked)}
+              className="rounded text-indigo-600"
+            />
+            <span>Auto-create central corridor spine &amp; connect all room doorways</span>
+          </label>
+        </form>
+      )}
+
+      {/* 2-POINT MAP SCALE CALIBRATION BAR */}
       {showScaleCalibrator && (
         <form
           onSubmit={(e) => void handleApplyScaleCalibration(e)}
@@ -1237,7 +2998,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                 2-Point Real-World Distance Calibration
               </div>
               <p className="text-xs text-slate-600 mt-0.5">
-                Pick any 2 spots on this floor and enter the real distance in <strong>meters</strong> or <strong>walking steps</strong>. Every room-to-room path rescales automatically!
+                Pick any 2 pins on this floor (highlighted by the cyan dashed ruler on the map) and enter the real distance in <strong>meters</strong> or <strong>walking steps</strong>.
               </p>
             </div>
             <button
@@ -1335,16 +3096,20 @@ export const AdminMapBuilderPage: React.FC = () => {
         </form>
       )}
 
-      {/* Building, Floor & Blueprint Management Bar (Collapsible on Phones so Map stays above the fold!) */}
+      {/* BUILDING, FLOOR & BLUEPRINT MANAGEMENT BAR */}
       <div
         className={`${
-          mobileMapToolsOpen || showEditBuilding || showAddBuilding || showAddFloor
+          mobileMapToolsOpen ||
+          showEditBuilding ||
+          showAddBuilding ||
+          showAddFloor ||
+          showBlueprintCalibrator
             ? 'flex'
             : 'hidden'
         } lg:flex card p-3.5 sm:p-4 flex-wrap items-center justify-between gap-3`}
       >
-        <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
-          {/* Building Selector (Full-width single-line select on phones, buttons neatly paired beneath) */}
+        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+          {/* Building Selector */}
           <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
             <Building2 className="h-4 w-4 text-indigo-600 shrink-0 hidden sm:block" />
             <select
@@ -1412,12 +3177,21 @@ export const AdminMapBuilderPage: React.FC = () => {
               >
                 + Floor
               </button>
+              <button
+                type="button"
+                onClick={() => setCopyFloorModalOpen(true)}
+                className="min-h-[40px] shrink-0 inline-flex items-center gap-1 rounded-xl bg-indigo-50 px-3 py-2 text-xs font-extrabold text-indigo-800 ring-1 ring-indigo-200 hover:bg-indigo-100"
+                title="Copy this floor's rooms, corridors, and paths to another floor with auto-renumbering & lift/stair links!"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                <span>Copy Floor</span>
+              </button>
             </div>
           )}
 
-          {/* Blueprint Uploader */}
-          {activeFloor && (
-            <>
+          {/* Blueprint Uploader + Calibrator Toggle */}
+          {activeBuilding && (
+            <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
               <input
                 ref={blueprintInputRef}
                 type="file"
@@ -1431,14 +3205,45 @@ export const AdminMapBuilderPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => blueprintInputRef.current?.click()}
-                className="w-full sm:w-auto min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800"
+                className="flex-1 sm:flex-none min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800"
               >
                 <Upload className="h-3.5 w-3.5 text-cyan-400" />
-                {activeFloor.blueprint_url
-                  ? 'Replace Floor Blueprint'
-                  : 'Upload Floorplan Blueprint'}
+                {activeFloor?.blueprint_url ? 'Replace Blueprint' : 'Upload Blueprint'}
               </button>
-            </>
+              <button
+                type="button"
+                onClick={() => setWalkVideoModalOpen(true)}
+                className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-cyan-600 px-3.5 py-2 text-xs font-extrabold text-white shadow-sm hover:from-emerald-500 hover:to-cyan-500 transition"
+                title="Upload your floor blueprint + corridor walkthrough video to auto-recognize room numbers, plot rooms, and connect walkable routes!"
+              >
+                <Film className="h-3.5 w-3.5" />
+                <span>Blueprint + Video Auto-Map</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setBlueprintOcrModalOpen(true)}
+                className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-cyan-600 px-3 py-2 text-xs font-extrabold text-white shadow-sm hover:from-indigo-500 hover:to-cyan-500 transition"
+                title="Auto-read room numbers, labs, lifts, stairs & washrooms directly off the floorplan blueprint using AI OCR!"
+              >
+                <ScanText className="h-3.5 w-3.5" />
+                <span>Scan Rooms (OCR)</span>
+              </button>
+              {activeFloor?.blueprint_url && (
+                <button
+                  type="button"
+                  onClick={() => setShowBlueprintCalibrator((v) => !v)}
+                  className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-extrabold ring-1 transition ${
+                    showBlueprintCalibrator
+                      ? 'bg-cyan-600 text-white ring-cyan-600'
+                      : 'bg-cyan-50 text-cyan-900 ring-cyan-200 hover:bg-cyan-100'
+                  }`}
+                  title="Align, rotate, scale, fade, or lock the floorplan drawing underneath your pins"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <span>Align Blueprint</span>
+                </button>
+              )}
+            </div>
           )}
         </div>
 
@@ -1478,7 +3283,190 @@ export const AdminMapBuilderPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Optional Edit Building / Add Building / Add Floor Inline Forms */}
+      {/* ADVANCED BLUEPRINT ALIGNMENT & CALIBRATION BAR */}
+      {showBlueprintCalibrator && activeFloor?.blueprint_url && (
+        <div className="card p-4 bg-slate-950 text-white ring-1 ring-cyan-400/40 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-extrabold uppercase tracking-wider text-cyan-300">
+                📐 Floorplan Blueprint Alignment Studio · {activeFloor.name}
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Adjust opacity, rotation, scale, and X/Y offset without moving your already-placed pins! Lock when aligned.
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setBlueprintOcrModalOpen(true)}
+                className="inline-flex items-center gap-1 rounded-xl bg-indigo-500 px-3 py-1.5 text-[11px] font-extrabold text-white hover:bg-indigo-400"
+              >
+                <ScanText className="h-3 w-3" /> Scan Rooms (OCR)
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleFitBuildingToBlueprintAspect()}
+                className="rounded-xl bg-cyan-500/20 px-3 py-1.5 text-[11px] font-extrabold text-cyan-200 ring-1 ring-cyan-400/40 hover:bg-cyan-500/30"
+              >
+                1:1 Fit Aspect Ratio
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void handlePatchBlueprintTransform({ locked: !bpTransform.locked })
+                }
+                className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11px] font-extrabold ring-1 ${
+                  bpTransform.locked
+                    ? 'bg-amber-400 text-slate-950 ring-amber-300'
+                    : 'bg-white/10 text-slate-200 ring-white/20 hover:bg-white/15'
+                }`}
+              >
+                {bpTransform.locked ? (
+                  <>
+                    <Lock className="h-3 w-3" /> Locked
+                  </>
+                ) : (
+                  <>
+                    <Unlock className="h-3 w-3" /> Lock Building
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleRemoveFloorBlueprint()}
+                className="rounded-xl bg-rose-500/20 px-2.5 py-1.5 text-[11px] font-bold text-rose-300 ring-1 ring-rose-400/30 hover:bg-rose-600 hover:text-white"
+              >
+                Remove
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowBlueprintCalibrator(false)}
+                className="rounded-xl bg-white/10 p-1.5 text-slate-300 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 items-end text-xs">
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                Opacity ({Math.round(bpTransform.opacity * 100)}%)
+              </label>
+              <input
+                type="range"
+                min="0.15"
+                max="1"
+                step="0.05"
+                value={bpTransform.opacity}
+                onChange={(e) =>
+                  void handlePatchBlueprintTransform({ opacity: Number(e.target.value) })
+                }
+                className="w-full accent-cyan-400"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                Zoom Scale ({Math.round(bpTransform.scale * 100)}%)
+              </label>
+              <input
+                type="range"
+                min="0.4"
+                max="2.5"
+                step="0.05"
+                value={bpTransform.scale}
+                onChange={(e) =>
+                  void handlePatchBlueprintTransform({ scale: Number(e.target.value) })
+                }
+                className="w-full accent-cyan-400"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                Offset X (m)
+              </label>
+              <input
+                type="number"
+                step="0.5"
+                value={bpTransform.offsetX}
+                onChange={(e) =>
+                  void handlePatchBlueprintTransform({ offsetX: Number(e.target.value) || 0 })
+                }
+                className="w-full rounded-xl bg-white/10 px-2.5 py-1.5 text-xs font-bold text-white ring-1 ring-white/20"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                Offset Y (m)
+              </label>
+              <input
+                type="number"
+                step="0.5"
+                value={bpTransform.offsetY}
+                onChange={(e) =>
+                  void handlePatchBlueprintTransform({ offsetY: Number(e.target.value) || 0 })
+                }
+                className="w-full rounded-xl bg-white/10 px-2.5 py-1.5 text-xs font-bold text-white ring-1 ring-white/20"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                Fit Mode
+              </label>
+              <select
+                value={bpTransform.fitMode}
+                onChange={(e) =>
+                  void handlePatchBlueprintTransform({
+                    fitMode: e.target.value as 'contain' | 'stretch' | 'cover',
+                  })
+                }
+                className="w-full rounded-xl bg-slate-900 px-2.5 py-1.5 text-xs font-bold text-white ring-1 ring-white/20"
+              >
+                <option value="contain">Uncropped Fit (Recommended)</option>
+                <option value="stretch">Stretch to Building Frame</option>
+                <option value="cover">Fill &amp; Crop Edges</option>
+              </select>
+            </div>
+
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const nextRot = (((bpTransform.rotationDeg + 90) % 360) as 0 | 90 | 180 | 270);
+                  void handlePatchBlueprintTransform({ rotationDeg: nextRot });
+                }}
+                className="flex-1 inline-flex items-center justify-center gap-1 rounded-xl bg-white/15 px-2.5 py-2 text-xs font-bold text-white hover:bg-white/25"
+              >
+                <RotateCw className="h-3.5 w-3.5 text-cyan-300" />
+                <span>{bpTransform.rotationDeg}°</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void handlePatchBlueprintTransform({
+                    opacity: 0.8,
+                    scale: 1,
+                    offsetX: 0,
+                    offsetY: 0,
+                    rotationDeg: 0,
+                    fitMode: 'contain',
+                  })
+                }
+                className="rounded-xl bg-white/10 px-2.5 py-2 text-xs font-bold text-slate-300 hover:text-white"
+                title="Reset blueprint transform"
+              >
+                Reset
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Building / Add Building / Add Floor Inline Forms */}
       {showEditBuilding && activeBuilding && (
         <form
           onSubmit={(e) => void handleUpdateBuilding(e)}
@@ -1654,30 +3642,31 @@ export const AdminMapBuilderPage: React.FC = () => {
         </form>
       )}
 
-      {/* Main Split: Left 2D Interactive Map Canvas + Right Inspector / Creator Drawer */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      {/* MAIN SPLIT: LEFT 2D INTERACTIVE MAP CANVAS + RIGHT INSPECTOR / PHOTO STUDIO */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         {/* LEFT: Interactive 2D Map Canvas */}
-        <div className="lg:col-span-8 card p-3 sm:p-4 space-y-3">
-          {/* 3-Mode Editor Toolbar */}
+        <div className="lg:col-span-8 card p-3 sm:p-4 space-y-2.5">
+          {/* 4-Mode Editor Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-            <div className="grid grid-cols-3 sm:flex w-full sm:w-auto items-center gap-1 rounded-xl bg-slate-100 p-1">
+            <div className="grid grid-cols-2 sm:flex w-full sm:w-auto items-center gap-1 rounded-xl bg-slate-100 p-1">
               <button
                 type="button"
                 onClick={() => {
                   setEditorMode('select');
                   setActiveStampKind(null);
                   setConnectFromNodeId(null);
+                  setCorridorChainNodeId(null);
                   setPendingCoords(null);
                 }}
                 className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 sm:px-3 py-1.5 text-xs font-bold transition ${
-                  editorMode === 'select' && !activeStampKind
+                  editorMode === 'select' && !activeStampKind && photoStampQueue.length === 0
                     ? 'bg-slate-900 text-white shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <MousePointer className="h-3.5 w-3.5 shrink-0" />
-                <span className="sm:hidden">Drag</span>
-                <span className="hidden sm:inline">1. Drag Buildings &amp; Rooms</span>
+                <span className="sm:hidden">Select/Drag</span>
+                <span className="hidden sm:inline">1. Select &amp; Drag</span>
               </button>
               <button
                 type="button"
@@ -1685,6 +3674,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                   setEditorMode('add_node');
                   setActiveStampKind(null);
                   setConnectFromNodeId(null);
+                  setCorridorChainNodeId(null);
                 }}
                 className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 sm:px-3 py-1.5 text-xs font-bold transition ${
                   editorMode === 'add_node'
@@ -1693,14 +3683,34 @@ export const AdminMapBuilderPage: React.FC = () => {
                 }`}
               >
                 <Crosshair className="h-3.5 w-3.5 shrink-0" />
-                <span className="sm:hidden">Custom</span>
-                <span className="hidden sm:inline">2. Custom Pin + Photo</span>
+                <span className="sm:hidden">Custom Pin</span>
+                <span className="hidden sm:inline">2. Custom Pin</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditorMode('draw_corridor');
+                  setActiveStampKind(null);
+                  setConnectFromNodeId(null);
+                  setPendingCoords(null);
+                  showToast('🛤️ Drag across the map to draw a corridor pathway (or tap corners to chain)!');
+                }}
+                className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 sm:px-3 py-1.5 text-xs font-bold transition ${
+                  editorMode === 'draw_corridor'
+                    ? 'bg-cyan-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <span>🛤️</span>
+                <span className="sm:hidden">Corridor Path</span>
+                <span className="hidden sm:inline">3. Corridor Path</span>
               </button>
               <button
                 type="button"
                 onClick={() => {
                   setEditorMode('connect');
                   setActiveStampKind(null);
+                  setCorridorChainNodeId(null);
                   setPendingCoords(null);
                 }}
                 className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 sm:px-3 py-1.5 text-xs font-bold transition ${
@@ -1711,44 +3721,117 @@ export const AdminMapBuilderPage: React.FC = () => {
               >
                 <GitCommit className="h-3.5 w-3.5 shrink-0" />
                 <span className="sm:hidden">Connect</span>
-                <span className="hidden sm:inline">3. Connect Walk / Lift Paths</span>
+                <span className="hidden sm:inline">4. Connect</span>
               </button>
             </div>
 
-            {/* Smart Touch Toggles: Grid Snap + Auto-Link */}
+            {/* Precision Overlay & Snap Bar */}
             <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
-              <button
-                type="button"
-                onClick={() => setSnapToGrid((v) => !v)}
-                className={`min-h-[40px] flex-1 sm:flex-none inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-extrabold ring-1 transition ${
-                  snapToGrid
-                    ? 'bg-cyan-50 text-cyan-900 ring-cyan-300'
-                    : 'bg-white text-slate-500 ring-slate-200'
-                }`}
-                title="Magnetically snap rooms and buildings to a clean 2m grid"
-              >
-                <span>🧲 {snapToGrid ? 'Snap ON' : 'Snap OFF'}</span>
-              </button>
+              <div className="inline-flex items-center rounded-xl bg-slate-100 p-0.5 ring-1 ring-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setSnapToGrid((v) => !v)}
+                  className={`min-h-[34px] rounded-lg px-2 py-1 text-[11px] font-extrabold transition ${
+                    snapToGrid ? 'bg-cyan-600 text-white' : 'text-slate-500'
+                  }`}
+                  title="Magnetically snap pins to grid"
+                >
+                  🧲 {snapToGrid ? 'Snap' : 'Free'}
+                </button>
+                {snapToGrid && (
+                  <select
+                    value={String(gridStep)}
+                    onChange={(e) => setGridStep(Number(e.target.value))}
+                    aria-label="Grid snap step meters"
+                    className="bg-transparent px-1.5 py-1 text-[11px] font-extrabold text-slate-700 focus:outline-none"
+                  >
+                    <option value="0.5">0.5m</option>
+                    <option value="1">1m</option>
+                    <option value="2">2m</option>
+                  </select>
+                )}
+              </div>
+
               <button
                 type="button"
                 onClick={() => setAutoLinkDropped((v) => !v)}
-                className={`min-h-[40px] flex-1 sm:flex-none inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-extrabold ring-1 transition ${
+                className={`min-h-[36px] inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-extrabold ring-1 transition ${
                   autoLinkDropped
                     ? 'bg-emerald-50 text-emerald-900 ring-emerald-300'
                     : 'bg-white text-slate-500 ring-slate-200'
                 }`}
-                title="Auto-connect newly dropped rooms to the nearest walkable path"
+                title="Auto-connect newly dropped pins to the nearest corridor/pin on the same floor"
               >
-                <span>🔗 {autoLinkDropped ? 'Auto-Link ON' : 'Manual Link'}</span>
+                <span>🔗 {autoLinkDropped ? 'Auto-Link' : 'Manual'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowCoverageHeatmap((v) => !v)}
+                className={`min-h-[36px] inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-extrabold ring-1 transition ${
+                  showCoverageHeatmap
+                    ? 'bg-amber-500 text-slate-950 ring-amber-400'
+                    : 'bg-white text-slate-600 ring-slate-200 hover:bg-slate-50'
+                }`}
+                title="Highlight pins by photo coverage (Green = 2+ photos, Amber = 1, Red = Missing)"
+              >
+                <Flame className="h-3.5 w-3.5" />
+                <span>Heatmap</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowGridOverlay((v) => !v)}
+                className={`min-h-[36px] inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-extrabold ring-1 transition ${
+                  showGridOverlay
+                    ? 'bg-indigo-600 text-white ring-indigo-600'
+                    : 'bg-white text-slate-600 ring-slate-200 hover:bg-slate-50'
+                }`}
+                title="Show 10m architectural coordinate grid lines"
+              >
+                <Grid className="h-3.5 w-3.5" />
+                <span>Grid</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowEdgeDistances((v) => !v)}
+                className={`min-h-[36px] inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-extrabold ring-1 transition ${
+                  showEdgeDistances
+                    ? 'bg-slate-900 text-cyan-300 ring-slate-800'
+                    : 'bg-white text-slate-600 ring-slate-200 hover:bg-slate-50'
+                }`}
+                title="Toggle distance labels (meters) on corridor edges"
+              >
+                <span>m</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowRouteTester((v) => {
+                    if (v) setTestedRoute(null);
+                    return !v;
+                  });
+                }}
+                className={`min-h-[36px] inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-extrabold ring-1 transition ${
+                  showRouteTester
+                    ? 'bg-cyan-600 text-white ring-cyan-600'
+                    : 'bg-white text-slate-600 ring-slate-200 hover:bg-slate-50'
+                }`}
+                title="Simulate A* navigation between any two rooms directly on this map"
+              >
+                <Navigation className="h-3.5 w-3.5" />
+                <span>Test Route</span>
               </button>
             </div>
 
             {editorMode === 'connect' && (
-              <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-xs w-full pt-1">
                 <select
                   value={edgeKind}
                   onChange={(e) => setEdgeKind(e.target.value as EdgeKind)}
-                  className="min-h-[40px] rounded-lg bg-indigo-50 px-2.5 py-1.5 font-bold text-indigo-800 ring-1 ring-indigo-200"
+                  className="min-h-[38px] rounded-lg bg-indigo-50 px-2.5 py-1.5 font-bold text-indigo-800 ring-1 ring-indigo-200"
                 >
                   <option value="walk">Corridor Walk</option>
                   <option value="door">Room Doorway</option>
@@ -1780,23 +3863,114 @@ export const AdminMapBuilderPage: React.FC = () => {
             )}
           </div>
 
-          {/* Touch-Friendly Drag & Drop Room & Building Stamp Palette */}
+          {/* LIVE ROUTE TESTER BAR INSIDE MAP BUILDER */}
+          {showRouteTester && (
+            <div className="rounded-2xl bg-cyan-50/80 p-2.5 ring-1 ring-cyan-200 flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-extrabold text-cyan-950 flex items-center gap-1">
+                <Navigation className="h-3.5 w-3.5 text-cyan-600" /> Route Sim:
+              </span>
+              <select
+                value={testRouteFrom}
+                onChange={(e) => setTestRouteFrom(e.target.value)}
+                className="min-h-[36px] flex-1 min-w-[120px] rounded-xl bg-white px-2.5 py-1 font-bold text-slate-800 ring-1 ring-cyan-200"
+              >
+                {graph.nodes.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    From: {n.name} ({formatLevel(n.level)})
+                  </option>
+                ))}
+              </select>
+              <select
+                value={testRouteTo}
+                onChange={(e) => setTestRouteTo(e.target.value)}
+                className="min-h-[36px] flex-1 min-w-[120px] rounded-xl bg-white px-2.5 py-1 font-bold text-slate-800 ring-1 ring-cyan-200"
+              >
+                {graph.nodes
+                  .filter((n) => n.id !== testRouteFrom)
+                  .map((n) => (
+                    <option key={n.id} value={n.id}>
+                      To: {n.name} ({formatLevel(n.level)})
+                    </option>
+                  ))}
+              </select>
+              <select
+                value={testRouteProfile}
+                onChange={(e) => setTestRouteProfile(e.target.value as RouteProfile)}
+                className="min-h-[36px] rounded-xl bg-white px-2.5 py-1 font-bold text-slate-800 ring-1 ring-cyan-200"
+              >
+                <option value="walk">🚶 Walk</option>
+                <option value="wheelchair">♿ Wheelchair</option>
+                <option value="stretcher">🛏️ Stretcher</option>
+              </select>
+              <button
+                type="button"
+                disabled={testingRoute || graph.nodes.length < 2}
+                onClick={() => void handleRunRouteTest()}
+                className="min-h-[36px] rounded-xl bg-cyan-600 px-3 py-1.5 font-extrabold text-white hover:bg-cyan-500"
+              >
+                {testingRoute ? 'Testing...' : 'Simulate'}
+              </button>
+              {testedRoute && (
+                <button
+                  type="button"
+                  onClick={() => setTestedRoute(null)}
+                  className="min-h-[36px] rounded-xl bg-white px-2.5 py-1 font-bold text-slate-600 ring-1 ring-slate-200"
+                >
+                  Clear ({Math.round(testedRoute.distance_m)}m)
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Touch-Friendly Drag & Drop Room Stamps + Draw Corridor Pathway Bar */}
           <div className="rounded-2xl bg-slate-50 p-2.5 ring-1 ring-slate-200/90 space-y-2">
             <div className="flex items-center justify-between gap-2 px-0.5">
               <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
-                ✋ Drag onto Map or Tap to Place
+                ✋ Drag Room Stamps or Draw Corridor Pathway onto Map
               </span>
-              {activeStampKind && (
+              {(activeStampKind || editorMode === 'draw_corridor') && (
                 <button
                   type="button"
-                  onClick={() => setActiveStampKind(null)}
+                  onClick={() => {
+                    setActiveStampKind(null);
+                    setCorridorChainNodeId(null);
+                    if (editorMode === 'draw_corridor') setEditorMode('select');
+                  }}
                   className="rounded-lg bg-slate-900 px-2 py-0.5 text-[10px] font-bold text-cyan-300"
                 >
-                  Done Placing ✕
+                  {editorMode === 'draw_corridor' ? 'Finish Pathway ✕' : 'Done Placing ✕'}
                 </button>
               )}
             </div>
             <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+              {/* Dedicated Corridor Pathway Drawer (draws wide hallway strip, not a dot!) */}
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => {
+                  if (editorMode === 'draw_corridor') {
+                    setCorridorChainNodeId(null);
+                    setEditorMode('select');
+                  } else {
+                    setActiveStampKind(null);
+                    setConnectFromNodeId(null);
+                    setCorridorChainNodeId(null);
+                    setPendingCoords(null);
+                    setEditorMode('draw_corridor');
+                    showToast('🛤️ Corridor Pathway active: drag on the map to draw a hallway strip (or tap corners)!');
+                  }
+                }}
+                className={`min-h-[40px] shrink-0 inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-extrabold ring-1 active:scale-95 transition select-none ${
+                  editorMode === 'draw_corridor'
+                    ? 'bg-cyan-600 text-white ring-cyan-500 shadow-md'
+                    : 'bg-cyan-50 text-cyan-950 ring-cyan-300 hover:bg-cyan-100'
+                }`}
+                title="Draw a walkable hallway corridor pathway instead of a single dot"
+              >
+                <span className="text-sm">🛤️</span>
+                <span>{editorMode === 'draw_corridor' ? 'Drawing Corridor...' : 'Draw Corridor'}</span>
+              </button>
+
               {QUICK_STAMP_PALETTE.map((st) => {
                 const isSelected = activeStampKind === st.kind;
                 return (
@@ -1806,6 +3980,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                     draggable
                     disabled={busyAction}
                     onDragStart={(e) => {
+                      setActiveStampKind(null);
                       e.dataTransfer.setData('application/x-campus-stamp', st.kind);
                       e.dataTransfer.setData('text/plain', st.kind);
                       e.dataTransfer.effectAllowed = 'copy';
@@ -1817,66 +3992,26 @@ export const AdminMapBuilderPage: React.FC = () => {
                         kind: st.kind,
                         label: st.label,
                         emoji: st.emoji,
+                        startX: t.clientX,
+                        startY: t.clientY,
                         clientX: t.clientX,
                         clientY: t.clientY,
                         moved: false,
                       });
                     }}
-                    onTouchMove={(e) => {
-                      if (!touchDraggingStamp || e.touches.length !== 1) return;
-                      const t = e.touches[0];
-                      setTouchDraggingStamp((prev) =>
-                        prev
-                          ? {
-                              ...prev,
-                              clientX: t.clientX,
-                              clientY: t.clientY,
-                              moved: true,
-                            }
-                          : null,
-                      );
-                    }}
-                    onTouchEnd={(e) => {
-                      if (!touchDraggingStamp) return;
-                      const drag = touchDraggingStamp;
-                      setTouchDraggingStamp(null);
-                      if (drag.moved && e.changedTouches[0]) {
-                        const t = e.changedTouches[0];
-                        const canvasEl = document.querySelector('[data-floorplan-canvas="true"]');
-                        const svgEl = canvasEl?.querySelector('svg') as SVGSVGElement | null;
-                        if (canvasEl && svgEl) {
-                          const rect = canvasEl.getBoundingClientRect();
-                          if (
-                            t.clientX >= rect.left &&
-                            t.clientX <= rect.right &&
-                            t.clientY >= rect.top &&
-                            t.clientY <= rect.bottom
-                          ) {
-                            const pt = svgEl.createSVGPoint();
-                            pt.x = t.clientX;
-                            pt.y = t.clientY;
-                            const ctm = svgEl.getScreenCTM();
-                            if (ctm) {
-                              const world = pt.matrixTransform(ctm.inverse());
-                              const sx = snapToGrid ? Math.round(world.x / 2) * 2 : Math.round(world.x * 10) / 10;
-                              const sy = snapToGrid ? Math.round(world.y / 2) * 2 : Math.round(world.y * 10) / 10;
-                              void handleInstantDropStamp(drag.kind, sx, sy);
-                              return;
-                            }
-                          }
-                        }
-                      }
-                    }}
                     onClick={() => {
+                      if (Date.now() < touchDragSuppressClickRef.current) return;
                       if (activeStampKind === st.kind) {
                         void handleInstantDropStamp(st.kind);
                       } else {
                         setEditorMode('select');
                         setActiveStampKind(st.kind);
-                        showToast(`Tap anywhere on the map to place ${st.emoji} ${st.label} (or tap ${st.label} again to quick-drop)!`);
+                        showToast(
+                          `Tap anywhere on the map to place ${st.emoji} ${st.label} (or tap ${st.label} again to auto-drop)!`,
+                        );
                       }
                     }}
-                    className={`min-h-[42px] shrink-0 inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-extrabold ring-1 active:scale-95 transition select-none cursor-grab active:cursor-grabbing ${
+                    className={`min-h-[40px] shrink-0 inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-extrabold ring-1 active:scale-95 transition select-none cursor-grab active:cursor-grabbing ${
                       isSelected
                         ? 'bg-indigo-600 text-white ring-indigo-600 shadow-md'
                         : 'bg-white text-slate-800 ring-slate-200 hover:ring-indigo-400 hover:bg-indigo-50/40'
@@ -1892,7 +4027,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                 type="button"
                 disabled={busyAction}
                 onClick={() => void handleQuickAddBuildingBlock()}
-                className="min-h-[42px] shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-extrabold text-cyan-300 ring-1 ring-slate-700 hover:bg-slate-800 active:scale-95 transition"
+                className="min-h-[40px] shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-extrabold text-cyan-300 ring-1 ring-slate-700 hover:bg-slate-800 active:scale-95 transition"
                 title="Add a new draggable and resizable building block"
               >
                 <span className="text-sm">🏢</span>
@@ -1901,7 +4036,7 @@ export const AdminMapBuilderPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Floating Finger-Following Ghost Badge during Phone Touch-Drag */}
+          {/* Floating Ghost Badge during Phone Touch-Drag */}
           {touchDraggingStamp && touchDraggingStamp.moved && (
             <div
               style={{
@@ -1915,21 +4050,39 @@ export const AdminMapBuilderPage: React.FC = () => {
           )}
 
           {/* Interactive SVG Canvas */}
-          <div className="h-[410px] sm:h-[510px] w-full">
+          <div className="h-[430px] sm:h-[540px] w-full">
             <FloorPlan2D
               venue={venue}
               graph={graph}
               selectedLevel={selectedLevel}
-              onChangeLevel={(lvl) => setSelectedLevel(lvl)}
+              onChangeLevel={(lvl) => {
+                setSelectedLevel(lvl);
+                setCorridorChainNodeId(null);
+              }}
               selectedNodeId={selectedNodeId}
               selectedEdgeId={selectedEdgeId}
+              startNodeId={testedRoute ? testedRoute.from_node : null}
+              endNodeId={testedRoute ? testedRoute.to_node : null}
+              routePath={testedRoute ? testedRoute.path : []}
+              coverageByNode={coverageByNode}
               editorMode={editorMode}
               connectFromNodeId={connectFromNodeId}
+              corridorChainNodeId={corridorChainNodeId}
+              pendingCoords={pendingCoords}
               snapToGrid={snapToGrid}
+              gridStep={gridStep}
+              showGridOverlay={showGridOverlay}
+              showEdgeDistances={showEdgeDistances}
+              calibrationPair={
+                showScaleCalibrator && calNodeA && calNodeB ? [calNodeA, calNodeB] : null
+              }
               activeStampLabel={
-                activeStampKind
-                  ? QUICK_STAMP_PALETTE.find((s) => s.kind === activeStampKind)?.label ?? activeStampKind
-                  : null
+                photoStampQueue.length > 0
+                  ? `📷 ${photoStampQueue[0].suggestedName} (${photoStampQueue.length} left)`
+                  : activeStampKind
+                    ? QUICK_STAMP_PALETTE.find((s) => s.kind === activeStampKind)?.label ??
+                      activeStampKind
+                    : null
               }
               onSelectNode={(n) => void handleNodeClickOnCanvas(n)}
               onSelectEdge={(edge: GEdge) => {
@@ -1937,6 +4090,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                 setSelectedNodeId(null);
               }}
               onCanvasClick={handleCanvasClick}
+              onDrawCorridorSegment={(start, end) => void handleDrawCorridorSegment(start, end)}
               onNodeDragEnd={(node, x, y) => void handleNodeDragEnd(node, x, y)}
               onBuildingDragEnd={(bId, nx, ny, dx, dy) =>
                 void handleBuildingDragEnd(bId, nx, ny, dx, dy)
@@ -1945,6 +4099,8 @@ export const AdminMapBuilderPage: React.FC = () => {
                 void handleBuildingResizeEnd(bId, nw, nd)
               }
               onDropStampAt={(kind, x, y) => void handleInstantDropStamp(kind, x, y)}
+              onDropFilesOnNode={(node, files) => void uploadFilesToTargetNode(node, files, false)}
+              onDropFilesOnCanvas={(files, x, y) => void handleDropFilesOnCanvas(files, x, y)}
             />
           </div>
 
@@ -1954,7 +4110,7 @@ export const AdminMapBuilderPage: React.FC = () => {
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-300 truncate">
-                    Selected Room · Drag box to move
+                    Selected Pin · ({selectedNode.x}m, {selectedNode.y}m) · {selectedNodePhotos.length} photo(s)
                   </div>
                   <div className="font-display text-sm font-extrabold truncate">
                     {selectedNode.name}
@@ -1966,7 +4122,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                     setSelectedNodeId(null);
                     setQuickRenameOpen(false);
                   }}
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10 text-slate-200 hover:bg-white/20"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/10 text-slate-200 hover:bg-white/20"
                   aria-label="Deselect room"
                 >
                   <X className="h-4 w-4" />
@@ -1984,19 +4140,19 @@ export const AdminMapBuilderPage: React.FC = () => {
                     value={quickRenameValue}
                     onChange={(e) => setQuickRenameValue(e.target.value)}
                     placeholder="New room name..."
-                    className="flex-1 min-h-[42px] rounded-xl bg-white px-3 py-2 text-xs font-bold text-slate-950"
+                    className="flex-1 min-h-[40px] rounded-xl bg-white px-3 py-2 text-xs font-bold text-slate-950"
                   />
                   <button
                     type="submit"
                     disabled={busyAction}
-                    className="min-h-[42px] rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 shrink-0"
+                    className="min-h-[40px] rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 shrink-0"
                   >
                     Save
                   </button>
                 </form>
               )}
 
-              <div className="grid grid-cols-5 gap-1.5">
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
                 <button
                   type="button"
                   onClick={() => {
@@ -2031,11 +4187,19 @@ export const AdminMapBuilderPage: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => inspectorCameraRef.current?.click()}
+                  onClick={() => inspectorPhotoRef.current?.click()}
                   className="min-h-[42px] flex flex-col items-center justify-center rounded-xl bg-emerald-500/25 px-1 py-1.5 text-[10px] font-bold text-emerald-200 ring-1 ring-emerald-400/40 hover:bg-emerald-500/40 transition"
                 >
-                  <span>📷</span>
-                  <span>Photo</span>
+                  <span>🖼️</span>
+                  <span>Upload</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCamera360Open(true)}
+                  className="min-h-[42px] flex flex-col items-center justify-center rounded-xl bg-cyan-500/25 px-1 py-1.5 text-[10px] font-bold text-cyan-200 ring-1 ring-cyan-400/40 hover:bg-cyan-500/40 transition"
+                >
+                  <span>🌐</span>
+                  <span>360°</span>
                 </button>
                 <button
                   type="button"
@@ -2051,43 +4215,100 @@ export const AdminMapBuilderPage: React.FC = () => {
           )}
         </div>
 
-        {/* RIGHT: Contextual Inspector / Pin Creator / Shaft Connector */}
+        {/* RIGHT: CONTEXTUAL INSPECTOR / PIN CREATOR / COMPLETE PHOTO STUDIO */}
         <div className="lg:col-span-4 space-y-4">
           {/* 1. ADD NODE QUICK DRAWER */}
           {editorMode === 'add_node' && (
-            <div className="card p-5 space-y-4 ring-2 ring-emerald-500/50">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div
+              ref={newPinFormRef}
+              onDragOver={(e) => {
+                if (e.dataTransfer?.types?.includes('Files')) {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'copy';
+                }
+              }}
+              onDrop={(e) => {
+                const incoming = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+                const valid = incoming.filter((f) => isImageFile(f) || isVideoFile(f));
+                if (valid.length > 0) {
+                  e.preventDefault();
+                  const mapped = valid.map((f) => ({
+                    file: f,
+                    preview: isVideoFile(f) ? '' : URL.createObjectURL(f),
+                    isVid: isVideoFile(f),
+                  }));
+                  setNewNodeFiles((prev) => [...prev, ...mapped]);
+                }
+              }}
+              className="card p-4 sm:p-5 space-y-3.5 ring-2 ring-emerald-500/60"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
                 <div>
                   <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-600">
-                    Drop New Spatial Pin
+                    Drop New Spatial Pin + Photo
                   </span>
                   <h2 className="font-display text-base font-extrabold text-slate-950">
                     {pendingCoords
-                      ? `Coordinates: (${pendingCoords.x}m, ${pendingCoords.y}m)`
+                      ? `Target Locked: (${pendingCoords.x}m, ${pendingCoords.y}m)`
                       : 'Click anywhere on the 2D floorplan'}
                   </h2>
                 </div>
               </div>
 
               {!pendingCoords ? (
-                <p className="text-xs text-slate-500 leading-relaxed">
-                  Tap on any room, doorway, corridor junction, lift, or staircase on the floorplan canvas above to drop a pin at that exact spot.
-                </p>
+                <div className="rounded-2xl bg-emerald-50/70 p-3.5 ring-1 ring-emerald-200 space-y-1.5 text-xs text-emerald-950">
+                  <p className="font-bold">👆 Tap any spot on the map canvas to lock coordinates.</p>
+                  <p className="text-emerald-800 text-[11px]">
+                    A green pulsing <strong>+ New Pin</strong> marker will appear at your exact tap location so you can verify placement before saving.
+                  </p>
+                </div>
               ) : (
                 <form onSubmit={(e) => void handleCreateNodeSubmit(e)} className="space-y-3">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="label">X (meters)</label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={pendingCoords.x}
+                        onChange={(e) =>
+                          setPendingCoords((prev) =>
+                            prev ? { ...prev, x: Number(e.target.value) || 0 } : null,
+                          )
+                        }
+                        className="input py-1.5 text-xs font-mono font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="label">Y (meters)</label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={pendingCoords.y}
+                        onChange={(e) =>
+                          setPendingCoords((prev) =>
+                            prev ? { ...prev, y: Number(e.target.value) || 0 } : null,
+                          )
+                        }
+                        className="input py-1.5 text-xs font-mono font-bold"
+                      />
+                    </div>
+                  </div>
+
                   <div>
                     <label className="label">Spot / Signboard Name *</label>
                     <input
                       type="text"
                       required
+                      autoFocus
                       value={newNodeName}
                       onChange={(e) => setNewNodeName(e.target.value)}
-                      placeholder="e.g., Room 104 - Radiology / Lift Lobby A"
+                      placeholder="e.g., Room 104 - AI Lab / Lift Lobby"
                       className="input py-2 text-xs"
                     />
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-2 gap-2">
                     <div>
                       <label className="label">Node Kind</label>
                       <select
@@ -2112,7 +4333,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                         type="text"
                         value={newNodeCategory}
                         onChange={(e) => setNewNodeCategory(e.target.value)}
-                        placeholder="diagnostics, labs..."
+                        placeholder="labs, rooms..."
                         className="input py-2 text-xs"
                       />
                     </div>
@@ -2124,7 +4345,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                       type="text"
                       value={newNodeKeywords}
                       onChange={(e) => setNewNodeKeywords(e.target.value)}
-                      placeholder="X-Ray, Scan, Block A, 104..."
+                      placeholder="104, AI, Robotics, Block A..."
                       className="input py-2 text-xs"
                     />
                   </div>
@@ -2139,12 +4360,12 @@ export const AdminMapBuilderPage: React.FC = () => {
                     Show in public Places Directory
                   </label>
 
-                  {/* Immediate Real Photo Attachment + Camera Compass Heading */}
+                  {/* Immediate Real Photo / 360° Video Attachment + Preview Strip */}
                   <div className="rounded-2xl bg-slate-50 p-3 ring-1 ring-slate-200 space-y-2.5">
                     <div className="text-xs font-bold text-slate-800 flex items-center justify-between gap-1.5">
                       <span className="flex items-center gap-1.5">
                         <Camera className="h-3.5 w-3.5 text-cyan-600" />
-                        Attach Reference Photos (Optional)
+                        Attach Photos / 360° (Drop or Paste!)
                       </span>
                       {newNodeFiles.length > 0 && (
                         <span className="rounded-md bg-emerald-100 px-2 py-0.5 text-[10px] font-extrabold text-emerald-800">
@@ -2155,11 +4376,18 @@ export const AdminMapBuilderPage: React.FC = () => {
                     <input
                       ref={newNodeGalleryRef}
                       type="file"
-                      accept="image/*"
+                      accept="image/*,video/*"
                       multiple
                       onChange={(e) => {
                         const incoming = e.target.files ? Array.from(e.target.files) : [];
-                        if (incoming.length > 0) setNewNodeFiles((prev) => [...prev, ...incoming]);
+                        if (incoming.length > 0) {
+                          const mapped = incoming.map((f) => ({
+                            file: f,
+                            preview: isVideoFile(f) ? '' : URL.createObjectURL(f),
+                            isVid: isVideoFile(f),
+                          }));
+                          setNewNodeFiles((prev) => [...prev, ...mapped]);
+                        }
                         e.target.value = '';
                       }}
                       className="hidden"
@@ -2171,7 +4399,14 @@ export const AdminMapBuilderPage: React.FC = () => {
                       capture="environment"
                       onChange={(e) => {
                         const incoming = e.target.files ? Array.from(e.target.files) : [];
-                        if (incoming.length > 0) setNewNodeFiles((prev) => [...prev, ...incoming]);
+                        if (incoming.length > 0) {
+                          const mapped = incoming.map((f) => ({
+                            file: f,
+                            preview: URL.createObjectURL(f),
+                            isVid: false,
+                          }));
+                          setNewNodeFiles((prev) => [...prev, ...mapped]);
+                        }
                         e.target.value = '';
                       }}
                       className="hidden"
@@ -2183,7 +4418,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                         className="flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-600 transition"
                       >
                         <ImageIcon className="h-3.5 w-3.5 text-cyan-400" />
-                        <span>Gallery Photos</span>
+                        <span>Gallery / 360°</span>
                       </button>
                       <button
                         type="button"
@@ -2194,9 +4429,55 @@ export const AdminMapBuilderPage: React.FC = () => {
                         <span>Take Photo</span>
                       </button>
                     </div>
+
+                    {newNodeFiles.length >= 2 && (
+                      <label className="flex items-center gap-1.5 rounded-xl bg-cyan-50 px-2.5 py-1.5 text-[11px] font-extrabold text-cyan-900 ring-1 ring-cyan-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={stitchNewNode360}
+                          onChange={(e) => setStitchNewNode360(e.target.checked)}
+                          className="rounded text-cyan-600"
+                        />
+                        <span>🌐 Stitch {newNodeFiles.length} photos into 1 seamless 360°</span>
+                      </label>
+                    )}
+
+                    {newNodeFiles.length > 0 && (
+                      <div className="flex items-center gap-2 overflow-x-auto pt-0.5">
+                        {newNodeFiles.map((item, idx) => (
+                          <div
+                            key={idx}
+                            className="relative h-14 w-16 shrink-0 overflow-hidden rounded-xl bg-slate-900 ring-1 ring-slate-300"
+                          >
+                            {item.isVid ? (
+                              <div className="flex h-full items-center justify-center text-cyan-300">
+                                <Video className="h-5 w-5" />
+                              </div>
+                            ) : (
+                              <img
+                                src={item.preview}
+                                alt=""
+                                className="h-full w-full object-cover"
+                              />
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (item.preview) URL.revokeObjectURL(item.preview);
+                                setNewNodeFiles((prev) => prev.filter((_, i) => i !== idx));
+                              }}
+                              className="absolute top-0.5 right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-rose-600 text-white"
+                            >
+                              <X className="h-2.5 w-2.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        Camera Facing Direction (for Step-1 Turn Hint)
+                        Camera Facing Direction
                       </label>
                       <select
                         value={newNodeHeading}
@@ -2223,7 +4504,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                       ) : (
                         <Plus className="h-4 w-4" />
                       )}
-                      Create Pin{newNodeFiles.length > 0 ? ` & Index ${newNodeFiles.length} Photo(s)` : ''}
+                      Save Pin{newNodeFiles.length > 0 ? ` + ${newNodeFiles.length} Photo(s)` : ''}
                     </button>
                     <button
                       type="button"
@@ -2243,7 +4524,7 @@ export const AdminMapBuilderPage: React.FC = () => {
             <div className="card p-5 space-y-4 ring-2 ring-indigo-500/50">
               <div>
                 <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-600">
-                  Path & Vertical Shaft Connector
+                  Path &amp; Vertical Shaft Connector
                 </span>
                 <h2 className="font-display text-base font-extrabold text-slate-950 mt-0.5">
                   {connectFromNode
@@ -2251,7 +4532,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                     : 'Click first pin on the floorplan (or pick below)'}
                 </h2>
                 <p className="text-xs text-slate-500 mt-1">
-                  Click Pin A then Pin B on the same floor to draw a walkable path — or use the Cross-Floor connector below to link lifts and stairs across floors!
+                  Click Pin A then Pin B on the same floor to chain walkable paths — or use Cross-Floor Shaft below to link lifts and stairs across floors!
                 </p>
               </div>
 
@@ -2320,11 +4601,11 @@ export const AdminMapBuilderPage: React.FC = () => {
             </div>
           )}
 
-          {/* 3. SELECTED EDGE INSPECTOR */}
+          {/* 3. FULL SELECTED EDGE INSPECTOR (Kind, Accessibility, Stretcher, Distance) */}
           {selectedEdge && (
-            <div className="card p-5 space-y-3">
+            <div className="card p-5 space-y-3 ring-2 ring-amber-400/60">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold uppercase tracking-wider text-cyan-700">
+                <span className="text-xs font-bold uppercase tracking-wider text-amber-700">
                   Selected Path Segment
                 </span>
                 <button
@@ -2335,69 +4616,102 @@ export const AdminMapBuilderPage: React.FC = () => {
                   <X className="h-4 w-4" />
                 </button>
               </div>
-              <div className="text-sm font-bold text-slate-900">
+              <div className="text-sm font-extrabold text-slate-900">
                 {graph.nodes.find((n) => n.id === selectedEdge.source)?.name || selectedEdge.source}{' '}
                 ↔{' '}
                 {graph.nodes.find((n) => n.id === selectedEdge.target)?.name || selectedEdge.target}
               </div>
-              <div className="text-xs text-slate-600 flex flex-wrap gap-2">
-                <span className="chip bg-slate-100 text-slate-700">
-                  Kind: {selectedEdge.kind}
-                </span>
-                <span className="chip bg-cyan-50 text-cyan-900 font-bold">
-                  {Math.round(selectedEdge.distance * 10) / 10} m · ~{estimateWalkSteps(selectedEdge.distance)} steps · {formatEta(selectedEdge.distance / 1.3)}
-                </span>
-                <span className="chip bg-emerald-50 text-emerald-800">
-                  {selectedEdge.accessible ? '♿ Accessible' : 'Stairs Only'}
-                </span>
-              </div>
 
-              {/* Direct Real-World Path Distance Override */}
               <form
-                onSubmit={(e) => void handleSaveSelectedEdgeDistance(e)}
-                className="rounded-2xl bg-slate-50 p-3 ring-1 ring-slate-200 space-y-2"
+                onSubmit={(e) => void handleSaveSelectedEdge(e)}
+                className="rounded-2xl bg-slate-50 p-3.5 ring-1 ring-slate-200 space-y-2.5"
               >
-                <label className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
-                  Edit Real-World Corridor Distance
-                </label>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="number"
-                    step="0.5"
-                    min="0.5"
-                    required
-                    value={edgeDistDraft}
-                    onChange={(e) => setEdgeDistDraft(e.target.value)}
-                    className="input min-h-[40px] py-1.5 text-xs font-bold flex-1"
-                  />
+                <div>
+                  <label className="label">Path Type</label>
                   <select
-                    value={edgeDistUnit}
+                    value={editEdgeKind}
                     onChange={(e) => {
-                      const next = e.target.value as 'meters' | 'steps';
-                      const cur = Number(edgeDistDraft);
-                      if (Number.isFinite(cur) && cur > 0) {
-                        if (edgeDistUnit === 'meters' && next === 'steps') {
-                          setEdgeDistDraft(String(estimateWalkSteps(cur)));
-                        } else if (edgeDistUnit === 'steps' && next === 'meters') {
-                          setEdgeDistDraft(String(Math.round(cur * 0.72 * 10) / 10));
-                        }
+                      const nextKind = e.target.value as EdgeKind;
+                      setEditEdgeKind(nextKind);
+                      if (nextKind === 'stairs') {
+                        setEditEdgeAccessible(false);
+                        setEditEdgeStretcher(false);
                       }
-                      setEdgeDistUnit(next);
                     }}
-                    className="min-h-[40px] rounded-xl bg-white px-2.5 text-xs font-bold text-slate-800 ring-1 ring-slate-200"
-                    aria-label="Corridor distance unit"
+                    className="input py-1.5 text-xs font-bold bg-white"
                   >
-                    <option value="meters">m</option>
-                    <option value="steps">steps</option>
+                    <option value="walk">Corridor Walk</option>
+                    <option value="door">Room Doorway</option>
+                    <option value="lift">Elevator / Lift</option>
+                    <option value="stairs">Staircase</option>
+                    <option value="outdoor">Outdoor Walkway</option>
                   </select>
-                  <button
-                    type="submit"
-                    disabled={busyAction}
-                    className="min-h-[40px] rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-indigo-500 transition shrink-0"
-                  >
-                    Save
-                  </button>
                 </div>
+
+                <div>
+                  <label className="label">Real Distance</label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0.5"
+                      required
+                      value={edgeDistDraft}
+                      onChange={(e) => setEdgeDistDraft(e.target.value)}
+                      className="input min-h-[38px] py-1.5 text-xs font-bold flex-1 bg-white"
+                    />
+                    <select
+                      value={edgeDistUnit}
+                      onChange={(e) => {
+                        const next = e.target.value as 'meters' | 'steps';
+                        const cur = Number(edgeDistDraft);
+                        if (Number.isFinite(cur) && cur > 0) {
+                          if (edgeDistUnit === 'meters' && next === 'steps') {
+                            setEdgeDistDraft(String(estimateWalkSteps(cur)));
+                          } else if (edgeDistUnit === 'steps' && next === 'meters') {
+                            setEdgeDistDraft(String(Math.round(cur * 0.72 * 10) / 10));
+                          }
+                        }
+                        setEdgeDistUnit(next);
+                      }}
+                      className="min-h-[38px] rounded-xl bg-white px-2.5 text-xs font-bold text-slate-800 ring-1 ring-slate-200"
+                    >
+                      <option value="meters">m</option>
+                      <option value="steps">steps</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 text-xs pt-0.5">
+                  <label className="inline-flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editEdgeAccessible}
+                      disabled={editEdgeKind === 'stairs'}
+                      onChange={(e) => setEditEdgeAccessible(e.target.checked)}
+                      className="rounded text-indigo-600"
+                    />
+                    ♿ Wheelchair
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editEdgeStretcher}
+                      disabled={editEdgeKind === 'stairs' || !editEdgeAccessible}
+                      onChange={(e) => setEditEdgeStretcher(e.target.checked)}
+                      className="rounded text-amber-600"
+                    />
+                    🛏️ Stretcher
+                  </label>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={busyAction}
+                  className="w-full min-h-[40px] rounded-xl bg-indigo-600 py-2 text-xs font-extrabold text-white hover:bg-indigo-500 transition"
+                >
+                  Save Path Settings
+                </button>
               </form>
 
               <button
@@ -2412,20 +4726,37 @@ export const AdminMapBuilderPage: React.FC = () => {
             </div>
           )}
 
-          {/* 4. SELECTED NODE INSPECTOR & REAL PHOTO UPLOADER */}
+          {/* 4. COMPLETE SELECTED NODE INSPECTOR + MULTI-PHOTO / 360° STUDIO */}
           {selectedNode && editorMode === 'select' && (
-            <div className="card p-5 space-y-4">
+            <div
+              onDragOver={(e) => {
+                if (e.dataTransfer?.types?.includes('Files')) {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'copy';
+                }
+              }}
+              onDrop={(e) => {
+                if (e.dataTransfer?.files?.length) {
+                  e.preventDefault();
+                  void uploadFilesToTargetNode(
+                    selectedNode,
+                    Array.from(e.dataTransfer.files),
+                    false,
+                  );
+                }
+              }}
+              className="card p-4 sm:p-5 space-y-4 ring-1 ring-indigo-200"
+            >
               <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
-                <div>
+                <div className="min-w-0">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-600">
-                    Selected Pin · {selectedNode.building_name} ·{' '}
-                    {formatLevel(selectedNode.level)}
+                    Selected Pin · {selectedNode.building_name} · {formatLevel(selectedNode.level)}
                   </span>
-                  <h2 className="font-display text-lg font-extrabold text-slate-950">
+                  <h2 className="font-display text-lg font-extrabold text-slate-950 truncate">
                     {selectedNode.name}
                   </h2>
                   <p className="text-[11px] text-slate-500">
-                    Position: ({selectedNode.x}m, {selectedNode.y}m) · Drag pin on map to reposition
+                    ({selectedNode.x}m, {selectedNode.y}m) · Drag pin on map or drop photos here
                   </p>
                 </div>
                 <button
@@ -2437,29 +4768,100 @@ export const AdminMapBuilderPage: React.FC = () => {
                 </button>
               </div>
 
-              {selectedNode.photo_url && (
-                <div className="relative h-32 w-full overflow-hidden rounded-2xl bg-slate-900">
-                  <img
-                    src={mediaUrl(selectedNode.photo_url)}
-                    alt={selectedNode.name}
-                    className="h-full w-full object-cover"
-                  />
-                  <span className="absolute right-2 top-2 rounded-md bg-slate-950/80 px-2 py-0.5 text-[10px] font-bold text-cyan-300">
-                    {selectedNode.photo_count} Real Photo{selectedNode.photo_count === 1 ? '' : 's'}
-                  </span>
-                </div>
-              )}
+              {/* LIVE PRIMARY PHOTO / DRAGGABLE 360° PREVIEW */}
+              {selectedNodePhotos.length > 0 && (() => {
+                const primary = selectedNodePhotos[0];
+                const isPano =
+                  primary.ocr_text === '360° Panorama' || primary.media_type === 'video';
+                return (
+                  <div className="space-y-2">
+                    <div className="relative h-40 w-full overflow-hidden rounded-2xl bg-slate-900 ring-1 ring-slate-200">
+                      {isPano ? (
+                        <div
+                          onMouseDown={(e) => {
+                            inspectorDragRef.current = {
+                              startX: e.clientX,
+                              initYaw: inspectorPanoYaw,
+                            };
+                          }}
+                          onMouseMove={(e) => {
+                            if (!inspectorDragRef.current) return;
+                            const dx = e.clientX - inspectorDragRef.current.startX;
+                            setInspectorPanoYaw(inspectorDragRef.current.initYaw - dx * 0.25);
+                          }}
+                          onMouseUp={() => {
+                            inspectorDragRef.current = null;
+                          }}
+                          onTouchStart={(e) => {
+                            if (e.touches[0]) {
+                              inspectorDragRef.current = {
+                                startX: e.touches[0].clientX,
+                                initYaw: inspectorPanoYaw,
+                              };
+                            }
+                          }}
+                          onTouchMove={(e) => {
+                            if (!inspectorDragRef.current || !e.touches[0]) return;
+                            const dx = e.touches[0].clientX - inspectorDragRef.current.startX;
+                            setInspectorPanoYaw(inspectorDragRef.current.initYaw - dx * 0.3);
+                          }}
+                          onTouchEnd={() => {
+                            inspectorDragRef.current = null;
+                          }}
+                          style={{
+                            backgroundImage: `url("${mediaUrl(primary.url)}")`,
+                            backgroundRepeat: 'repeat-x',
+                            backgroundSize: 'auto 100%',
+                            backgroundPosition: `${inspectorPanoYaw}% 50%`,
+                          }}
+                          className="h-full w-full cursor-grab active:cursor-grabbing"
+                        >
+                          <span className="pointer-events-none absolute top-2 left-2 rounded-lg bg-cyan-400 px-2 py-0.5 text-[10px] font-black text-slate-950 shadow">
+                            🌐 360° · DRAG TO SPIN
+                          </span>
+                        </div>
+                      ) : (
+                        <img
+                          src={mediaUrl(primary.thumbnail_url || primary.url)}
+                          alt={selectedNode.name}
+                          className="h-full w-full object-cover"
+                        />
+                      )}
+                      <span className="pointer-events-none absolute right-2 top-2 rounded-md bg-slate-950/80 px-2 py-0.5 text-[10px] font-bold text-cyan-300">
+                        {selectedNodePhotos.length} Saved ✓
+                      </span>
+                    </div>
 
-              {/* Quick Photo Upload with Compass Heading */}
-              <div className="rounded-2xl bg-cyan-50/60 p-3.5 ring-1 ring-cyan-200/80 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                    {selectedDatasetNode && (
+                      <button
+                        type="button"
+                        onClick={() => setHotspotRoom(selectedDatasetNode)}
+                        className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-1.5 text-xs font-extrabold text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100 transition"
+                      >
+                        <MousePointerClick className="h-3.5 w-3.5 text-emerald-600" />
+                        <span>Place Clickable Door Hotspots Inside Photo</span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* PHOTO / 360° / STITCH UPLOAD BOX */}
+              <div className="rounded-2xl bg-cyan-50/70 p-3.5 ring-1 ring-cyan-200/90 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
                     <Camera className="h-3.5 w-3.5 text-cyan-600" />
-                    Upload Real Photos for This Spot
+                    Add Photos or 360° Panorama
                   </span>
-                  <span className="text-[11px] font-semibold text-cyan-800">
-                    {selectedNode.photo_count} indexed
-                  </span>
+                  <label className="inline-flex items-center gap-1 text-[10px] font-bold text-cyan-900 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoHdrRescue}
+                      onChange={(e) => setAutoHdrRescue(e.target.checked)}
+                      className="rounded text-cyan-600"
+                    />
+                    <span>✨ HDR Rescue</span>
+                  </label>
                 </div>
 
                 <div>
@@ -2485,11 +4887,17 @@ export const AdminMapBuilderPage: React.FC = () => {
                 <input
                   ref={inspectorPhotoRef}
                   type="file"
-                  accept="image/*"
+                  accept="image/*,video/*"
                   multiple
                   className="hidden"
                   onChange={(e) => {
-                    void handleUploadPhotosForSelectedNode(e.target.files);
+                    if (e.target.files?.length) {
+                      void uploadFilesToTargetNode(
+                        selectedNode,
+                        Array.from(e.target.files),
+                        false,
+                      );
+                    }
                     e.target.value = '';
                   }}
                 />
@@ -2500,38 +4908,167 @@ export const AdminMapBuilderPage: React.FC = () => {
                   capture="environment"
                   className="hidden"
                   onChange={(e) => {
-                    void handleUploadPhotosForSelectedNode(e.target.files);
+                    if (e.target.files?.length) {
+                      void uploadFilesToTargetNode(
+                        selectedNode,
+                        Array.from(e.target.files),
+                        false,
+                      );
+                    }
                     e.target.value = '';
                   }}
                 />
-                <div className="grid grid-cols-2 gap-2">
+                <input
+                  ref={inspectorStitchRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files?.length) {
+                      const arr = Array.from(e.target.files);
+                      void uploadFilesToTargetNode(selectedNode, arr, arr.length >= 2);
+                    }
+                    e.target.value = '';
+                  }}
+                />
+
+                {uploadingPhotos && (
+                  <div className="flex items-center gap-2 rounded-xl bg-slate-950 px-3 py-2 text-[11px] font-bold text-cyan-300">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                    <span className="truncate">{uploadProgressText || 'Indexing photos...'}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-3 gap-1.5">
                   <button
                     type="button"
                     disabled={uploadingPhotos}
                     onClick={() => inspectorPhotoRef.current?.click()}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 py-2 text-xs font-bold text-white hover:bg-indigo-600 disabled:opacity-50 transition"
+                    className="min-h-[40px] inline-flex items-center justify-center gap-1 rounded-xl bg-slate-900 px-2 py-2 text-[11px] font-extrabold text-white hover:bg-indigo-600 disabled:opacity-50 transition"
                   >
-                    {uploadingPhotos ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Upload className="h-3.5 w-3.5 text-cyan-400" />
-                    )}
-                    {uploadingPhotos ? 'Indexing...' : 'Gallery Photos'}
+                    <Upload className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
+                    <span>+ Photo</span>
                   </button>
                   <button
                     type="button"
                     disabled={uploadingPhotos}
-                    onClick={() => inspectorCameraRef.current?.click()}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-white py-2 text-xs font-bold text-slate-800 ring-1 ring-slate-200 hover:bg-slate-100 disabled:opacity-50 transition"
+                    onClick={() => setCamera360Open(true)}
+                    className="min-h-[40px] inline-flex items-center justify-center gap-1 rounded-xl bg-emerald-600 px-2 py-2 text-[11px] font-extrabold text-white hover:bg-emerald-500 disabled:opacity-50 transition"
                   >
-                    <Camera className="h-3.5 w-3.5 text-indigo-600" />
-                    <span>Snap Camera</span>
+                    <Camera className="h-3.5 w-3.5 shrink-0" />
+                    <span>360° Cam</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={uploadingPhotos}
+                    onClick={() => inspectorStitchRef.current?.click()}
+                    className="min-h-[40px] inline-flex items-center justify-center gap-1 rounded-xl bg-white px-2 py-2 text-[11px] font-extrabold text-cyan-900 ring-1 ring-cyan-300 hover:bg-cyan-100 disabled:opacity-50 transition"
+                    title="Select 2–8 wall photos to stitch into one 360° panorama"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-cyan-600 shrink-0" />
+                    <span>Stitch 360°</span>
                   </button>
                 </div>
+
+                {/* Full Multi-Photo Gallery Manager for Selected Pin */}
+                {selectedNodePhotos.length > 0 && (
+                  <div className="space-y-1.5 pt-1 max-h-52 overflow-y-auto pr-0.5">
+                    {selectedNodePhotos.map((ph, idx) => (
+                      <div
+                        key={ph.id}
+                        className="flex items-center gap-2 rounded-xl bg-white p-2 ring-1 ring-slate-200"
+                      >
+                        <img
+                          src={mediaUrl(ph.thumbnail_url || ph.url)}
+                          alt=""
+                          className="h-11 w-12 shrink-0 rounded-lg bg-slate-200 object-cover"
+                        />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <input
+                            type="text"
+                            defaultValue={ph.ocr_text || ''}
+                            placeholder="Signboard OCR / Label..."
+                            onBlur={(e) => {
+                              const val = e.target.value.trim();
+                              if (val !== (ph.ocr_text || '')) {
+                                void handleInspectorUpdatePhotoMeta(ph.id, { ocr_text: val });
+                              }
+                            }}
+                            className="w-full rounded bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-800 ring-1 ring-slate-200"
+                          />
+                          <div className="flex flex-wrap items-center gap-1">
+                            {idx > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => void handleInspectorPromotePhoto(ph.id)}
+                                className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900"
+                              >
+                                <Star className="h-2.5 w-2.5" /> Primary
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setStudioPhotoTarget({
+                                  photoId: ph.id,
+                                  nodeId: selectedNode.id,
+                                  roomName: selectedNode.name,
+                                  photoUrl: ph.url,
+                                  ocrText: ph.ocr_text,
+                                })
+                              }
+                              className="inline-flex items-center gap-0.5 rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-900 hover:bg-violet-200"
+                              title="Open Photo Studio: Straighten, HDR, Privacy Blur Brush & Door Sign OCR"
+                            >
+                              <SlidersHorizontal className="h-2.5 w-2.5" /> Studio
+                            </button>
+                            {(ph.id.startsWith('local-') ||
+                              ph.id.startsWith('visitor-') ||
+                              ph.url.startsWith('blob:') ||
+                              ph.url.startsWith('data:')) && (
+                              <button
+                                type="button"
+                                onClick={() => void handleInspectorRotatePhoto(ph.id)}
+                                className="inline-flex items-center gap-0.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-700 hover:bg-slate-200"
+                              >
+                                <RotateCw className="h-2.5 w-2.5" /> 90°
+                              </button>
+                            )}
+                            <select
+                              value={selectedNode.id}
+                              onChange={(e) =>
+                                void handleInspectorUpdatePhotoMeta(ph.id, {
+                                  node_id: e.target.value,
+                                })
+                              }
+                              aria-label="Reassign photo to another room"
+                              className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-700 max-w-[110px]"
+                            >
+                              {graph.nodes.map((nd) => (
+                                <option key={nd.id} value={nd.id}>
+                                  → {nd.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleInspectorDeletePhoto(ph.id)}
+                          className="rounded-lg bg-rose-50 p-1.5 text-rose-600 hover:bg-rose-600 hover:text-white transition shrink-0"
+                          title="Delete photo"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
-              {/* Edit Pin Metadata Form */}
-              <form onSubmit={(e) => void handleSaveSelectedNode(e)} className="space-y-3">
+              {/* PRECISION PIN COORDINATES, FLOOR REASSIGNMENT & METADATA FORM */}
+              <form onSubmit={(e) => void handleSaveSelectedNode(e)} className="space-y-2.5">
                 <div>
                   <label className="label">Name</label>
                   <input
@@ -2539,9 +5076,71 @@ export const AdminMapBuilderPage: React.FC = () => {
                     required
                     value={editName}
                     onChange={(e) => setEditName(e.target.value)}
-                    className="input py-2 text-xs"
+                    className="input py-2 text-xs font-bold"
                   />
                 </div>
+
+                {/* Exact X / Y Coordinates + 1-Tap Corridor Axis Alignment */}
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[11px] font-bold text-slate-600">X (m)</label>
+                      <button
+                        type="button"
+                        onClick={() => void handleAlignSelectedPinToCorridor('x')}
+                        className="text-[10px] font-bold text-indigo-600 hover:underline"
+                        title="Snap X coordinate to align vertically with nearest corridor"
+                      >
+                        Align X
+                      </button>
+                    </div>
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={editX}
+                      onChange={(e) => setEditX(e.target.value)}
+                      className="input py-1.5 text-xs font-mono font-bold"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[11px] font-bold text-slate-600">Y (m)</label>
+                      <button
+                        type="button"
+                        onClick={() => void handleAlignSelectedPinToCorridor('y')}
+                        className="text-[10px] font-bold text-indigo-600 hover:underline"
+                        title="Snap Y coordinate to align horizontally with nearest corridor"
+                      >
+                        Align Y
+                      </button>
+                    </div>
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={editY}
+                      onChange={(e) => setEditY(e.target.value)}
+                      className="input py-1.5 text-xs font-mono font-bold"
+                    />
+                  </div>
+                </div>
+
+                {allVenueFloors.length > 1 && (
+                  <div>
+                    <label className="label">Building &amp; Floor Assignment</label>
+                    <select
+                      value={editFloorId}
+                      onChange={(e) => setEditFloorId(e.target.value)}
+                      className="input py-2 text-xs font-bold"
+                    >
+                      {allVenueFloors.map((fl) => (
+                        <option key={fl.floorId} value={fl.floorId}>
+                          {fl.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="label">Kind</label>
@@ -2567,6 +5166,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                     />
                   </div>
                 </div>
+
                 <div>
                   <label className="label">OCR / Search Keywords</label>
                   <input
@@ -2576,6 +5176,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                     className="input py-2 text-xs"
                   />
                 </div>
+
                 <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
                   <input
                     type="checkbox"
@@ -2613,31 +5214,77 @@ export const AdminMapBuilderPage: React.FC = () => {
             </div>
           )}
 
-          {/* Default Quick-Guide Card when nothing is selected */}
+          {/* 5. QUICK PIN DIRECTORY & JUMP LIST (When nothing is selected in Select mode) */}
           {editorMode === 'select' && !selectedNode && !selectedEdge && (
-            <div className="card p-5 space-y-3 bg-slate-50/70">
-              <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-indigo-600">
-                <MapPin className="h-4 w-4" />
-                3-Step Creator Workflow
+            <div className="card p-4 sm:p-5 space-y-3 bg-white">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-indigo-600">
+                  <MapPin className="h-4 w-4" />
+                  Floor Pins ({matchingQuickJumpPins.length})
+                </div>
+                <button
+                  type="button"
+                  onClick={() => photoStampInputRef.current?.click()}
+                  className="text-[11px] font-extrabold text-cyan-700 hover:underline"
+                >
+                  + Photo-Pin Stamper
+                </button>
               </div>
-              <ol className="space-y-2 text-xs text-slate-600 list-decimal list-inside leading-relaxed">
-                <li>
-                  <strong>Upload Floor Blueprint:</strong> Optional PNG/JPG architectural drawing rendered underneath your pins.
-                </li>
-                <li>
-                  <strong>Drop Pins &amp; Upload Real Photos:</strong> Use the <em>Drag &amp; Drop Stamp Palette</em> above or switch to{' '}
-                  <em>&ldquo;2. Custom Pin + Photo&rdquo;</em> to place rooms, corridors, lifts, exits, and attach real camera photos.
-                </li>
-                <li>
-                  <strong>Connect Walkable & Lift Paths:</strong> Switch to{' '}
-                  <em>"3. Connect Walk / Lift Paths"</em> to link corridors and multi-floor shafts — live AI visual signatures &amp; A* routes update automatically!
-                </li>
-              </ol>
+
+              <div className="relative">
+                <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                <input
+                  type="text"
+                  value={pinSearchQuery}
+                  onChange={(e) => setPinSearchQuery(e.target.value)}
+                  placeholder="Jump to any room or pin..."
+                  className="input pl-8 py-1.5 text-xs"
+                />
+              </div>
+
+              <div className="max-h-60 overflow-y-auto space-y-1.5 pr-0.5">
+                {matchingQuickJumpPins.map((nd) => (
+                  <button
+                    key={nd.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedLevel(nd.level);
+                      if (nd.building_id) setSelectedBuildingId(nd.building_id);
+                      setSelectedNodeId(nd.id);
+                    }}
+                    className="w-full flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-left text-xs hover:bg-indigo-50 ring-1 ring-slate-200/80 transition"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900 truncate">{nd.name}</div>
+                      <div className="text-[10px] text-slate-500 truncate">
+                        {formatLevel(nd.level)} · ({nd.x}m, {nd.y}m)
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                        nd.photo_count > 0
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {nd.photo_count > 0 ? `📷 ${nd.photo_count}` : '0 img'}
+                    </span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="rounded-2xl bg-slate-50 p-3 text-[11px] text-slate-600 space-y-1 ring-1 ring-slate-200/70">
+                <div className="font-extrabold text-slate-800">Pro Mapping Shortcuts:</div>
+                <div>• <strong>Drag &amp; drop photos</strong> from your folder directly onto any pin or empty map spot.</div>
+                <div>• Press <strong>Ctrl+V</strong> to paste a clipboard photo straight onto the selected room.</div>
+                <div>• Use <strong>Batch Wing</strong> above to generate 10+ aligned rooms &amp; corridors at once.</div>
+              </div>
             </div>
           )}
         </div>
       </div>
 
+      {/* 360° & HD CAMERA STUDIO MODAL (Uploads directly to selectedNode when selected!) */}
       <Camera360CaptureModal
         open={camera360Open}
         onClose={() => setCamera360Open(false)}
@@ -2645,29 +5292,161 @@ export const AdminMapBuilderPage: React.FC = () => {
         targetLabel={
           selectedNode
             ? `${selectedNode.name} (${formatLevel(selectedNode.level)})`
-            : `${activeFloor?.name || formatLevel(selectedLevel)} · Auto-3D Floor Model`
+            : `${activeFloor?.name || formatLevel(selectedLevel)} · Smart Auto-Map`
         }
-        submitting={busyAction}
+        submitting={busyAction || uploadingPhotos}
         onSubmitFrames={async (files) => {
+          setCamera360Open(false);
+          if (files.length === 0) return;
+          if (selectedNode) {
+            await uploadFilesToTargetNode(selectedNode, files, false);
+            return;
+          }
           setBusyAction(true);
           try {
             const res = await autoMapAdminDataset(venue.slug, {
               mode: 'ocr',
               levelFilter: selectedLevel,
-              fallbackNodeId: selectedNode?.id ?? graph.nodes[0]?.id ?? null,
+              fallbackNodeId: graph.nodes.find((n) => n.level === selectedLevel)?.id ?? graph.nodes[0]?.id ?? null,
               files,
             });
-            setCamera360Open(false);
-            await loadMapBundle();
+            await loadMapBundle(true);
             await refreshVenues();
             showToast(
-              `360° Auto-Model built: ${res.accepted.length} frames indexed, ${res.nodes_updated} spots mapped, +${res.edges_created} 3D paths connected!`,
+              `Indexed ${res.accepted.length} frame(s) across ${res.nodes_updated} room(s) on ${formatLevel(selectedLevel)}!`,
             );
           } catch (err) {
-            alert(err instanceof Error ? err.message : '360° Auto-Mapping failed.');
+            showToast(err instanceof Error ? err.message : '360° Auto-Mapping failed.');
           } finally {
             setBusyAction(false);
           }
+        }}
+      />
+
+      {/* CLICK-ON-DOOR 360° HOTSPOT EDITOR MODAL */}
+      <HotspotEditorModal
+        open={hotspotRoom !== null}
+        onClose={() => setHotspotRoom(null)}
+        slug={selectedSlug}
+        room={hotspotRoom}
+        allNodes={graph.nodes}
+      />
+
+      {/* BLUEPRINT + VIDEO SMART CORRIDOR AUTO-MAPPER MODAL */}
+      <CorridorWalkVideoModal
+        open={walkVideoModalOpen}
+        onClose={() => setWalkVideoModalOpen(false)}
+        venueName={venue.name}
+        venueSlug={selectedSlug}
+        floors={allVenueFloors}
+        defaultFloorId={activeFloor?.id || allVenueFloors[0]?.floorId || ''}
+        onRunWalkVideo={async (videoFile, bldgId, flrId, maxStops, onProg, opts) => {
+          const rep = await mapCorridorWalkVideo(
+            selectedSlug,
+            videoFile,
+            bldgId,
+            flrId,
+            maxStops,
+            onProg,
+            opts,
+          );
+          await loadMapBundle(true);
+          await refreshVenues();
+          showToast(
+            `Mapped ${rep.keyframesSaved} keyframes (${(rep.blueprintRoomsPlotted ?? 0) + rep.roomsCreated + rep.roomsMatched} rooms mapped, ${rep.ocrNumbersRead} door signs read)!`,
+          );
+          return rep;
+        }}
+      />
+
+      {/* SMART OCR BULK PHOTO SORTER MODAL */}
+      {dataset && (
+        <SmartBulkOcrSortModal
+          open={smartSortModalOpen}
+          onClose={() => setSmartSortModalOpen(false)}
+          slug={selectedSlug}
+          venueName={venue.name}
+          rooms={dataset.nodes}
+          defaultBuildingId={activeBuilding?.id || venue.buildings[0]?.id || ''}
+          defaultFloorId={activeFloor?.id || venue.buildings[0]?.floors[0]?.id || ''}
+          onSaved={async (summaryMsg) => {
+            await loadMapBundle(true);
+            await refreshVenues();
+            showToast(summaryMsg);
+          }}
+        />
+      )}
+
+      {/* 1. FLOORPLAN AUTO-ROOM OCR SCANNER MODAL */}
+      <BlueprintOcrScannerModal
+        open={blueprintOcrModalOpen}
+        onClose={() => setBlueprintOcrModalOpen(false)}
+        building={activeBuilding}
+        floor={activeFloor}
+        existingFloorNodes={graph.nodes.filter(
+          (n) =>
+            n.level === selectedLevel &&
+            (!activeBuilding || !n.building_id || n.building_id === activeBuilding.id),
+        )}
+        onUploadBlueprintFile={handleUploadBlueprintForScanner}
+        onCommitPins={handleCommitBlueprintOcrPins}
+      />
+
+      {/* 2. COPY A FLOOR MODAL (WITH AUTO-RENUMBERING & VERTICAL SHAFT LINKS) */}
+      <CopyFloorModal
+        open={copyFloorModalOpen}
+        onClose={() => setCopyFloorModalOpen(false)}
+        slug={selectedSlug}
+        buildings={venue.buildings}
+        nodes={graph.nodes}
+        edges={graph.edges}
+        defaultSourceBuildingId={activeBuilding?.id || venue.buildings[0]?.id || ''}
+        defaultSourceFloorId={activeFloor?.id || venue.buildings[0]?.floors[0]?.id || ''}
+        onCopied={async (res, targetBldgId) => {
+          await loadMapBundle(true);
+          await refreshVenues();
+          setSelectedBuildingId(targetBldgId);
+          setSelectedLevel(res.targetFloor.level);
+          setSelectedNodeId(null);
+          showToast(
+            `Copied ${res.nodesCreated} pins, ${res.edgesCreated} paths${
+              res.shaftLinksCreated > 0 ? `, & ${res.shaftLinksCreated} lift/stair links` : ''
+            } to ${formatLevel(res.targetFloor.level, res.targetFloor.name)}!`,
+          );
+        }}
+      />
+
+      {/* 3. MAP HEALTH CHECK MODAL WITH 1-CLICK FIXES */}
+      <MapHealthCheckModal
+        open={healthModalOpen}
+        onClose={() => setHealthModalOpen(false)}
+        venueName={venue.name}
+        report={healthReport}
+        fixingId={fixingHealthId}
+        onJumpToIssue={handleJumpToHealthIssue}
+        onApplyFix={handleApplyHealthFix}
+        onFixAll={handleFixAllHealthIssues}
+      />
+
+      {/* 4. IN-BROWSER PHOTO STUDIO EDITOR (STRAIGHTEN, HDR, PRIVACY BLUR, SIGN OCR) */}
+      <PhotoStudioEditorModal
+        open={studioPhotoTarget !== null}
+        onClose={() => setStudioPhotoTarget(null)}
+        slug={selectedSlug}
+        photoId={studioPhotoTarget?.photoId || ''}
+        nodeId={studioPhotoTarget?.nodeId || ''}
+        roomName={studioPhotoTarget?.roomName || ''}
+        photoUrl={studioPhotoTarget?.photoUrl || ''}
+        initialOcrText={studioPhotoTarget?.ocrText}
+        allRooms={graph.nodes.map((n) => ({
+          node_id: n.id,
+          name: n.name,
+          level: n.level,
+        }))}
+        onSaved={async () => {
+          await loadMapBundle(true);
+          await refreshVenues();
+          showToast('Saved edited photo & updated 48-dim AI signature!');
         }}
       />
     </div>

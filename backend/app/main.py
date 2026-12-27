@@ -107,6 +107,30 @@ async def _security_and_bootstrap_middleware(request: Request, call_next):
                     {"detail": "Too many localization requests. Please wait a moment."},
                     status_code=429,
                 )
+        elif request.method == "POST" and path == "/api/blueprint/detect-rooms":
+            if _is_rate_limited((ip, "blueprint_ocr"), limit=20, window_s=60):
+                return JSONResponse(
+                    {"detail": "Too many blueprint OCR requests. Please wait a minute."},
+                    status_code=429,
+                )
+        elif request.method == "POST" and path == "/api/ocr/read-sign":
+            if _is_rate_limited((ip, "sign_ocr"), limit=120, window_s=60):
+                return JSONResponse(
+                    {"detail": "Too many signboard OCR requests. Please wait a moment."},
+                    status_code=429,
+                )
+        elif request.method == "POST" and path.startswith("/api/cloud-venues/"):
+            if _is_rate_limited((ip, "cloud_venues_write"), limit=15, window_s=60):
+                return JSONResponse(
+                    {"detail": "Too many cloud venue sync writes. Please wait a minute."},
+                    status_code=429,
+                )
+        elif request.method == "POST" and path.startswith("/api/venues/") and path.endswith("/reports"):
+            if _is_rate_limited((ip, "crowd_reports"), limit=12, window_s=60):
+                return JSONResponse(
+                    {"detail": "Too many issue reports submitted. Please wait a minute."},
+                    status_code=429,
+                )
         elif path.startswith("/api/"):
             if _is_rate_limited((ip, "api"), limit=240, window_s=60):
                 return JSONResponse(
@@ -150,10 +174,9 @@ async def _security_and_bootstrap_middleware(request: Request, call_next):
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
-    allow_origin_regex=r"^https://smart-navigator(?:-[a-z0-9-]+)?\.vercel\.app$",
     allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "Accept"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "X-Venue-Owner-Key"],
 )
 
 MEDIA_DIR.mkdir(parents=True, exist_ok=True)

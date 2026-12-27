@@ -6,7 +6,6 @@ html {
   -webkit-tap-highlight-color: transparent;
   -webkit-text-size-adjust: 100%;
   overscroll-behavior-x: none;
-  overscroll-behavior-y: none;
   overflow-x: clip;
   max-width: 100vw;
 }
@@ -376,6 +375,104 @@ body {
   background-image: linear-gradient(rgba(34, 211, 238, 0.14) 1px, transparent 1px),
     linear-gradient(90deg, rgba(34, 211, 238, 0.14) 1px, transparent 1px);
   background-size: 20px 20px;
+}
+
+/* ========================================================================= */
+/* GLOBAL MIDNIGHT CYBER GLASS THEME + DYNAMIC VENUE-ACCENT AURORA LIGHTING  */
+/* ========================================================================= */
+:root {
+  --venue-accent: #0ea5e9;
+  --venue-accent-rgb: 14, 165, 233;
+}
+
+.venue-aurora-backdrop {
+  background-image:
+    radial-gradient(620px circle at 14% 8%, rgba(var(--venue-accent-rgb), 0.24), transparent 62%),
+    radial-gradient(540px circle at 88% 12%, rgba(99, 102, 241, 0.2), transparent 60%);
+}
+
+.venue-accent-ring {
+  box-shadow: 0 0 0 1px rgba(var(--venue-accent-rgb), 0.35),
+    0 10px 30px -8px rgba(var(--venue-accent-rgb), 0.28);
+}
+
+html.theme-cyber body {
+  background-color: #060b18;
+  color: #f1f5f9;
+}
+
+/* Transform public visitor surfaces into Midnight Cyber Glass while leaving .admin-studio-shell untouched */
+html.theme-cyber .visitor-surface {
+  background-color: #060b18 !important;
+  color: #f1f5f9;
+}
+
+html.theme-cyber .visitor-surface .bg-slate-50,
+html.theme-cyber .visitor-surface .to-slate-50 {
+  --tw-gradient-to: #060b18 var(--tw-gradient-to-position);
+}
+
+html.theme-cyber .visitor-surface > .bg-slate-50,
+html.theme-cyber .visitor-surface .section-daylight {
+  background-color: #080e20 !important;
+}
+
+html.theme-cyber .visitor-surface .card {
+  background-color: rgba(15, 23, 42, 0.86) !important;
+  color: #f1f5f9 !important;
+  box-shadow: 0 12px 32px rgba(2, 6, 23, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.07) !important;
+  --tw-ring-color: rgba(148, 163, 184, 0.16) !important;
+}
+
+html.theme-cyber .visitor-surface .card .text-slate-950,
+html.theme-cyber .visitor-surface .card .text-slate-900,
+html.theme-cyber .visitor-surface .card .text-slate-800 {
+  color: #f8fafc !important;
+}
+
+html.theme-cyber .visitor-surface .card .text-slate-700,
+html.theme-cyber .visitor-surface .card .text-slate-600,
+html.theme-cyber .visitor-surface .card .text-slate-500 {
+  color: #94a3b8 !important;
+}
+
+html.theme-cyber .visitor-surface .card .bg-slate-50,
+html.theme-cyber .visitor-surface .card .bg-slate-100 {
+  background-color: rgba(30, 41, 59, 0.78) !important;
+  color: #e2e8f0 !important;
+}
+
+html.theme-cyber .visitor-surface .card .input {
+  background-color: rgba(15, 23, 42, 0.9) !important;
+  color: #f8fafc !important;
+  --tw-ring-color: rgba(148, 163, 184, 0.25) !important;
+}
+
+html.theme-cyber .visitor-surface .visitor-heading {
+  color: #f8fafc !important;
+}
+
+html.theme-cyber .visitor-surface .visitor-muted {
+  color: #94a3b8 !important;
+}
+
+html.theme-cyber .visitor-surface .btn-ghost {
+  background-color: rgba(30, 41, 59, 0.85) !important;
+  color: #e2e8f0 !important;
+  --tw-ring-color: rgba(148, 163, 184, 0.25) !important;
+}
+
+/* Flowing Photon Light Pulse for 2D Floorplan Route Tubes */
+@keyframes photon-stream {
+  0% {
+    stroke-dashoffset: 64;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+.photon-route-stream {
+  animation: photon-stream 1.15s linear infinite;
 }
 
 /* Guaranteed final-cascade 16px mobile input/select font-size to prevent iOS Safari focus zoom */

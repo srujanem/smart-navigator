@@ -40,6 +40,7 @@ import {
 } from '../lib/api';
 import { formatLevel } from '../lib/locationStore';
 import { QrScannerModal } from './QrScannerModal';
+import { KeypointCorrespondenceStage } from './GraphicsEnhancements';
 import type {
   Candidate,
   GNode,
@@ -105,7 +106,7 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
   const [visibleTraceCount, setVisibleTraceCount] = useState(0);
   const [showCandidatesOverride, setShowCandidatesOverride] = useState(false);
   const [showAiOverlay, setShowAiOverlay] = useState(true);
-  const [compareMode, setCompareMode] = useState<'side' | 'wipe'>('side');
+  const [compareMode, setCompareMode] = useState<'side' | 'wipe' | 'keypoints'>('side');
   const [wipePercent, setWipePercent] = useState<number>(52);
   const [copiedMeetLink, setCopiedMeetLink] = useState(false);
   const [contribute, setContribute] = useState(true);
@@ -948,6 +949,17 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
                         >
                           Split-Wipe
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => setCompareMode('keypoints')}
+                          className={`rounded-lg px-2 py-1 transition ${
+                            compareMode === 'keypoints'
+                              ? 'bg-cyan-600 text-white'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          X-Ray Match
+                        </button>
                       </div>
                     )}
                     <span className="rounded-full bg-emerald-600 px-3 py-1 text-xs font-bold text-white shadow-sm">
@@ -956,8 +968,20 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
                   </div>
                 </div>
 
-                {/* Cinema HDR Comparison Stage: Side-by-Side OR Interactive Split-Wipe */}
-                {compareMode === 'wipe' && result.best.matched_photo_url ? (
+                {/* Cinema HDR Comparison Stage: X-Ray Keypoints OR Split-Wipe OR Side-by-Side */}
+                {compareMode === 'keypoints' && result.best.matched_photo_url ? (
+                  <KeypointCorrespondenceStage
+                    queryUrl={
+                      result.query_photo_url
+                        ? mediaUrl(result.query_photo_url)
+                        : previewUrl || ''
+                    }
+                    refUrl={mediaUrl(result.best.matched_photo_url)}
+                    refName={result.best.name}
+                    confidencePct={Math.round(result.confidence * 100)}
+                    ocrBoxes={ocrBoxes}
+                  />
+                ) : compareMode === 'wipe' && result.best.matched_photo_url ? (
                   <div className="space-y-2">
                     <div
                       onTouchMove={(e) => {

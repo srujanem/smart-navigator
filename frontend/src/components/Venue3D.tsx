@@ -12,17 +12,18 @@ import {
   Moon,
   Navigation,
   Orbit,
+  Plane,
   Radar,
   ScanLine,
   SlidersHorizontal,
   Sun,
   X,
 } from 'lucide-react';
-import type { Building, GEdge, GNode, Graph, VenueDetail } from '../lib/types';
+import type { BlueprintTransform, Building, GEdge, GNode, Graph, VenueDetail } from '../lib/types';
 import { mediaUrl } from '../lib/api';
 import { formatLevel } from '../lib/locationStore';
 
-export type Camera3DMode = 'orbit' | 'chase' | 'first_person' | 'top_down';
+export type Camera3DMode = 'orbit' | 'chase' | 'first_person' | 'drone' | 'top_down';
 export type Radar3DFilter = 'none' | 'emergency' | 'lift' | 'washroom';
 export type TwinRenderStyle = 'cyber' | 'daylight' | 'xray';
 
@@ -134,6 +135,168 @@ function rectBorder(w: number, d: number): [number, number, number][] {
     [-hw, 0, -hd],
   ];
 }
+
+/**
+ * Pure WebGL 3D Floating Billboard Callout Pill (Zero DOM Portals / Zero React 19 removeChild Issues)
+ */
+const FloatingSpriteCallout: React.FC<{
+  text: string;
+  accentColor: string;
+  yOffset?: number;
+}> = ({ text, accentColor, yOffset = 2.4 }) => {
+  const texture = useMemo(() => {
+    if (typeof document === 'undefined') return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = 420;
+    canvas.height = 92;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    // Rounded frosted dark-glass pill
+    const r = 26;
+    const x = 10;
+    const y = 10;
+    const w = 400;
+    const h = 72;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+
+    ctx.fillStyle = 'rgba(7, 11, 24, 0.9)';
+    ctx.fill();
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = accentColor;
+    ctx.stroke();
+
+    // Glowing indicator dot
+    ctx.beginPath();
+    ctx.arc(38, y + h / 2, 9, 0, Math.PI * 2);
+    ctx.fillStyle = accentColor;
+    ctx.fill();
+
+    // Crisp label text
+    ctx.font = '800 26px Inter, Segoe UI, system-ui, sans-serif';
+    ctx.fillStyle = '#f8fafc';
+    ctx.textBaseline = 'middle';
+    const label = text.length > 21 ? `${text.slice(0, 20)}…` : text;
+    ctx.fillText(label, 60, y + h / 2 + 1);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }, [text, accentColor]);
+
+  useEffect(() => {
+    return () => {
+      texture?.dispose();
+    };
+  }, [texture]);
+
+  if (!texture) return null;
+
+  return (
+    <sprite position={[0, yOffset, 0]} scale={[5.8, 1.28, 1]} renderOrder={14}>
+      <spriteMaterial map={texture} transparent depthTest={false} depthWrite={false} />
+    </sprite>
+  );
+};
+
+/**
+ * Projects a calibrated 2D architectural floorplan blueprint directly onto a 3D floor slab!
+ */
+const BlueprintSlabOverlay: React.FC<{
+  blueprintUrl: string;
+  sw: number;
+  sd: number;
+  tfScale: number;
+  transform?: BlueprintTransform | null;
+  opacity: number;
+}> = ({ blueprintUrl, sw, sd, tfScale, transform, opacity }) => {
+  const [loaded, setLoaded] = useState<{
+    tex: THREE.Texture;
+    natW: number;
+    natH: number;
+  } | null>(null);
+
+  useEffect(() => {
+    const fullUrl = mediaUrl(blueprintUrl);
+    if (!fullUrl) return;
+    let cancelled = false;
+    let createdTex: THREE.Texture | null = null;
+    const img = new Image();
+    if (!fullUrl.startsWith('data:') && !fullUrl.startsWith('blob:')) {
+      img.crossOrigin = 'anonymous';
+    }
+    img.onload = () => {
+      if (cancelled) return;
+      const tex = new THREE.Texture(img);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 4;
+      tex.needsUpdate = true;
+      createdTex = tex;
+      setLoaded({
+        tex,
+        natW: Math.max(1, img.naturalWidth || img.width || 1),
+        natH: Math.max(1, img.naturalHeight || img.height || 1),
+      });
+    };
+    img.src = fullUrl;
+    return () => {
+      cancelled = true;
+      createdTex?.dispose();
+    };
+  }, [blueprintUrl]);
+
+  if (!loaded) return null;
+
+  const bpScale = transform?.scale ?? 1;
+  const offX = (transform?.offsetX ?? 0) * tfScale;
+  const offZ = (transform?.offsetY ?? 0) * tfScale;
+  const rotRad = ((transform?.rotationDeg ?? 0) * Math.PI) / 180;
+  const fitMode = transform?.fitMode ?? 'contain';
+
+  let pw = sw * bpScale;
+  let pd = sd * bpScale;
+  if (fitMode === 'contain') {
+    const s = Math.min(pw / loaded.natW, pd / loaded.natH);
+    pw = loaded.natW * s;
+    pd = loaded.natH * s;
+  } else if (fitMode === 'cover') {
+    const s = Math.max(pw / loaded.natW, pd / loaded.natH);
+    pw = loaded.natW * s;
+    pd = loaded.natH * s;
+  }
+
+  const finalOpacity = Math.max(
+    0.05,
+    Math.min(0.95, opacity * (transform?.opacity ?? 0.85)),
+  );
+
+  return (
+    <mesh
+      position={[offX, 0.185, offZ]}
+      rotation={[-Math.PI / 2, 0, -rotRad]}
+    >
+      <planeGeometry args={[Math.max(0.5, pw), Math.max(0.5, pd)]} />
+      <meshBasicMaterial
+        map={loaded.tex}
+        transparent
+        opacity={finalOpacity}
+        depthWrite={false}
+      />
+    </mesh>
+  );
+};
 
 const AnimatedLiftCab: React.FC<{
   x: number;
@@ -264,7 +427,11 @@ const WalkerAndBeacons: React.FC<{
   isPlayingWalker,
   cameraMode,
 }) => {
-  const walkerRef = useRef<THREE.Mesh>(null);
+  const walkerGroupRef = useRef<THREE.Group>(null);
+  const legLeftRef = useRef<THREE.Mesh>(null);
+  const legRightRef = useRef<THREE.Mesh>(null);
+  const armLeftRef = useRef<THREE.Mesh>(null);
+  const armRightRef = useRef<THREE.Mesh>(null);
   const walkerAuraRef = useRef<THREE.Mesh>(null);
   const startRingRef = useRef<THREE.Mesh>(null);
   const endRingRef = useRef<THREE.Mesh>(null);
@@ -274,12 +441,14 @@ const WalkerAndBeacons: React.FC<{
 
   const curve = useMemo(() => {
     if (routePoints.length < 2) return null;
+    const vecs = routePoints.map((p) => new THREE.Vector3(...p));
+    if (vecs.length >= 3) {
+      return new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.2);
+    }
     const path = new THREE.CurvePath<THREE.Vector3>();
-    for (let i = 0; i < routePoints.length - 1; i++) {
-      const a = new THREE.Vector3(...routePoints[i]);
-      const b = new THREE.Vector3(...routePoints[i + 1]);
-      if (a.distanceToSquared(b) > 0.0001) {
-        path.add(new THREE.LineCurve3(a, b));
+    for (let i = 0; i < vecs.length - 1; i++) {
+      if (vecs[i].distanceToSquared(vecs[i + 1]) > 0.0001) {
+        path.add(new THREE.LineCurve3(vecs[i], vecs[i + 1]));
       }
     }
     return path.curves.length > 0 ? path : null;
@@ -292,25 +461,54 @@ const WalkerAndBeacons: React.FC<{
       state.camera.position.lerp(_scratchTop, Math.min(1, delta * 3.5));
       smoothLook.current.lerp(_scratchOrigin, Math.min(1, delta * 4.5));
       state.camera.lookAt(smoothLook.current);
+    } else if (cameraMode === 'drone' && !curve) {
+      // Cinematic sweeping helicopter drone orbit when exploring a venue without an active route
+      const orbitAngle = t * 0.24;
+      const radius = 42 + Math.sin(t * 0.35) * 6;
+      const height = 22 + Math.sin(t * 0.28) * 9;
+      _scratchDesiredCam.set(
+        Math.cos(orbitAngle) * radius,
+        height,
+        Math.sin(orbitAngle) * radius,
+      );
+      _scratchDesiredTarget.set(
+        Math.sin(orbitAngle * 0.5) * 3,
+        Math.sin(t * 0.3) * 2.5,
+        Math.cos(orbitAngle * 0.5) * 3,
+      );
+      state.camera.position.lerp(_scratchDesiredCam, Math.min(1, delta * 2.4));
+      smoothLook.current.lerp(_scratchDesiredTarget, Math.min(1, delta * 3.2));
+      state.camera.lookAt(smoothLook.current);
     }
 
-    if (curve && walkerRef.current && walkerAuraRef.current) {
+    if (curve && walkerGroupRef.current && walkerAuraRef.current) {
       let u = 0;
       if (typeof walkerProgress === 'number' && Number.isFinite(walkerProgress)) {
         u = Math.max(0, Math.min(1, walkerProgress));
         internalProgress.current = u;
       } else {
-        if (isPlayingWalker) {
-          internalProgress.current = (internalProgress.current + delta * 0.12) % 1;
+        if (isPlayingWalker || cameraMode === 'drone') {
+          internalProgress.current = (internalProgress.current + delta * 0.11) % 1;
         }
         u = internalProgress.current;
       }
       const pt = curve.getPointAt(u);
-      walkerRef.current.position.copy(pt);
+      const tangent = curve.getTangentAt(Math.min(0.995, u));
+      walkerGroupRef.current.position.copy(pt);
+      _scratchTargetLook.set(pt.x + tangent.x, pt.y, pt.z + tangent.z);
+      walkerGroupRef.current.lookAt(_scratchTargetLook);
+
+      // Articulated walking stride swing
+      const swing = isPlayingWalker || cameraMode === 'drone' ? Math.sin(t * 9.5) * 0.52 : 0;
+      if (legLeftRef.current) legLeftRef.current.rotation.x = swing;
+      if (legRightRef.current) legRightRef.current.rotation.x = -swing;
+      if (armLeftRef.current) armLeftRef.current.rotation.x = -swing * 0.8;
+      if (armRightRef.current) armRightRef.current.rotation.x = swing * 0.8;
+
       walkerAuraRef.current.position.copy(pt);
       walkerAuraRef.current.scale.setScalar(1 + Math.sin(t * 6) * 0.22);
 
-      // Animate marching 3D laser flow cones along the route curve with zero object allocations
+      // Animate marching 3D laser flow cones along the route curve
       for (let i = 0; i < ROUTE_FLOW_CONES; i++) {
         const coneMesh = flowConeRefs.current[i];
         if (!coneMesh) continue;
@@ -323,8 +521,20 @@ const WalkerAndBeacons: React.FC<{
         coneMesh.rotateX(Math.PI / 2);
       }
 
-      if (cameraMode === 'chase' || cameraMode === 'first_person') {
-        const tangent = curve.getTangentAt(Math.min(0.995, u));
+      if (cameraMode === 'drone') {
+        // Cinematic banking drone fly-through tracking the active route spline
+        const bankAngle = t * 0.38;
+        _scratchDesiredCam.set(
+          pt.x + Math.cos(bankAngle) * 16 - tangent.x * 8,
+          pt.y + 13.5 + Math.sin(t * 0.55) * 2.8,
+          pt.z + Math.sin(bankAngle) * 16 - tangent.z * 8,
+        );
+        const lookAhead = curve.getPointAt(Math.min(1, u + 0.08));
+        _scratchDesiredTarget.copy(lookAhead);
+        state.camera.position.lerp(_scratchDesiredCam, Math.min(1, delta * 2.6));
+        smoothLook.current.lerp(_scratchDesiredTarget, Math.min(1, delta * 3.8));
+        state.camera.lookAt(smoothLook.current);
+      } else if (cameraMode === 'chase' || cameraMode === 'first_person') {
         _scratchHoriz.set(tangent.x, 0, tangent.z);
         if (_scratchHoriz.lengthSq() < 0.01) {
           _scratchHoriz.set(0.6, 0, 0.8);
@@ -377,13 +587,40 @@ const WalkerAndBeacons: React.FC<{
     <>
       {curve && (
         <>
-          <mesh ref={walkerRef}>
-            <sphereGeometry args={[0.55, 24, 24]} />
-            <meshBasicMaterial color="#ffffff" />
-          </mesh>
-          <mesh ref={walkerAuraRef}>
-            <sphereGeometry args={[1.1, 24, 24]} />
-            <meshBasicMaterial color="#22d3ee" transparent opacity={0.45} />
+          {/* Articulated 3D Holographic Cyber-Walker Avatar */}
+          <group ref={walkerGroupRef}>
+            {/* Glowing Head */}
+            <mesh position={[0, 1.55, 0]}>
+              <sphereGeometry args={[0.28, 18, 18]} />
+              <meshStandardMaterial color="#ffffff" emissive="#38bdf8" emissiveIntensity={1.5} />
+            </mesh>
+            {/* Torso */}
+            <mesh position={[0, 0.98, 0]}>
+              <boxGeometry args={[0.48, 0.68, 0.26]} />
+              <meshStandardMaterial color="#22d3ee" emissive="#0284c7" emissiveIntensity={1.2} />
+            </mesh>
+            {/* Articulated Arms */}
+            <mesh ref={armLeftRef} position={[-0.34, 1.0, 0]}>
+              <boxGeometry args={[0.14, 0.56, 0.14]} />
+              <meshStandardMaterial color="#7dd3fc" emissive="#0ea5e9" emissiveIntensity={0.9} />
+            </mesh>
+            <mesh ref={armRightRef} position={[0.34, 1.0, 0]}>
+              <boxGeometry args={[0.14, 0.56, 0.14]} />
+              <meshStandardMaterial color="#7dd3fc" emissive="#0ea5e9" emissiveIntensity={0.9} />
+            </mesh>
+            {/* Articulated Legs */}
+            <mesh ref={legLeftRef} position={[-0.14, 0.36, 0]}>
+              <boxGeometry args={[0.16, 0.62, 0.16]} />
+              <meshStandardMaterial color="#38bdf8" emissive="#0369a1" emissiveIntensity={0.9} />
+            </mesh>
+            <mesh ref={legRightRef} position={[0.14, 0.36, 0]}>
+              <boxGeometry args={[0.16, 0.62, 0.16]} />
+              <meshStandardMaterial color="#38bdf8" emissive="#0369a1" emissiveIntensity={0.9} />
+            </mesh>
+          </group>
+          <mesh ref={walkerAuraRef} rotation={[-Math.PI / 2, 0, 0]}>
+            <ringGeometry args={[0.55, 1.15, 28]} />
+            <meshBasicMaterial color="#22d3ee" transparent opacity={0.55} side={THREE.DoubleSide} />
           </mesh>
           {/* 3D Animated Marching Route Flow Chevrons / Cones */}
           {Array.from({ length: ROUTE_FLOW_CONES }).map((_, idx) => (
@@ -521,6 +758,7 @@ const SceneContent: React.FC<
     cameraMode: Camera3DMode;
     renderStyle: TwinRenderStyle;
     explodeFactor: number;
+    autoPeel: boolean;
     showRoomVolumes: boolean;
     radarFilter: Radar3DFilter;
     onHoverNode?: (node: GNode | null) => void;
@@ -539,6 +777,7 @@ const SceneContent: React.FC<
   cameraMode,
   renderStyle,
   explodeFactor,
+  autoPeel,
   showRoomVolumes,
   radarFilter,
   onHoverNode,
@@ -663,6 +902,24 @@ const SceneContent: React.FC<
 
   const baseFloorY = tf.toWorld(0, 0, tf.levels[0])[1];
 
+  // Determine active lower-floor cutaway peeling level when viewing 'all' floors
+  const activePeelLevel = useMemo<number | null>(() => {
+    if (!autoPeel || selectedLevel !== 'all' || tf.levels.length < 2) return null;
+    if (selectedNodeId) {
+      const selN = nodeById.get(selectedNodeId);
+      if (selN) return selN.level;
+    }
+    if (routePath.length >= 2 && typeof walkerProgress === 'number' && Number.isFinite(walkerProgress)) {
+      const idx = Math.min(
+        routePath.length - 1,
+        Math.max(0, Math.round(walkerProgress * (routePath.length - 1))),
+      );
+      const stepN = nodeById.get(routePath[idx]);
+      if (stepN) return stepN.level;
+    }
+    return null;
+  }, [autoPeel, selectedLevel, tf.levels.length, selectedNodeId, nodeById, routePath, walkerProgress]);
+
   return (
     <group>
       <gridHelper
@@ -766,8 +1023,11 @@ const SceneContent: React.FC<
               ))}
 
             {sortedFloors.map((fl) => {
+              const isPeeledUpper =
+                activePeelLevel !== null && fl.level > activePeelLevel;
               const isFocused =
-                selectedLevel === 'all' || selectedLevel === fl.level;
+                !isPeeledUpper &&
+                (selectedLevel === 'all' || selectedLevel === fl.level);
               const [cx, wy, cz] = tf.toWorld(
                 b.x + b.w / 2,
                 b.y + b.d / 2,
@@ -779,6 +1039,17 @@ const SceneContent: React.FC<
                 tf.levels.length === 1 && explodeFactor > 1
                   ? (explodeFactor - 1) * 3.8
                   : 0;
+              const slabOpacity = isPeeledUpper
+                ? 0.08
+                : xray
+                  ? isFocused
+                    ? 0.45
+                    : 0.14
+                  : isFocused
+                    ? daylight
+                      ? 0.92
+                      : 0.78
+                    : 0.16;
 
               return (
                 <group key={`${b.id}-${fl.id}`} position={[cx, wy, cz]}>
@@ -799,21 +1070,23 @@ const SceneContent: React.FC<
                       }
                       wireframe={xray}
                       transparent
-                      opacity={
-                        xray
-                          ? isFocused
-                            ? 0.45
-                            : 0.14
-                          : isFocused
-                            ? daylight
-                              ? 0.92
-                              : 0.78
-                            : 0.16
-                      }
+                      opacity={slabOpacity}
                       roughness={0.35}
                       metalness={0.15}
                     />
                   </mesh>
+
+                  {/* Real Calibrated 2D Architectural Blueprint Projected onto 3D Slab */}
+                  {fl.blueprint_url && (
+                    <BlueprintSlabOverlay
+                      blueprintUrl={fl.blueprint_url}
+                      sw={sw}
+                      sd={sd}
+                      tfScale={tf.scale}
+                      transform={fl.blueprint_transform}
+                      opacity={isPeeledUpper ? 0.12 : isFocused ? 0.92 : 0.22}
+                    />
+                  )}
 
                   {/* Translucent Glass Curtain Wall + Mid-Height Louver Band (lifts upward in Exploded Cutaway!) */}
                   {isFocused && (
@@ -1238,15 +1511,22 @@ const SceneContent: React.FC<
             </mesh>
 
             {showLabel && (
-              <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.22, 0]}>
-                <ringGeometry args={[radius + 0.15, radius + 0.42, 28]} />
-                <meshBasicMaterial
-                  color={isEnd ? '#fb7185' : isStart ? '#38bdf8' : '#c084fc'}
-                  transparent
-                  opacity={0.92}
-                  side={THREE.DoubleSide}
+              <>
+                <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.22, 0]}>
+                  <ringGeometry args={[radius + 0.15, radius + 0.42, 28]} />
+                  <meshBasicMaterial
+                    color={isEnd ? '#fb7185' : isStart ? '#38bdf8' : '#c084fc'}
+                    transparent
+                    opacity={0.92}
+                    side={THREE.DoubleSide}
+                  />
+                </mesh>
+                <FloatingSpriteCallout
+                  text={node.name}
+                  accentColor={isEnd ? '#fb7185' : isStart ? '#38bdf8' : '#a855f7'}
+                  yOffset={isEnd ? 3.4 : 2.35}
                 />
-              </mesh>
+              </>
             )}
           </group>
         );
@@ -1271,6 +1551,7 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
     typeof window !== 'undefined' && window.innerWidth < 768;
   const [cameraMode, setCameraMode] = useState<Camera3DMode>('orbit');
   const [explodeFactor, setExplodeFactor] = useState<number>(1);
+  const [autoPeel, setAutoPeel] = useState<boolean>(true);
   const [showRoomVolumes, setShowRoomVolumes] = useState<boolean>(() => !isSmallScreen);
   const [radarFilter, setRadarFilter] = useState<Radar3DFilter>('none');
   const [renderStyle, setRenderStyle] = useState<TwinRenderStyle>('cyber');
@@ -1454,6 +1735,7 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
           cameraMode={cameraMode}
           renderStyle={renderStyle}
           explodeFactor={explodeFactor}
+          autoPeel={autoPeel}
           showRoomVolumes={showRoomVolumes}
           radarFilter={radarFilter}
           onHoverNode={setHoveredNode}
@@ -1532,6 +1814,22 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
           <button
             type="button"
             onClick={() =>
+              setCameraMode((m) => (m === 'drone' ? 'orbit' : 'drone'))
+            }
+            className={`flex-1 sm:flex-none min-w-0 min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg px-1.5 sm:px-2.5 py-1 text-[11px] font-bold transition ${
+              cameraMode === 'drone'
+                ? 'bg-gradient-to-r from-cyan-400 to-indigo-500 text-white shadow-sm'
+                : 'text-slate-300 hover:bg-white/10'
+            }`}
+            title="Cinematic 3D Drone Fly-Through Tour"
+          >
+            <Plane className={`${hasRoute ? 'hidden sm:block' : 'block'} h-3.5 w-3.5 shrink-0`} />
+            <span className="truncate">Drone</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
               setCameraMode((m) => (m === 'top_down' ? 'orbit' : 'top_down'))
             }
             className={`flex-1 sm:flex-none min-w-0 min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg px-1.5 sm:px-2.5 py-1 text-[11px] font-bold transition ${
@@ -1567,19 +1865,33 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
           } sm:flex sm:flex-wrap items-center justify-end gap-1 rounded-xl bg-slate-950/95 p-1.5 sm:p-1 text-xs ring-1 ring-white/15 shadow-xl w-full sm:w-auto`}
         >
           {props.selectedLevel === 'all' && (
-            <button
-              type="button"
-              onClick={cycleExplodeFactor}
-              className={`min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
-                explodeFactor > 1
-                  ? 'bg-indigo-500 text-white shadow-sm'
-                  : 'bg-white/[0.06] sm:bg-transparent text-slate-200 hover:bg-white/10'
-              }`}
-              title="Explode floor / cutaway spacing"
-            >
-              <Layers className="h-3.5 w-3.5 text-cyan-300 shrink-0" />
-              <span>Cutaway {explodeFactor}×</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={cycleExplodeFactor}
+                className={`min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                  explodeFactor > 1
+                    ? 'bg-indigo-500 text-white shadow-sm'
+                    : 'bg-white/[0.06] sm:bg-transparent text-slate-200 hover:bg-white/10'
+                }`}
+                title="Explode floor / cutaway spacing"
+              >
+                <Layers className="h-3.5 w-3.5 text-cyan-300 shrink-0" />
+                <span>Cutaway {explodeFactor}×</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setAutoPeel((v) => !v)}
+                className={`min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                  autoPeel
+                    ? 'bg-sky-500/90 text-slate-950 shadow-sm'
+                    : 'bg-white/[0.06] sm:bg-transparent text-slate-200 hover:bg-white/10'
+                }`}
+                title="Auto Floor-Peeling Cutaway: fades upper floors into ghost glass when inspecting lower floors"
+              >
+                <span>Peel {autoPeel ? 'ON' : 'OFF'}</span>
+              </button>
+            </>
           )}
 
           <button

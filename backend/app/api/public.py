@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from collections import Counter
 import hashlib
+import io
 import json
+import logging
+import re
 import shutil
 from typing import List, Optional
 import uuid
@@ -12,10 +15,10 @@ from pydantic import BaseModel
 from sqlmodel import Session, select
 from starlette.concurrency import run_in_threadpool
 
-from ..auth import validate_media_upload
+from ..auth import assert_venue_write_access, decode_token, require_admin, validate_media_upload
 from ..config import DATA_DIR, MEDIA_DIR
 from ..db import get_session
-from ..models import Building, Closure, Edge, Floor, LocalizeLog, Node, Person, Photo, Venue
+from ..models import Building, Closure, Edge, Floor, LocalizeLog, Node, Person, Photo, User, Venue
 from ..services.routing import (
     compute_multistop_route,
     compute_nearest_facility_route,
@@ -362,7 +365,114 @@ async def venue_localize(
             prior_node_id,
         )
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=400, detail=f"Could not process image: {exc}") from exc
+        logging.warning("Localization processing failed for venue %s: %s", slug, exc)
+        raise HTTPException(
+            status_code=400,
+            detail="Could not process uploaded image. Ensure it is a valid, uncorrupted photo.",
+        ) from exc
+
+
+_SAFE_OWNER_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+
+
+def _verify_studio_jwt_or_owner_key(
+    authorization: str,
+    owner_key: str,
+    session: Session,
+) -> str:
+    if authorization.lower().startswith("bearer "):
+        tok = authorization.split(" ", 1)[1].strip()
+        if "." in tok:
+            payload = decode_token(tok)
+            user = session.exec(select(User).where(User.id == payload["sub"])).first()
+            if not user or user.role not in ("admin", "uploader", "staff"):
+                raise HTTPException(status_code=403, detail="Studio access required.")
+            if int(payload.get("tv", 1)) != int(user.token_version or 1):
+                raise HTTPException(status_code=401, detail="Session was revoked. Please sign in again.")
+            return f"user:{user.id}"
+
+    if _SAFE_OWNER_KEY_RE.match(owner_key):
+        return "vault-owner"
+
+    raise HTTPException(status_code=401, detail="Authentication required.")
+
+
+@router.post("/blueprint/detect-rooms")
+async def detect_blueprint_rooms(
+    file: UploadFile = File(...),
+    authorization: str = Header(default=""),
+    x_venue_owner_key: Optional[str] = Header(default=None, alias="X-Venue-Owner-Key"),
+    session: Session = Depends(get_session),
+):
+    """
+    Authenticated architectural floorplan OCR scanner.
+    Reads room numbers, labs, washrooms, lifts, stairs, and corridor labels off an uploaded
+    floorplan image and returns normalized (nx, ny) coordinates + suggested node kind/category.
+    """
+    from PIL import Image, ImageOps
+
+    actor = _verify_studio_jwt_or_owner_key(authorization, (x_venue_owner_key or "").strip(), session)
+    raw = await file.read()
+    validate_media_upload(raw, allow_video=False, max_bytes=15 * 1024 * 1024)
+
+    def _run_scan() -> dict:
+        with Image.open(io.BytesIO(raw)) as im:
+            if im.width * im.height > 25_000_000:
+                raise ValueError("Image dimensions exceed 25MP limit.")
+            im = ImageOps.exif_transpose(im)
+            labels, width, height = ocr_service.extract_blueprint_labels(im)
+        return {
+            "ok": True,
+            "engine": ocr_service.name or "unavailable",
+            "width": width,
+            "height": height,
+            "labels": labels,
+        }
+
+    try:
+        return await run_in_threadpool(_run_scan)
+    except Exception as exc:  # noqa: BLE001
+        logging.warning("Blueprint scan failed for %s: %s", actor, exc)
+        raise HTTPException(
+            status_code=400,
+            detail="Could not process uploaded image. Ensure it is a valid, uncorrupted photo.",
+        ) from exc
+
+
+@router.post("/ocr/read-sign")
+async def read_door_or_corridor_sign(
+    file: UploadFile = File(...),
+):
+    """
+    Fast RapidOCR PP-OCRv4 signboard & room-number reader for walkthrough video frames
+    and visitor 'Locate Me' camera snaps.
+    """
+    from PIL import Image, ImageOps
+
+    raw = await file.read()
+    validate_media_upload(raw, allow_video=False, max_bytes=10 * 1024 * 1024)
+
+    def _run_read() -> dict:
+        with Image.open(io.BytesIO(raw)) as im:
+            if im.width * im.height > 25_000_000:
+                raise ValueError("Image dimensions exceed 25MP limit.")
+            im = ImageOps.exif_transpose(im)
+            tokens, boxes = ocr_service.extract_boxes(im)
+        return {
+            "ok": True,
+            "engine": ocr_service.name or "unavailable",
+            "tokens": tokens,
+            "boxes": boxes,
+        }
+
+    try:
+        return await run_in_threadpool(_run_read)
+    except Exception as exc:  # noqa: BLE001
+        logging.warning("Signboard OCR read failed: %s", exc)
+        raise HTTPException(
+            status_code=400,
+            detail="Could not process uploaded image. Ensure it is a valid, uncorrupted photo.",
+        ) from exc
 
 
 class ConfirmPayload(BaseModel):
@@ -620,10 +730,226 @@ async def upsert_cloud_venue(
                 status_code=403,
                 detail="This venue slug belongs to another creator workspace.",
             )
+    summary = payload.get("summary")
+    graph_obj = payload.get("graph")
+    if (
+        not isinstance(payload, dict)
+        or payload.get("slug") != clean
+        or not isinstance(summary, dict)
+        or not str(summary.get("name") or "").strip()
+        or not isinstance(graph_obj, dict)
+        or not isinstance(graph_obj.get("nodes"), list)
+        or not isinstance(graph_obj.get("edges"), list)
+    ):
+        raise HTTPException(status_code=400, detail="Invalid portable venue package structure.")
+
+    cov = summary.get("cover_url")
+    if isinstance(cov, str) and (cov.strip().lower().startswith("javascript:") or cov.strip().lower().startswith("data:text/")):
+        summary["cover_url"] = None
+
     raw = json.dumps(payload, ensure_ascii=False)
     if len(raw.encode("utf-8")) > 18 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Venue package exceeds 18 MB limit.")
+
+    if not fp.exists():
+        existing_pkgs = sorted(
+            [p for p in d.glob("*.json") if not p.name.endswith(".meta.json")],
+            key=lambda p: p.stat().st_mtime,
+        )
+        while len(existing_pkgs) >= 50:
+            oldest = existing_pkgs.pop(0)
+            oldest_meta = oldest.with_name(f"{oldest.stem}.meta.json")
+            oldest.unlink(missing_ok=True)
+            oldest_meta.unlink(missing_ok=True)
+
     fp.write_text(raw, encoding="utf-8")
     meta_fp.write_text(json.dumps({"owner_key_sha256": key_digest}), encoding="utf-8")
     return {"ok": True, "slug": clean}
+
+
+# ---------------------------------------------------------------------------
+# Visitor Crowd-Reports Relay (/api/venues/{slug}/reports)
+# ---------------------------------------------------------------------------
+
+_ALLOWED_REPORT_ISSUES = {
+    "lift_broken",
+    "corridor_blocked",
+    "room_renamed",
+    "missing_photo",
+    "other",
+}
+_SAFE_IMAGE_DATA_URL_RE = _re.compile(r"^data:image/(?:webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=\s]+$")
+_SAFE_REPORT_ID_RE = _re.compile(r"^rep-[a-zA-Z0-9_-]{4,40}$")
+
+
+def _verify_report_admin_or_owner(
+    clean_slug: str,
+    authorization: str,
+    owner_key: str,
+    session: Session,
+) -> None:
+    if authorization.lower().startswith("bearer "):
+        payload = decode_token(authorization.split(" ", 1)[1].strip())
+        user = session.exec(select(User).where(User.id == payload["sub"])).first()
+        if not user or user.role not in ("admin", "uploader", "staff"):
+            raise HTTPException(status_code=403, detail="Studio access required.")
+        if int(payload.get("tv", 1)) != int(user.token_version or 1):
+            raise HTTPException(status_code=401, detail="Session was revoked. Please sign in again.")
+        db_venue = session.exec(select(Venue).where(Venue.slug == clean_slug)).first()
+        if db_venue is not None:
+            assert_venue_write_access(user, db_venue)
+        return
+
+    if len(owner_key) >= 16:
+        meta_fp = _cloud_venues_dir() / f"{clean_slug}.meta.json"
+        if meta_fp.exists():
+            try:
+                meta = json.loads(meta_fp.read_text(encoding="utf-8"))
+                existing_digest = str(meta.get("owner_key_sha256") or "")
+            except Exception:
+                existing_digest = ""
+            if existing_digest and _hmac.compare_digest(existing_digest, _hash_owner_key(owner_key)):
+                return
+
+    raise HTTPException(
+        status_code=401,
+        detail="Admin authentication required to access or resolve venue crowd reports.",
+    )
+
+
+def _crowd_reports_dir():
+    d = DATA_DIR / "crowd_reports"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _load_venue_reports(clean_slug: str) -> list[dict]:
+    fp = _crowd_reports_dir() / f"{clean_slug}.json"
+    if not fp.exists():
+        return []
+    try:
+        data = json.loads(fp.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _save_venue_reports(clean_slug: str, items: list[dict]) -> None:
+    fp = _crowd_reports_dir() / f"{clean_slug}.json"
+    fp.write_text(json.dumps(items[:100], ensure_ascii=False), encoding="utf-8")
+
+
+class CrowdReportCreatePayload(BaseModel):
+    id: Optional[str] = None
+    node_id: str
+    node_name: str
+    next_node_id: Optional[str] = None
+    edge_id: Optional[str] = None
+    level: int = 0
+    issue_type: str = "corridor_blocked"
+    suggested_name: Optional[str] = None
+    note: str = ""
+    photo_data_url: Optional[str] = None
+
+
+class CrowdReportResolvePayload(BaseModel):
+    status: str
+    resolution_summary: Optional[str] = None
+
+
+@router.get("/venues/{slug}/reports")
+def list_venue_crowd_reports(
+    slug: str,
+    authorization: str = Header(default=""),
+    x_venue_owner_key: Optional[str] = Header(default=None, alias="X-Venue-Owner-Key"),
+    session: Session = Depends(get_session),
+):
+    clean = slug.strip().lower()
+    if not _SAFE_SLUG_RE.match(clean):
+        raise HTTPException(status_code=400, detail="Invalid venue slug.")
+    _verify_report_admin_or_owner(clean, authorization, (x_venue_owner_key or "").strip(), session)
+    return _load_venue_reports(clean)
+
+
+@router.post("/venues/{slug}/reports")
+def create_venue_crowd_report(slug: str, payload: CrowdReportCreatePayload):
+    from datetime import datetime, timezone
+
+    clean = slug.strip().lower()
+    if not _SAFE_SLUG_RE.match(clean):
+        raise HTTPException(status_code=400, detail="Invalid venue slug.")
+    issue_type = payload.issue_type.strip().lower()
+    if issue_type not in _ALLOWED_REPORT_ISSUES:
+        raise HTTPException(status_code=400, detail="Unsupported issue_type.")
+    if payload.photo_data_url:
+        if len(payload.photo_data_url) > 900_000:
+            raise HTTPException(status_code=413, detail="Attached report photo exceeds size limit.")
+        if not _SAFE_IMAGE_DATA_URL_RE.match(payload.photo_data_url.strip()):
+            raise HTTPException(status_code=400, detail="Invalid report photo format.")
+
+    items = _load_venue_reports(clean)
+    existing_ids = {str(x.get("id") or "") for x in items}
+    candidate_id = (payload.id or "").strip()
+    if candidate_id and _SAFE_REPORT_ID_RE.match(candidate_id) and candidate_id not in existing_ids:
+        rep_id = candidate_id
+    else:
+        rep_id = f"rep-{uuid.uuid4().hex[:10]}"
+
+    entry = {
+        "id": rep_id,
+        "slug": clean,
+        "node_id": payload.node_id.strip()[:120],
+        "node_name": payload.node_name.strip()[:120],
+        "next_node_id": (payload.next_node_id or "").strip()[:120] or None,
+        "edge_id": (payload.edge_id or "").strip()[:120] or None,
+        "level": int(payload.level),
+        "issue_type": issue_type,
+        "suggested_name": (payload.suggested_name or "").strip()[:80] or None,
+        "note": payload.note.strip()[:500],
+        "photo_data_url": payload.photo_data_url.strip() if payload.photo_data_url else None,
+        "status": "pending",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "resolved_at": None,
+        "resolution_summary": None,
+    }
+    items = [entry] + items
+    _save_venue_reports(clean, items)
+    return entry
+
+
+@router.patch("/venues/{slug}/reports/{report_id}")
+def resolve_venue_crowd_report(
+    slug: str,
+    report_id: str,
+    payload: CrowdReportResolvePayload,
+    authorization: str = Header(default=""),
+    x_venue_owner_key: Optional[str] = Header(default=None, alias="X-Venue-Owner-Key"),
+    session: Session = Depends(get_session),
+):
+    from datetime import datetime, timezone
+
+    clean = slug.strip().lower()
+    if not _SAFE_SLUG_RE.match(clean):
+        raise HTTPException(status_code=400, detail="Invalid venue slug.")
+    _verify_report_admin_or_owner(clean, authorization, (x_venue_owner_key or "").strip(), session)
+    if payload.status not in ("pending", "approved", "dismissed"):
+        raise HTTPException(status_code=400, detail="Invalid report status.")
+
+    items = _load_venue_reports(clean)
+    updated = None
+    for item in items:
+        if item.get("id") == report_id:
+            item["status"] = payload.status
+            item["resolved_at"] = (
+                None if payload.status == "pending" else datetime.now(timezone.utc).isoformat()
+            )
+            if payload.resolution_summary is not None:
+                item["resolution_summary"] = payload.resolution_summary.strip()[:240]
+            updated = item
+            break
+    if not updated:
+        raise HTTPException(status_code=404, detail="Report not found.")
+    _save_venue_reports(clean, items)
+    return updated
+
 

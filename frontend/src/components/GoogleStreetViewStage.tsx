@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as THREE from 'three';
 import {
   ChevronLeft,
   ChevronRight,
@@ -39,6 +40,133 @@ function normalizeAngle(deg: number): number {
   return r;
 }
 
+/**
+ * True 3D Spherical WebGL Equirectangular 360° Panorama Stage.
+ * Renders inside an inverted 64x48 Three.js sphere with zero slice seams and 0% idle GPU drain.
+ */
+const WebGLSpherePanorama: React.FC<{
+  img: HTMLImageElement | null;
+  photoUrl: string;
+  yaw: number;
+  pitch: number;
+  effectiveZoom: number;
+  onWebGLUnavailable: () => void;
+}> = ({ img, photoUrl, yaw, pitch, effectiveZoom, onWebGLUnavailable }) => {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const glStateRef = useRef<{
+    renderer: THREE.WebGLRenderer;
+    scene: THREE.Scene;
+    camera: THREE.PerspectiveCamera;
+    material: THREE.MeshBasicMaterial;
+    geometry: THREE.SphereGeometry;
+    texture: THREE.Texture | null;
+  } | null>(null);
+
+  const renderFrame = useCallback(() => {
+    const st = glStateRef.current;
+    const wrap = wrapRef.current;
+    if (!st || !wrap) return;
+    const w = Math.max(240, wrap.clientWidth || 640);
+    const h = Math.max(180, wrap.clientHeight || 420);
+    const curSize = st.renderer.getSize(new THREE.Vector2());
+    if (Math.abs(curSize.x - w) > 1 || Math.abs(curSize.y - h) > 1) {
+      st.renderer.setSize(w, h, false);
+    }
+    st.camera.aspect = w / h;
+    st.camera.fov = clamp(78 / effectiveZoom, 32, 92);
+    st.camera.updateProjectionMatrix();
+
+    const phi = THREE.MathUtils.degToRad(90 - clamp(pitch, -65, 65));
+    const theta = THREE.MathUtils.degToRad(yaw + 180);
+    const target = new THREE.Vector3(
+      50 * Math.sin(phi) * Math.cos(theta),
+      50 * Math.cos(phi),
+      50 * Math.sin(phi) * Math.sin(theta),
+    );
+    st.camera.lookAt(target);
+    st.renderer.render(st.scene, st.camera);
+  }, [yaw, pitch, effectiveZoom]);
+
+  // Initialize WebGL renderer & inverted 3D sphere once
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      onWebGLUnavailable();
+      return;
+    }
+
+    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
+    renderer.domElement.style.display = 'block';
+    wrap.innerHTML = '';
+    wrap.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(75, 1.5, 0.1, 200);
+    camera.position.set(0, 0, 0);
+
+    const geometry = new THREE.SphereGeometry(50, 64, 48);
+    geometry.scale(-1, 1, 1); // Invert sphere normals inward for equirectangular 360° look-around
+    const material = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const mesh = new THREE.Mesh(geometry, material);
+    scene.add(mesh);
+
+    glStateRef.current = {
+      renderer,
+      scene,
+      camera,
+      material,
+      geometry,
+      texture: null,
+    };
+
+    const onResize = () => renderFrame();
+    window.addEventListener('resize', onResize);
+
+    return () => {
+      window.removeEventListener('resize', onResize);
+      glStateRef.current?.texture?.dispose();
+      geometry.dispose();
+      material.dispose();
+      renderer.dispose();
+      glStateRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Upload decoded panorama image into GPU texture when photoUrl / img updates
+  useEffect(() => {
+    const st = glStateRef.current;
+    if (!st || !img) return;
+    st.texture?.dispose();
+    const tex = new THREE.Texture(img);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+    st.texture = tex;
+    st.material.map = tex;
+    st.material.needsUpdate = true;
+    renderFrame();
+  }, [img, photoUrl, renderFrame]);
+
+  // Re-render smoothly whenever look orientation or zoom changes
+  useEffect(() => {
+    renderFrame();
+  }, [renderFrame]);
+
+  return <div ref={wrapRef} className="h-full w-full" />;
+};
+
 export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
   venue,
   graph,
@@ -53,7 +181,7 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
 }) => {
   const stageRef = useRef<HTMLDivElement>(null);
   const panoCanvasRef = useRef<HTMLCanvasElement>(null);
-  const panoImgRef = useRef<HTMLImageElement | null>(null);
+  const [panoImg, setPanoImg] = useState<HTMLImageElement | null>(null);
   const steps = route.steps;
   const activeStep = steps[activeStepIdx] ?? steps[0];
   const nextStep = activeStepIdx < steps.length - 1 ? steps[activeStepIdx + 1] : null;
@@ -100,6 +228,7 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
   const [gyroEnabled, setGyroEnabled] = useState(false);
   const [signboardZoom, setSignboardZoom] = useState(false);
   const [isTruePanorama, setIsTruePanorama] = useState(false);
+  const [webglPanoSupported, setWebglPanoSupported] = useState(true);
   const [failedUrls, setFailedUrls] = useState<Set<string>>(() => new Set());
   const gyroBaseRef = useRef<{ alpha: number; beta: number } | null>(null);
 
@@ -192,7 +321,7 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
   // Detect true 2:1 / cylindrical 360° panorama vs standard doorway/corridor photo cleanly on every URL change
   useEffect(() => {
     setIsTruePanorama(false);
-    panoImgRef.current = null;
+    setPanoImg(null);
     if (!currentPhotoUrl) return;
     let cancelled = false;
     const im = new Image();
@@ -200,7 +329,7 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
     im.onload = () => {
       if (cancelled) return;
       const ratio = (im.naturalWidth || 1) / Math.max(1, im.naturalHeight || 1);
-      panoImgRef.current = im;
+      setPanoImg(im);
       setIsTruePanorama(ratio >= 1.65);
     };
     im.onerror = () => {
@@ -218,8 +347,8 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
   useEffect(() => {
     if (!isTruePanorama) return;
     const canvas = panoCanvasRef.current;
-    const img = panoImgRef.current;
-    if (!canvas || !img) return;
+    const img = panoImg;
+    if (!canvas || !img || webglPanoSupported) return;
     const rect = canvas.parentElement?.getBoundingClientRect();
     const cw = Math.max(320, Math.round((rect?.width || 640) * Math.min(2, window.devicePixelRatio || 1)));
     const ch = Math.max(240, Math.round((rect?.height || 480) * Math.min(2, window.devicePixelRatio || 1)));
@@ -271,7 +400,7 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
         ch,
       );
     }
-  }, [isTruePanorama, yaw, pitch, fovZoom, signboardZoom, dollyTransition, currentPhotoUrl]);
+  }, [isTruePanorama, panoImg, webglPanoSupported, yaw, pitch, fovZoom, signboardZoom, dollyTransition, currentPhotoUrl]);
 
   // Smoothly recenter yaw towards the upcoming turn when step changes
   useEffect(() => {
@@ -484,7 +613,8 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
           dragRef.current.moved = true;
         }
         setYaw(normalizeAngle(dragRef.current.initYaw - dx * 0.35));
-        setPitch(clamp(dragRef.current.initPitch + dy * 0.16, -24, 24));
+        const maxPitch = isTruePanorama ? 58 : 24;
+        setPitch(clamp(dragRef.current.initPitch + dy * 0.22, -maxPitch, maxPitch));
       }}
       onMouseUp={(e) => {
         const wasMoved = dragRef.current?.moved ?? false;
@@ -528,7 +658,8 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
           dragRef.current.moved = true;
         }
         setYaw(normalizeAngle(dragRef.current.initYaw - dx * 0.42));
-        setPitch(clamp(dragRef.current.initPitch + dy * 0.18, -24, 24));
+        const maxPitch = isTruePanorama ? 58 : 24;
+        setPitch(clamp(dragRef.current.initPitch + dy * 0.24, -maxPitch, maxPitch));
       }}
       onTouchEnd={() => {
         dragRef.current = null;
@@ -544,12 +675,25 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
       <div className="absolute inset-0 overflow-hidden bg-[#060A14]">
         {currentPhotoUrl ? (
           isTruePanorama ? (
-            /* TRUE SPHERICAL / CYLINDRICAL 360° CANVAS PERSPECTIVE STAGE */
+            /* TRUE 3D SPHERICAL WEBGL 360° PANORAMA STAGE (WITH 2D CANVAS FALLBACK) */
             <div className="relative h-full w-full">
-              <canvas
-                ref={panoCanvasRef}
-                className="h-full w-full block"
-              />
+              {webglPanoSupported ? (
+                <WebGLSpherePanorama
+                  img={panoImg}
+                  photoUrl={currentPhotoUrl}
+                  yaw={yaw}
+                  pitch={pitch}
+                  effectiveZoom={
+                    (signboardZoom ? 1.55 : fovZoom) * (dollyTransition ? 1.16 : 1)
+                  }
+                  onWebGLUnavailable={() => setWebglPanoSupported(false)}
+                />
+              ) : (
+                <canvas
+                  ref={panoCanvasRef}
+                  className="h-full w-full block"
+                />
+              )}
             </div>
           ) : (
             /* FULL-BLEED CRISP CORRIDOR / DOORWAY PHOTO STAGE (ZERO BLACK SIDEBARS!) */
@@ -976,29 +1120,38 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
             }}
           />
 
-          {/* Google Street View White 'X' Intersection Waypoint + Animated AR Neon Floor Chevrons */}
+          {/* Google Street View White 'X' Intersection Waypoint + Staggered 3D Perspective Neon Floor Chevrons */}
           {!isFinalStep && (
-            <div className="relative z-10 flex flex-col items-center gap-2 pt-1 select-none">
-              <div className="text-white/90 font-sans text-lg sm:text-xl font-black tracking-widest drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]">
+            <div className="relative z-10 flex flex-col items-center gap-1.5 pt-1 select-none">
+              <div className="text-cyan-100 font-sans text-lg sm:text-xl font-black tracking-widest drop-shadow-[0_2px_6px_rgba(34,211,238,0.95)]">
                 ✕
               </div>
-              {[0, 1, 2].map((idx) => (
-                <svg
-                  key={idx}
-                  viewBox="0 0 48 22"
-                  style={{ animationDelay: `${idx * 220}ms` }}
-                  className="h-5 w-12 sm:h-6 sm:w-14 animate-pulse drop-shadow-[0_2px_6px_rgba(56,189,248,0.85)]"
-                >
-                  <path
-                    d="M6 18 L24 5 L42 18"
-                    fill="none"
-                    stroke="#E0F2FE"
-                    strokeWidth="5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              ))}
+              {(['street-chevron-1', 'street-chevron-2', 'street-chevron-3'] as const).map(
+                (animCls, idx) => (
+                  <svg
+                    key={idx}
+                    viewBox="0 0 56 24"
+                    className={`h-5 w-14 sm:h-6 sm:w-16 ${animCls} drop-shadow-[0_4px_10px_rgba(34,211,238,0.9)]`}
+                  >
+                    <path
+                      d="M6 19 L28 5 L50 19"
+                      fill="none"
+                      stroke="#0284c7"
+                      strokeWidth="7.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      d="M6 19 L28 5 L50 19"
+                      fill="none"
+                      stroke="#F0F9FF"
+                      strokeWidth="4.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                ),
+              )}
             </div>
           )}
         </div>
@@ -1297,11 +1450,11 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
       </div>
 
       {/* ===================================================================== */}
-      {/* 6. BOTTOM-LEFT LIVE MINI-MAP WITH YELLOW PEGMAN & ROTATING FOV CONE   */}
+      {/* 6. BOTTOM-LEFT LIVE PIP RADAR MINI-MAP WITH BLUEPRINT & ROTATING FOV CONE */}
       {/* ===================================================================== */}
       <div
         data-no-drag="true"
-        className={`absolute bottom-2.5 left-2.5 z-20 overflow-hidden rounded-2xl bg-[#E8EEF5] ring-2 ring-white shadow-2xl transition-all duration-200 ${
+        className={`absolute bottom-2.5 left-2.5 z-20 overflow-hidden rounded-2xl bg-[#070D1F]/92 ring-1 ring-cyan-400/45 shadow-[0_12px_32px_rgba(0,0,0,0.75)] backdrop-blur-md transition-all duration-200 ${
           miniMapExpanded
             ? 'h-48 w-60 sm:h-56 sm:w-72'
             : 'h-24 w-32 sm:h-28 sm:w-44'
@@ -1310,39 +1463,64 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
         <svg
           viewBox={miniMapData.viewBox}
           preserveAspectRatio="xMidYMid meet"
-          className="h-full w-full bg-[#EDF2F7]"
+          className="h-full w-full bg-[#080F24]"
         >
-          {/* Building Floor Outlines */}
-          {venue.buildings.map((b) => (
-            <rect
-              key={b.id}
-              x={b.x}
-              y={b.y}
-              width={b.w}
-              height={b.d}
-              rx={miniMapData.unit * 1.6}
-              fill="#FFFFFF"
-              stroke="#CBD5E1"
-              strokeWidth={miniMapData.unit * 0.6}
-            />
-          ))}
+          <defs>
+            <radialGradient id="pipRadarCone" cx="50%" cy="100%" r="100%">
+              <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.65" />
+              <stop offset="70%" stopColor="#38bdf8" stopOpacity="0.22" />
+              <stop offset="100%" stopColor="#38bdf8" stopOpacity="0" />
+            </radialGradient>
+          </defs>
 
-          {/* Google Maps Blue Route Polyline */}
+          {/* Building Floor Outlines + Optional Blueprint Overlay */}
+          {venue.buildings.map((b) => {
+            const fl = b.floors.find((f) => f.level === miniMapData.curLevel);
+            return (
+              <g key={b.id}>
+                <rect
+                  x={b.x}
+                  y={b.y}
+                  width={b.w}
+                  height={b.d}
+                  rx={miniMapData.unit * 1.6}
+                  fill="#0F172A"
+                  stroke="#38BDF8"
+                  strokeOpacity={0.35}
+                  strokeWidth={miniMapData.unit * 0.6}
+                />
+                {fl?.blueprint_url && (
+                  <image
+                    href={mediaUrl(fl.blueprint_url)}
+                    x={b.x}
+                    y={b.y}
+                    width={b.w}
+                    height={b.d}
+                    preserveAspectRatio="xMidYMid meet"
+                    opacity={0.42}
+                  />
+                )}
+              </g>
+            );
+          })}
+
+          {/* Glowing Neon Route Polyline */}
           {miniMapData.polyline && (
             <>
               <polyline
                 points={miniMapData.polyline}
                 fill="none"
-                stroke="#1D4ED8"
-                strokeWidth={miniMapData.unit * 3.1}
+                stroke="#06B6D4"
+                strokeOpacity={0.32}
+                strokeWidth={miniMapData.unit * 4.2}
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
               <polyline
                 points={miniMapData.polyline}
                 fill="none"
-                stroke="#3B82F6"
-                strokeWidth={miniMapData.unit * 1.9}
+                stroke="#38BDF8"
+                strokeWidth={miniMapData.unit * 2.0}
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
@@ -1358,9 +1536,9 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
                 key={n.id}
                 cx={n.x}
                 cy={n.y}
-                r={isDest ? miniMapData.unit * 2.2 : miniMapData.unit * 1.25}
-                fill={isDest ? '#EF4444' : stepMatchIdx >= 0 ? '#2563EB' : '#94A3B8'}
-                stroke="#FFFFFF"
+                r={isDest ? miniMapData.unit * 2.4 : miniMapData.unit * 1.25}
+                fill={isDest ? '#FB7185' : stepMatchIdx >= 0 ? '#38BDF8' : '#475569'}
+                stroke="#0F172A"
                 strokeWidth={miniMapData.unit * 0.45}
                 className={stepMatchIdx >= 0 ? 'cursor-pointer' : ''}
                 onClick={(e) => {
@@ -1373,50 +1551,46 @@ export const GoogleStreetViewStage: React.FC<GoogleStreetViewStageProps> = ({
             );
           })}
 
-          {/* Yellow Google Pegman + Rotating View Cone at Current Position */}
+          {/* Radar Beacon + Live Rotating FOV Sweep Cone at Current Position */}
           {activeNode && (
             <g transform={`translate(${activeNode.x}, ${activeNode.y})`}>
-              {/* Rotating Directional FOV Cone */}
               <g transform={`rotate(${absCompassHeading})`}>
                 <path
-                  d={`M 0 0 L ${-miniMapData.unit * 5.2} ${-miniMapData.unit * 9.5} A ${miniMapData.unit * 10.5} ${miniMapData.unit * 10.5} 0 0 1 ${miniMapData.unit * 5.2} ${-miniMapData.unit * 9.5} Z`}
-                  fill="rgba(245, 158, 11, 0.35)"
-                  stroke="#F59E0B"
-                  strokeWidth={miniMapData.unit * 0.35}
+                  d={`M 0 0 L ${-miniMapData.unit * 6.2} ${-miniMapData.unit * 11.5} A ${miniMapData.unit * 12.5} ${miniMapData.unit * 12.5} 0 0 1 ${miniMapData.unit * 6.2} ${-miniMapData.unit * 11.5} Z`}
+                  fill="url(#pipRadarCone)"
                 />
               </g>
-              {/* Yellow Pegman Icon */}
               <circle
-                r={miniMapData.unit * 2.6}
-                fill="#FACC15"
-                stroke="#92400E"
-                strokeWidth={miniMapData.unit * 0.65}
+                r={miniMapData.unit * 3.2}
+                fill="#22D3EE"
+                opacity={0.28}
               />
               <circle
-                cy={-miniMapData.unit * 0.65}
-                r={miniMapData.unit * 0.95}
-                fill="#B45309"
+                r={miniMapData.unit * 2.2}
+                fill="#FACC15"
+                stroke="#FFFFFF"
+                strokeWidth={miniMapData.unit * 0.6}
               />
             </g>
           )}
         </svg>
 
-        {/* Top-right 40x40px Expand Mini-Map Button (comfortable phone touch target!) */}
+        {/* Top-right 40x40px Expand Mini-Map Button */}
         <button
           type="button"
           onClick={() => setMiniMapExpanded((v) => !v)}
-          className="absolute top-1.5 right-1.5 flex h-10 w-10 items-center justify-center rounded-xl bg-white/95 text-slate-800 shadow-md ring-1 ring-slate-300 hover:bg-white active:scale-95 transition"
-          title={miniMapExpanded ? 'Shrink mini-map' : 'Expand mini-map'}
-          aria-label={miniMapExpanded ? 'Shrink mini-map' : 'Expand mini-map'}
+          className="absolute top-1.5 right-1.5 flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl bg-slate-950/85 text-cyan-300 shadow-md ring-1 ring-white/20 hover:bg-slate-900 active:scale-95 transition"
+          title={miniMapExpanded ? 'Shrink radar mini-map' : 'Expand radar mini-map'}
+          aria-label={miniMapExpanded ? 'Shrink radar mini-map' : 'Expand radar mini-map'}
         >
           {miniMapExpanded ? (
-            <Minimize2 className="h-4 w-4" />
+            <Minimize2 className="h-3.5 w-3.5" />
           ) : (
-            <Maximize2 className="h-4 w-4" />
+            <Maximize2 className="h-3.5 w-3.5" />
           )}
         </button>
 
-        <span className="pointer-events-none absolute bottom-1.5 left-1.5 right-1.5 truncate rounded bg-white/90 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-slate-800 shadow-sm text-center">
+        <span className="pointer-events-none absolute bottom-1.5 left-1.5 right-1.5 truncate rounded bg-slate-950/85 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-cyan-200 ring-1 ring-white/10 shadow-sm text-center">
           {activeNode?.name || venue.name}
         </span>
       </div>

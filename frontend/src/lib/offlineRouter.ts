@@ -20,7 +20,9 @@ import type {
 import {
   computeOptionalWebGpuSimilarity,
   computeSignatureViaWorker,
+  extractCanonicalRoomCodes,
   extractSignboardTextFromImage,
+  matchTokensToFloorNode,
 } from './visionEngine';
 
 const VENUE_CACHE_PREFIX = 'navigator_offline_v3_venue_';
@@ -99,11 +101,42 @@ export interface BundledOfflineSnapshot {
 let bundledSnapshotCache: BundledOfflineSnapshot | null = null;
 let bundledSnapshotPromise: Promise<BundledOfflineSnapshot | null> | null = null;
 
+const DEMO_SLUGS_TO_PURGE = ['city-care', 'horizon-campus', 'metro-civic', 'mite'];
+const DEMO_PURGE_FLAG = 'navigator_demo_purge_v1';
+
+function purgeStaleDemoCachesOnce(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (localStorage.getItem(DEMO_PURGE_FLAG) === '1') return;
+    for (const slug of DEMO_SLUGS_TO_PURGE) {
+      localStorage.removeItem(`${VENUE_CACHE_PREFIX}${slug}`);
+      localStorage.removeItem(`${GRAPH_CACHE_PREFIX}${slug}`);
+      localStorage.removeItem(`${PEOPLE_CACHE_PREFIX}${slug}`);
+    }
+    const rawList = localStorage.getItem(VENUES_LIST_KEY);
+    if (rawList) {
+      const parsed = JSON.parse(rawList) as VenueSummary[];
+      if (Array.isArray(parsed)) {
+        const filtered = parsed.filter((v) => !DEMO_SLUGS_TO_PURGE.includes(v.slug));
+        if (filtered.length > 0) {
+          localStorage.setItem(VENUES_LIST_KEY, JSON.stringify(filtered));
+        } else {
+          localStorage.removeItem(VENUES_LIST_KEY);
+        }
+      }
+    }
+    localStorage.setItem(DEMO_PURGE_FLAG, '1');
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function loadBundledOfflineSnapshot(): Promise<BundledOfflineSnapshot | null> {
   if (typeof window === 'undefined') return Promise.resolve(null);
+  purgeStaleDemoCachesOnce();
   if (bundledSnapshotCache) return Promise.resolve(bundledSnapshotCache);
   if (!bundledSnapshotPromise) {
-    bundledSnapshotPromise = fetch('/offline-bundle.json')
+    bundledSnapshotPromise = fetch('/offline-bundle.json', { cache: 'no-cache' })
       .then((res) => (res.ok ? (res.json() as Promise<BundledOfflineSnapshot>) : null))
       .then((data) => {
         if (data) bundledSnapshotCache = data;
@@ -480,7 +513,7 @@ function buildHumanSteps(
       }
     } else {
       const targetLabel = isCorridorOrWaypoint(segEnd)
-        ? `down ${segEnd.name}`
+        ? 'along the corridor'
         : `towards ${segEnd.name}`;
       if (icon === 'left') {
         shortAction = 'Turn Left';
@@ -492,7 +525,9 @@ function buildHumanSteps(
         icon = 'straight';
         shortAction = 'Walk Straight';
         if (gIdx === 0) {
-          text = `Walk straight ${distRounded} m (~${stepCount} steps) along ${segEnd.name}${passClause}.`;
+          text = isCorridorOrWaypoint(segEnd)
+            ? `Walk straight ${distRounded} m (~${stepCount} steps) along the corridor${passClause}.`
+            : `Walk straight ${distRounded} m (~${stepCount} steps) towards ${segEnd.name}${passClause}.`;
         } else {
           text = `Continue straight ${distRounded} m (~${stepCount} steps) ${targetLabel}${passClause}.`;
         }
@@ -1426,21 +1461,68 @@ export async function computeOfflineLocalize(
 ): Promise<LocalizeResult> {
   const t0 = performance.now();
   const sigs = bundle.photo_index?.[slug] ?? [];
+  const venueGraph = bundle.graphs?.[slug] ?? null;
 
-  // Strict zero-photo guard: never return a hallucinated match when 0 reference photos exist!
+  // When 0 reference photos exist yet, still attempt RapidOCR doorplate match against plotted blueprint rooms!
   if (sigs.length === 0) {
+    const ocrOnly = await extractSignboardTextFromImage(file);
+    const eligibleNodes = (venueGraph?.nodes ?? []).filter(
+      (n) => level === undefined || level === null || n.level === level,
+    );
+    const bpHit = matchTokensToFloorNode(ocrOnly.tokens, eligibleNodes);
+    if (bpHit) {
+      const hitNode = bpHit.node;
+      const cand: Candidate = {
+        node_id: hitNode.id,
+        name: hitNode.name,
+        kind: hitNode.kind,
+        building_name: hitNode.building_name || 'Main Building',
+        floor_name: hitNode.floor_name || `Floor ${hitNode.level}`,
+        level: hitNode.level,
+        score: 0.91,
+        visual: 0.5,
+        text: 0.48,
+        matched_photo_url: hitNode.photo_url || null,
+        matched_heading_deg: null,
+        reason: `Read door sign "${bpHit.matchedCode}" matching blueprint ${hitNode.name}`,
+      };
+      return {
+        log_id: `vpr3-bpocr-${Date.now()}`,
+        status: 'confident',
+        confidence: 0.91,
+        best: cand,
+        candidates: [cand],
+        ocr_text: ocrOnly.tokens,
+        ocr_boxes: ocrOnly.boxes,
+        faces_blurred: 0,
+        engine: {
+          embedder: 'blueprint-ocr-lock',
+          ocr: ocrOnly.method,
+          face_blur: true,
+        },
+        query_photo_url: '',
+        trace: [
+          {
+            step: 'Blueprint Doorplate OCR Lock',
+            detail: `Read "${ocrOnly.tokens.join(', ')}" -> matched plotted ${hitNode.name} (${bpHit.matchedCode}).`,
+            ms: Math.max(4, Math.round(performance.now() - t0)),
+          },
+        ],
+      };
+    }
+
     return {
       log_id: `vpr3-empty-${Date.now()}`,
       status: 'no_match',
       confidence: 0,
       best: null,
       candidates: [],
-      ocr_text: [],
-      ocr_boxes: [],
+      ocr_text: ocrOnly.tokens,
+      ocr_boxes: ocrOnly.boxes,
       faces_blurred: 0,
       engine: {
         embedder: 'vpr-v3-worker-hog-zncc-ocr',
-        ocr: 'on-device-signboard-ocr',
+        ocr: ocrOnly.method,
         face_blur: true,
       },
       query_photo_url: '',
@@ -1448,7 +1530,7 @@ export async function computeOfflineLocalize(
         {
           step: 'Dataset Check · 0 Reference Photos',
           detail:
-            'No room reference photos have been uploaded for this venue yet. Pick your room manually, scan a Door QR sticker, or upload room photos in Admin Studio.',
+            'No room reference photos have been uploaded for this venue yet. Pick your room manually, scan a Door QR sticker, or upload room photos/video in Admin Studio.',
           ms: Math.max(2, Math.round(performance.now() - t0)),
         },
       ],
@@ -1464,7 +1546,9 @@ export async function computeOfflineLocalize(
     ]);
 
     const ocrTokensLow = ocrRes.tokens.map((t) => t.toLowerCase());
-    const venueGraph = bundle.graphs?.[slug] ?? null;
+    const queryCanonCodes = extractCanonicalRoomCodes(ocrRes.tokens);
+    const queryRoomCodes = queryCanonCodes.filter((c) => !c.startsWith('FAC:'));
+    const queryFacCodes = queryCanonCodes.filter((c) => c.startsWith('FAC:'));
     const graphNodeById = new Map((venueGraph?.nodes ?? []).map((n) => [n.id, n]));
     const priorDistances =
       venueGraph && priorNodeId ? computeDistancesFromNode(venueGraph, priorNodeId) : {};
@@ -1495,21 +1579,36 @@ export async function computeOfflineLocalize(
       const gNode = graphNodeById.get(item.node_id);
       const itemNameLow = item.node_name.toLowerCase();
       const itemOcrLow = `${item.ocr_text || ''} ${gNode?.keywords || ''}`.toLowerCase();
-      const itemDigits: string[] = itemNameLow.match(/\d{2,4}/g) ?? [];
+      const nodeCanonCodes = extractCanonicalRoomCodes(
+        `${item.node_name} ${item.ocr_text || ''} ${gNode?.keywords || ''} ${gNode?.kind || ''}`,
+      );
 
-      for (const tok of ocrTokensLow) {
-        if (tok.length < 2) continue;
-        const tokDigits: string[] = tok.match(/\d{2,4}/g) ?? [];
-        const matchedDigit = tokDigits[0];
-        if (matchedDigit && itemDigits.some((d) => tokDigits.includes(d))) {
-          // Exact room number match (e.g. "308" === "Room 308") — decisive disambiguation lock!
-          ocrBonus = 0.42;
-          ocrHit = matchedDigit;
+      for (const rc of queryRoomCodes) {
+        if (nodeCanonCodes.includes(rc)) {
+          // Exact canonical room code match ("101" === "Room 101", "G02" === "Room G-02") — decisive lock!
+          ocrBonus = 0.48;
+          ocrHit = rc;
           break;
         }
-        if (itemOcrLow.includes(tok) || itemNameLow.includes(tok)) {
-          ocrBonus = Math.max(ocrBonus, /^\d{2,4}$/.test(tok) ? 0.34 : 0.24);
-          ocrHit = tok.toUpperCase();
+      }
+
+      if (!ocrHit) {
+        for (const fc of queryFacCodes) {
+          if (nodeCanonCodes.includes(fc)) {
+            ocrBonus = Math.max(ocrBonus, 0.30);
+            ocrHit = fc.slice(4);
+            break;
+          }
+        }
+      }
+
+      if (!ocrHit) {
+        for (const tok of ocrTokensLow) {
+          if (tok.length < 2) continue;
+          if (itemOcrLow.includes(tok) || itemNameLow.includes(tok)) {
+            ocrBonus = Math.max(ocrBonus, /^\d{1,4}$/.test(tok) ? 0.36 : 0.24);
+            ocrHit = tok.toUpperCase();
+          }
         }
       }
 
@@ -1537,6 +1636,39 @@ export async function computeOfflineLocalize(
           totalScore,
           ocrHit,
         });
+      }
+    }
+
+    // Stage 1B: Blueprint-Only Room OCR Match (so rooms plotted from blueprint with 0 photos still recognize door numbers!)
+    if (queryRoomCodes.length > 0 && venueGraph) {
+      for (const gNode of venueGraph.nodes) {
+        if (nodeBest.has(gNode.id)) continue;
+        if (level !== undefined && level !== null && gNode.level !== level) continue;
+        if (!gNode.is_place && gNode.kind === 'corridor') continue;
+        const nodeCodes = extractCanonicalRoomCodes(`${gNode.name} ${gNode.keywords || ''}`);
+        const hitCode = queryRoomCodes.find((rc) => nodeCodes.includes(rc));
+        if (hitCode) {
+          nodeBest.set(gNode.id, {
+            sigItem: {
+              photo_id: `bp-${gNode.id}`,
+              node_id: gNode.id,
+              node_name: gNode.name,
+              building_name: gNode.building_name || 'Main Building',
+              floor_name: gNode.floor_name || `Floor ${gNode.level}`,
+              level: gNode.level,
+              photo_url: gNode.photo_url || '',
+              ocr_text: hitCode,
+              heading_deg: null,
+              sig: [],
+            },
+            visualScore: 0.56,
+            geomScore: 0.56,
+            ocrBonus: 0.48,
+            priorBonus: 0,
+            totalScore: 0.94,
+            ocrHit: hitCode,
+          });
+        }
       }
     }
 

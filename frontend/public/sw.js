@@ -1,4 +1,4 @@
-const CACHE_NAME = 'navigator-pwa-v34';
+const CACHE_NAME = 'navigator-pwa-v37';
 const OFFLINE_VENUES_CACHE = 'navigator-offline-venues-v1';
 const SHELL_ASSETS = ['/manifest.json', '/favicon.svg', '/offline-bundle.json'];
 
@@ -44,6 +44,11 @@ self.addEventListener('fetch', (event) => {
   try {
     url = new URL(req.url);
   } catch {
+    return;
+  }
+
+  // Never intercept non-HTTP(S) schemes such as blob: or data: URLs created for uploaded photos/panoramas
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     return;
   }
 

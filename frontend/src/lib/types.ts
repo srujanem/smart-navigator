@@ -20,11 +20,22 @@ export interface VenueSummary {
   };
 }
 
+export interface BlueprintTransform {
+  opacity: number;
+  scale: number;
+  offsetX: number;
+  offsetY: number;
+  rotationDeg: 0 | 90 | 180 | 270;
+  fitMode: 'contain' | 'stretch' | 'cover';
+  locked?: boolean;
+}
+
 export interface Floor {
   id: string;
   level: number;
   name: string;
   blueprint_url?: string | null;
+  blueprint_transform?: BlueprintTransform | null;
 }
 
 export interface Building {
@@ -483,16 +494,26 @@ export interface CreateNodePayload {
   y: number;
   keywords?: string;
   is_place?: boolean;
+  auto_connect?: boolean;
 }
 
 export interface UpdateNodePayload {
   name?: string;
   kind?: string;
   category?: string | null;
+  building_id?: string;
+  floor_id?: string;
   x?: number;
   y?: number;
   keywords?: string;
   is_place?: boolean;
+}
+
+export interface UpdateEdgePayload {
+  kind?: EdgeKind;
+  distance?: number;
+  accessible?: boolean;
+  stretcher_ok?: boolean;
 }
 
 export interface CreateEdgePayload {

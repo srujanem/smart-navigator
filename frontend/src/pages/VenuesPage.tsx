@@ -85,7 +85,7 @@ export const VenuesPage: React.FC = () => {
   }, [venues]);
 
   return (
-    <div className="min-h-[100dvh] w-full max-w-[100vw] overflow-x-clip bg-slate-50 text-slate-900 flex flex-col">
+    <div className="visitor-surface venue-aurora-backdrop min-h-[100dvh] w-full max-w-[100vw] overflow-x-clip bg-slate-50 text-slate-900 flex flex-col">
       <Navbar variant="dark" />
 
       {/* Cinema Aurora Header Banner */}
@@ -174,7 +174,7 @@ export const VenuesPage: React.FC = () => {
               )}
             </div>
 
-            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 py-1">
+            <div className="flex flex-nowrap sm:flex-wrap overflow-x-auto no-scrollbar items-center gap-2 py-1 -mx-1 px-1">
               {TYPE_FILTERS.map((f) => {
                 const active = typeFilter === f.key;
                 return (
@@ -205,7 +205,7 @@ export const VenuesPage: React.FC = () => {
         ) : error ? (
           <ErrorState message={error} onRetry={() => void fetchList()} />
         ) : filtered.length === 0 ? (
-          <div className="rounded-2xl bg-white p-12 text-center ring-1 ring-slate-200 shadow-soft">
+          <div className="card rounded-2xl bg-white p-12 text-center ring-1 ring-slate-200 shadow-soft">
             <h3 className="font-display text-lg font-bold text-slate-900">
               No matching venues found
             </h3>
@@ -225,9 +225,9 @@ export const VenuesPage: React.FC = () => {
           </div>
         ) : (
           <>
-            <div className="mb-5 flex items-center justify-between text-xs font-medium text-slate-500">
+            <div className="mb-5 flex items-center justify-between text-xs font-medium visitor-muted text-slate-500">
               <span>
-                Showing <strong className="text-slate-900">{filtered.length}</strong>{' '}
+                Showing <strong className="visitor-heading text-slate-900">{filtered.length}</strong>{' '}
                 {filtered.length === 1 ? 'venue' : 'venues'}
               </span>
             </div>

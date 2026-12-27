@@ -6,16 +6,22 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Cloud,
   Copy,
   Download,
   ExternalLink,
   Film,
+  FlaskConical,
+  FolderTree,
   FolderUp,
+  Footprints,
   GraduationCap,
+  Grid,
   Image as ImageIcon,
   Layers,
   Loader2,
+  MapPin,
   Maximize2,
   MousePointerClick,
   Plus,
@@ -25,6 +31,7 @@ import {
   Search,
   Share2,
   ShieldCheck,
+  Sliders,
   Sparkles,
   Star,
   Trash2,
@@ -71,9 +78,19 @@ import {
   DatasetAccuracyAuditModal,
   SmartBulkOcrSortModal,
 } from '../../components/DatasetSmartModals';
+import {
+  ExifTimeWalkInterpolatorModal,
+  FolderAndZipTreeImportModal,
+} from '../../components/AdminFolderAndTimeWalkModals';
+import {
+  AdminAiMatchSandboxModal,
+  BulkGalleryManagerModal,
+} from '../../components/AdminGalleryAndSandboxModals';
+import { GuidedWalkCaptureModal } from '../../components/GuidedWalkCaptureModal';
+import { PhotoStudioEditorModal } from '../../components/PhotoStudioEditorModal';
 import { ErrorState } from '../../components/ErrorState';
 import { useAdminVenue } from './adminVenueContext';
-import type { DatasetNode, DatasetResponse, GNode, VenueDetail } from '../../lib/types';
+import type { DatasetNode, DatasetResponse, GNode, Graph, VenueDetail } from '../../lib/types';
 
 interface PublishModalState {
   active: boolean;
@@ -95,6 +112,7 @@ export const AdminDatasetPage: React.FC = () => {
 
   const [venue, setVenue] = useState<VenueDetail | null>(null);
   const [graphNodes, setGraphNodes] = useState<GNode[]>([]);
+  const [graphData, setGraphData] = useState<Graph>({ nodes: [], edges: [] });
   const [dataset, setDataset] = useState<DatasetResponse | null>(null);
   const [publishStatus, setPublishStatus] = useState<VenuePublishStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -109,6 +127,20 @@ export const AdminDatasetPage: React.FC = () => {
   const [auditModalOpen, setAuditModalOpen] = useState(false);
   const [smartSortModalOpen, setSmartSortModalOpen] = useState(false);
   const [hotspotRoom, setHotspotRoom] = useState<DatasetNode | null>(null);
+
+  // 6 Admin Image & Upload Superpower Modals
+  const [folderTreeModalOpen, setFolderTreeModalOpen] = useState(false);
+  const [guidedWalkModalOpen, setGuidedWalkModalOpen] = useState(false);
+  const [timeWalkModalOpen, setTimeWalkModalOpen] = useState(false);
+  const [bulkGalleryModalOpen, setBulkGalleryModalOpen] = useState(false);
+  const [aiSandboxModalOpen, setAiSandboxModalOpen] = useState(false);
+  const [studioPhotoTarget, setStudioPhotoTarget] = useState<{
+    photoId: string;
+    nodeId: string;
+    roomName: string;
+    photoUrl: string;
+    ocrText?: string;
+  } | null>(null);
 
   // Search & Filter
   const [searchQuery, setSearchQuery] = useState('');
@@ -159,10 +191,12 @@ export const AdminDatasetPage: React.FC = () => {
         ]);
         setVenue(v);
         setGraphNodes(g.nodes);
+        setGraphData(g);
         setDataset(ds);
         setPublishStatus(pub);
         const firstFloor = v.buildings[0]?.floors[0]?.id || '';
-        setSelectedFloorId((prev) => prev || firstFloor);
+        const validFloorIds = new Set(v.buildings.flatMap((b) => b.floors.map((f) => f.id)));
+        setSelectedFloorId((prev) => (prev && validFloorIds.has(prev) ? prev : firstFloor));
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to load venue rooms.');
       } finally {
@@ -199,7 +233,9 @@ export const AdminDatasetPage: React.FC = () => {
   // Quick "+ Floor" button right inside Step 1 so multi-floor buildings never need Map Editor first!
   const handleQuickAddNextFloor = async () => {
     if (!selectedSlug || !venue || addingFloorQuick) return;
-    const bldg = venue.buildings[0];
+    const activeFloorInfo = allFloors.find((f) => f.floorId === selectedFloorId);
+    const bldg =
+      venue.buildings.find((b) => b.id === activeFloorInfo?.buildingId) ?? venue.buildings[0];
     if (!bldg) return;
     setAddingFloorQuick(true);
     try {
@@ -211,7 +247,7 @@ export const AdminDatasetPage: React.FC = () => {
       });
       await loadData(true);
       setSelectedFloorId(created.id);
-      showToast(`Added ${formatLevel(nextLvl, created.name)}!`);
+      showToast(`Added ${formatLevel(nextLvl, created.name)} to ${bldg.name}!`);
     } finally {
       setAddingFloorQuick(false);
     }
@@ -327,6 +363,7 @@ export const AdminDatasetPage: React.FC = () => {
         x: 18 + (existingCount % 5) * 15,
         y: 26 + Math.floor(existingCount / 5) * 15,
         is_place: newRoomKind !== 'corridor',
+        auto_connect: true,
       });
 
       const attached = newRoomFiles.map((x) => x.file);
@@ -701,6 +738,124 @@ export const AdminDatasetPage: React.FC = () => {
       </div>
 
       {/* ================================================================= */}
+      {/* ADMIN IMAGE & UPLOAD SUPERPOWER STUDIO (ALL 6 PRO TOOLS)          */}
+      {/* ================================================================= */}
+      <div className="rounded-3xl bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 p-4 text-white ring-1 ring-indigo-400/30 shadow-lg space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-cyan-300" />
+            <span className="font-display text-xs sm:text-sm font-extrabold uppercase tracking-wider text-cyan-200">
+              Admin Image &amp; Upload Superpowers
+            </span>
+          </div>
+          <span className="text-[11px] text-slate-300">
+            Import folders/.zip, walk-capture with compass, edit &amp; blur faces, EXIF time-walk,
+            bulk dedup &amp; test AI vision
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+          <button
+            type="button"
+            onClick={() => setFolderTreeModalOpen(true)}
+            className="flex flex-col items-start gap-1 rounded-2xl bg-indigo-500/15 hover:bg-indigo-500/25 p-3 text-left ring-1 ring-indigo-400/35 transition"
+          >
+            <div className="flex items-center gap-1.5 text-xs font-extrabold text-indigo-200">
+              <FolderTree className="h-4 w-4 text-indigo-300 shrink-0" />
+              <span>Folder / .ZIP</span>
+            </div>
+            <span className="text-[10px] text-slate-300 leading-tight">
+              Auto-map Building → Floor → Room trees
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setGuidedWalkModalOpen(true)}
+            className="flex flex-col items-start gap-1 rounded-2xl bg-emerald-500/15 hover:bg-emerald-500/25 p-3 text-left ring-1 ring-emerald-400/35 transition"
+          >
+            <div className="flex items-center gap-1.5 text-xs font-extrabold text-emerald-200">
+              <Footprints className="h-4 w-4 text-emerald-300 shrink-0" />
+              <span>Walk Capture</span>
+            </div>
+            <span className="text-[10px] text-slate-300 leading-tight">
+              Rear cam + live compass + auto-advance
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTimeWalkModalOpen(true)}
+            className="flex flex-col items-start gap-1 rounded-2xl bg-cyan-500/15 hover:bg-cyan-500/25 p-3 text-left ring-1 ring-cyan-400/35 transition"
+          >
+            <div className="flex items-center gap-1.5 text-xs font-extrabold text-cyan-200">
+              <Clock className="h-4 w-4 text-cyan-300 shrink-0" />
+              <span>EXIF Time-Walk</span>
+            </div>
+            <span className="text-[10px] text-slate-300 leading-tight">
+              Interpolate corridor shots by timestamp
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const firstWithPhoto = dataset.nodes.find((n) => n.photos.length > 0);
+              if (firstWithPhoto) {
+                const ph = firstWithPhoto.photos[0];
+                setStudioPhotoTarget({
+                  photoId: ph.id,
+                  nodeId: firstWithPhoto.node_id,
+                  roomName: firstWithPhoto.name,
+                  photoUrl: ph.url,
+                  ocrText: ph.ocr_text,
+                });
+              } else {
+                showToast('Upload at least one photo first, or tap "Studio" on any room photo!');
+              }
+            }}
+            className="flex flex-col items-start gap-1 rounded-2xl bg-violet-500/15 hover:bg-violet-500/25 p-3 text-left ring-1 ring-violet-400/35 transition"
+          >
+            <div className="flex items-center gap-1.5 text-xs font-extrabold text-violet-200">
+              <Sliders className="h-4 w-4 text-violet-300 shrink-0" />
+              <span>Photo Studio</span>
+            </div>
+            <span className="text-[10px] text-slate-300 leading-tight">
+              Privacy blur, straighten &amp; box Sign OCR
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setBulkGalleryModalOpen(true)}
+            className="flex flex-col items-start gap-1 rounded-2xl bg-amber-500/15 hover:bg-amber-500/25 p-3 text-left ring-1 ring-amber-400/35 transition"
+          >
+            <div className="flex items-center gap-1.5 text-xs font-extrabold text-amber-200">
+              <Grid className="h-4 w-4 text-amber-300 shrink-0" />
+              <span>Bulk &amp; Dedup</span>
+            </div>
+            <span className="text-[10px] text-slate-300 leading-tight">
+              Contact sheet + 1-click burst cleaner
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setAiSandboxModalOpen(true)}
+            className="flex flex-col items-start gap-1 rounded-2xl bg-fuchsia-500/15 hover:bg-fuchsia-500/25 p-3 text-left ring-1 ring-fuchsia-400/35 transition"
+          >
+            <div className="flex items-center gap-1.5 text-xs font-extrabold text-fuchsia-200">
+              <FlaskConical className="h-4 w-4 text-fuchsia-300 shrink-0" />
+              <span>AI Sandbox</span>
+            </div>
+            <span className="text-[10px] text-slate-300 leading-tight">
+              Test Top-5 vision match &amp; 1-tap train
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* ================================================================= */}
       {/* STEP 1: UNIFIED ADD ROOM + FLOOR + DIRECT PHOTO/360° INPUT        */}
       {/* ================================================================= */}
       <div className="rounded-3xl bg-white p-4 ring-1 ring-slate-200 shadow-sm space-y-3">
@@ -1002,7 +1157,19 @@ export const AdminDatasetPage: React.FC = () => {
             return (
               <div
                 key={rm.node_id}
-                className="rounded-3xl bg-white p-3.5 shadow-sm ring-1 ring-slate-200 flex flex-col justify-between gap-2.5"
+                onDragOver={(e) => {
+                  if (e.dataTransfer?.types?.includes('Files')) {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'copy';
+                  }
+                }}
+                onDrop={(e) => {
+                  if (e.dataTransfer?.files?.length) {
+                    e.preventDefault();
+                    void uploadDirectToRoom(rm, e.dataTransfer.files, false);
+                  }
+                }}
+                className="rounded-3xl bg-white p-3.5 shadow-sm ring-1 ring-slate-200 hover:ring-indigo-300 transition flex flex-col justify-between gap-2.5"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
@@ -1024,6 +1191,14 @@ export const AdminDatasetPage: React.FC = () => {
                     >
                       {rm.photos.length > 0 ? `${rm.photos.length} Saved ✓` : 'Needs Photo'}
                     </span>
+                    <Link
+                      to={`/admin/map-editor?venue=${encodeURIComponent(selectedSlug)}&node=${encodeURIComponent(rm.node_id)}`}
+                      className="flex h-8 items-center gap-0.5 rounded-xl bg-indigo-50 px-2 text-[10px] font-extrabold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100 transition"
+                      title={`Place or adjust ${rm.name} on 2D Floorplan`}
+                    >
+                      <MapPin className="h-3 w-3" />
+                      <span>Map</span>
+                    </Link>
                     {dataset.nodes.length > 1 && (
                       <button
                         type="button"
@@ -1119,7 +1294,10 @@ export const AdminDatasetPage: React.FC = () => {
                           }`}
                         />
                         <div className="absolute top-2 right-2 z-[2] flex items-center gap-1">
-                          {latestSaved.id.startsWith('local-') && (
+                          {(latestSaved.id.startsWith('local-') ||
+                            latestSaved.id.startsWith('visitor-') ||
+                            latestSaved.url.startsWith('blob:') ||
+                            latestSaved.url.startsWith('data:')) && (
                             <button
                               type="button"
                               onClick={() => void handleRotatePhoto(latestSaved.id)}
@@ -1293,7 +1471,7 @@ export const AdminDatasetPage: React.FC = () => {
                                   </option>
                                 ))}
                               </select>
-                              <div className="flex items-center gap-1">
+                              <div className="flex flex-wrap items-center gap-1">
                                 {idx > 0 && (
                                   <button
                                     type="button"
@@ -1303,7 +1481,26 @@ export const AdminDatasetPage: React.FC = () => {
                                     <Star className="h-2.5 w-2.5" /> Set Cover
                                   </button>
                                 )}
-                                {ph.id.startsWith('local-') && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setStudioPhotoTarget({
+                                      photoId: ph.id,
+                                      nodeId: rm.node_id,
+                                      roomName: rm.name,
+                                      photoUrl: ph.url,
+                                      ocrText: ph.ocr_text,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-0.5 rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-900 hover:bg-violet-200"
+                                  title="Open Photo Studio: Straighten, HDR, Privacy Blur Brush & Door Sign OCR"
+                                >
+                                  <Sliders className="h-2.5 w-2.5" /> Studio / Blur / OCR
+                                </button>
+                                {(ph.id.startsWith('local-') ||
+                                  ph.id.startsWith('visitor-') ||
+                                  ph.url.startsWith('blob:') ||
+                                  ph.url.startsWith('data:')) && (
                                   <button
                                     type="button"
                                     onClick={() => void handleRotatePhoto(ph.id)}
@@ -1564,9 +1761,10 @@ export const AdminDatasetPage: React.FC = () => {
         open={walkVideoModalOpen}
         onClose={() => setWalkVideoModalOpen(false)}
         venueName={venue.name}
+        venueSlug={selectedSlug}
         floors={allFloors}
         defaultFloorId={selectedFloorId}
-        onRunWalkVideo={async (videoFile, bldgId, flrId, maxStops, onProg) => {
+        onRunWalkVideo={async (videoFile, bldgId, flrId, maxStops, onProg, opts) => {
           const rep = await mapCorridorWalkVideo(
             selectedSlug,
             videoFile,
@@ -1574,11 +1772,12 @@ export const AdminDatasetPage: React.FC = () => {
             flrId,
             maxStops,
             onProg,
+            opts,
           );
           await loadData(true);
           await refreshVenues();
           showToast(
-            `Mapped ${rep.keyframesSaved} corridor keyframes (${rep.roomsCreated} new rooms, ${rep.ocrNumbersRead} OCR door signs)!`,
+            `Mapped ${rep.keyframesSaved} keyframes (${(rep.blueprintRoomsPlotted ?? 0) + rep.roomsCreated + rep.roomsMatched} rooms mapped, ${rep.ocrNumbersRead} door signs read)!`,
           );
           return rep;
         }}
@@ -1609,6 +1808,90 @@ export const AdminDatasetPage: React.FC = () => {
           await loadData(true);
           await refreshVenues();
           showToast(summaryMsg);
+        }}
+      />
+
+      {/* ================================================================= */}
+      {/* ALL 6 ADMIN IMAGE & UPLOAD SUPERPOWER MODALS                      */}
+      {/* ================================================================= */}
+      <FolderAndZipTreeImportModal
+        open={folderTreeModalOpen}
+        onClose={() => setFolderTreeModalOpen(false)}
+        slug={selectedSlug}
+        venue={venue}
+        existingRooms={dataset.nodes}
+        onImported={async () => {
+          await loadData(true);
+          await refreshVenues();
+        }}
+      />
+
+      <GuidedWalkCaptureModal
+        open={guidedWalkModalOpen}
+        onClose={() => setGuidedWalkModalOpen(false)}
+        slug={selectedSlug}
+        rooms={dataset.nodes}
+        onCaptured={async () => {
+          await loadData(true);
+          await refreshVenues();
+        }}
+      />
+
+      <ExifTimeWalkInterpolatorModal
+        open={timeWalkModalOpen}
+        onClose={() => setTimeWalkModalOpen(false)}
+        slug={selectedSlug}
+        graph={graphData}
+        onUploaded={async () => {
+          await loadData(true);
+          await refreshVenues();
+        }}
+      />
+
+      <BulkGalleryManagerModal
+        open={bulkGalleryModalOpen}
+        onClose={() => setBulkGalleryModalOpen(false)}
+        slug={selectedSlug}
+        rooms={dataset.nodes}
+        onChanged={async () => {
+          await loadData(true);
+          await refreshVenues();
+        }}
+        onEditPhotoInStudio={(target) => {
+          setStudioPhotoTarget(target);
+        }}
+      />
+
+      <AdminAiMatchSandboxModal
+        open={aiSandboxModalOpen}
+        onClose={() => setAiSandboxModalOpen(false)}
+        slug={selectedSlug}
+        venueName={venue.name}
+        rooms={dataset.nodes}
+        onAddedTrainingPhoto={async () => {
+          await loadData(true);
+          await refreshVenues();
+        }}
+      />
+
+      <PhotoStudioEditorModal
+        open={studioPhotoTarget !== null}
+        onClose={() => setStudioPhotoTarget(null)}
+        slug={selectedSlug}
+        photoId={studioPhotoTarget?.photoId || ''}
+        nodeId={studioPhotoTarget?.nodeId || ''}
+        roomName={studioPhotoTarget?.roomName || ''}
+        photoUrl={studioPhotoTarget?.photoUrl || ''}
+        initialOcrText={studioPhotoTarget?.ocrText}
+        allRooms={dataset.nodes.map((n) => ({
+          node_id: n.node_id,
+          name: n.name,
+          level: n.level,
+        }))}
+        onSaved={async () => {
+          await loadData(true);
+          await refreshVenues();
+          showToast('Saved edited photo & updated 48-dim AI signature!');
         }}
       />
     </div>

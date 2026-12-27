@@ -3,6 +3,7 @@ import type {
   AdminUser,
   AuthResponse,
   AutoMapDatasetResponse,
+  BlueprintTransform,
   Building,
   Closure,
   CreateEdgePayload,
@@ -12,12 +13,14 @@ import type {
   DatasetNode,
   DatasetPhoto,
   DatasetResponse,
+  EdgeKind,
   Floor,
   GEdge,
   GNode,
   Graph,
   IndexReport,
   Person,
+  UpdateEdgePayload,
   UpdateNodePayload,
   UpdatePersonPayload,
   UploadPhotosResponse,
@@ -33,7 +36,11 @@ import {
 import { optimizePhotoOrPanorama, rotateDataUrl90 } from './panorama360';
 import {
   analyzeImageQualityGate,
+  detectBlueprintRoomLabels,
+  extractCanonicalRoomCodes,
+  extractPrimaryRoomLabelFromTokens,
   extractSignboardTextFromImage,
+  matchTokensToFloorNode,
 } from './visionEngine';
 import { pullCloudVenueList, pullVenueFromCloud, pushVenueToCloud } from './cloudSync';
 import {
@@ -73,6 +80,9 @@ export interface CorridorWalkReport {
   roomsCreated: number;
   roomsMatched: number;
   ocrNumbersRead: number;
+  blueprintRoomsPlotted?: number;
+  recognizedRooms?: string[];
+  corridorLinksCreated?: number;
 }
 
 interface VaultCreatedVenue {
@@ -100,6 +110,7 @@ export interface PortableVenuePackage {
   people: Person[];
   photos: VaultPhotoRecord[];
   blueprints: Record<string, string>;
+  blueprintTransforms?: Record<string, BlueprintTransform>;
   exams?: ExamAllocationRule[];
   hotspots?: DoorHotspot[];
 }
@@ -155,6 +166,7 @@ interface VaultState {
   >;
   venueCovers?: Record<string, string>;
   blueprints?: Record<string, string>;
+  blueprintTransforms?: Record<string, BlueprintTransform>;
   addedBuildings?: { slug: string; building: Building }[];
   updatedBuildings?: Record<
     string,
@@ -165,6 +177,7 @@ interface VaultState {
   updatedNodes?: Record<string, UpdateNodePayload>;
   deletedNodeIds?: string[];
   addedEdges?: { slug: string; edge: GEdge }[];
+  updatedEdges?: Record<string, UpdateEdgePayload>;
   deletedEdgeIds?: string[];
   edgeDistanceOverrides?: Record<string, number>;
   addedPeople?: { slug: string; person: Person }[];
@@ -224,25 +237,49 @@ function openVaultDb(): Promise<IDBDatabase | null> {
 }
 
 async function storeBinaryPhotoBlob(photoId: string, blob: Blob): Promise<string> {
+  const db = await openVaultDb();
+  if (!db || !db.objectStoreNames.contains(IDB_BLOB_STORE)) {
+    return fileToDataUrl(
+      blob instanceof File ? blob : new File([blob], `${photoId}.webp`, { type: blob.type || 'image/webp' }),
+    );
+  }
+
+  let rawBuffer: ArrayBuffer | null = null;
+  try {
+    rawBuffer = await blob.arrayBuffer();
+  } catch {
+    rawBuffer = null;
+  }
+
+  let persistedOk = false;
+  if (rawBuffer && rawBuffer.byteLength > 0) {
+    const mimeType = blob.type || 'image/webp';
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(IDB_BLOB_STORE, 'readwrite');
+        tx.objectStore(IDB_BLOB_STORE).put({ bytes: rawBuffer, type: mimeType }, photoId);
+        tx.oncomplete = () => {
+          persistedOk = true;
+          resolve();
+        };
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  if (!persistedOk) {
+    return fileToDataUrl(
+      blob instanceof File ? blob : new File([blob], `${photoId}.webp`, { type: blob.type || 'image/webp' }),
+    );
+  }
+
   const prevUrl = blobObjectUrlCache.get(photoId);
   if (prevUrl) URL.revokeObjectURL(prevUrl);
   const objUrl = URL.createObjectURL(blob);
   blobObjectUrlCache.set(photoId, objUrl);
-
-  const db = await openVaultDb();
-  if (!db || !db.objectStoreNames.contains(IDB_BLOB_STORE)) {
-    return fileToDataUrl(blob instanceof File ? blob : new File([blob], `${photoId}.webp`));
-  }
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(IDB_BLOB_STORE, 'readwrite');
-      tx.objectStore(IDB_BLOB_STORE).put(blob, photoId);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
   return objUrl;
 }
 
@@ -267,12 +304,14 @@ async function deleteBinaryPhotoBlob(photoId: string): Promise<void> {
 }
 
 async function hydrateBinaryPhotoUrls(photos: VaultPhotoRecord[]): Promise<void> {
+  for (const p of photos) {
+    const cachedUrl = blobObjectUrlCache.get(p.id);
+    if (cachedUrl) {
+      p.url = cachedUrl;
+    }
+  }
   const missing = photos.filter((p) => p.has_blob && !blobObjectUrlCache.has(p.id));
   if (missing.length === 0) {
-    for (const p of photos) {
-      const u = blobObjectUrlCache.get(p.id);
-      if (u) p.url = u;
-    }
     return;
   }
   const db = await openVaultDb();
@@ -284,9 +323,15 @@ async function hydrateBinaryPhotoUrls(photos: VaultPhotoRecord[]): Promise<void>
       for (const p of missing) {
         const gReq = store.get(p.id);
         gReq.onsuccess = () => {
-          const b = gReq.result as Blob | undefined;
-          if (b instanceof Blob) {
-            const objUrl = URL.createObjectURL(b);
+          const raw = gReq.result as Blob | { bytes?: ArrayBuffer; type?: string } | undefined;
+          let resolvedBlob: Blob | null = null;
+          if (raw instanceof Blob) {
+            resolvedBlob = raw;
+          } else if (raw && raw.bytes instanceof ArrayBuffer && raw.bytes.byteLength > 0) {
+            resolvedBlob = new Blob([raw.bytes], { type: raw.type || 'image/webp' });
+          }
+          if (resolvedBlob) {
+            const objUrl = URL.createObjectURL(resolvedBlob);
             blobObjectUrlCache.set(p.id, objUrl);
             p.url = objUrl;
           }
@@ -327,6 +372,7 @@ async function getVaultState(): Promise<VaultState> {
         updatedVenues: {},
         venueCovers: {},
         blueprints: {},
+        blueprintTransforms: {},
         addedBuildings: [],
         updatedBuildings: {},
         addedFloors: [],
@@ -334,6 +380,7 @@ async function getVaultState(): Promise<VaultState> {
         updatedNodes: {},
         deletedNodeIds: [],
         addedEdges: [],
+        updatedEdges: {},
         deletedEdgeIds: [],
         edgeDistanceOverrides: {},
         addedPeople: [],
@@ -364,6 +411,7 @@ async function getVaultState(): Promise<VaultState> {
                     updatedVenues: val.updatedVenues ?? {},
                     venueCovers: val.venueCovers ?? {},
                     blueprints: val.blueprints ?? {},
+                    blueprintTransforms: val.blueprintTransforms ?? {},
                     addedBuildings: Array.isArray(val.addedBuildings) ? val.addedBuildings : [],
                     updatedBuildings: val.updatedBuildings ?? {},
                     addedFloors: Array.isArray(val.addedFloors) ? val.addedFloors : [],
@@ -371,6 +419,7 @@ async function getVaultState(): Promise<VaultState> {
                     updatedNodes: val.updatedNodes ?? {},
                     deletedNodeIds: Array.isArray(val.deletedNodeIds) ? val.deletedNodeIds : [],
                     addedEdges: Array.isArray(val.addedEdges) ? val.addedEdges : [],
+                    updatedEdges: val.updatedEdges ?? {},
                     deletedEdgeIds: Array.isArray(val.deletedEdgeIds) ? val.deletedEdgeIds : [],
                     edgeDistanceOverrides:
                       val.edgeDistanceOverrides && typeof val.edgeDistanceOverrides === 'object'
@@ -615,8 +664,14 @@ export async function syncVaultIntoBundle(): Promise<BundledOfflineSnapshot | nu
         if (bPatch.d !== undefined) b.d = bPatch.d;
       }
       for (const fl of b.floors) {
-        if (vault.blueprints?.[fl.id]) {
-          fl.blueprint_url = vault.blueprints[fl.id];
+        const bpVal = vault.blueprints?.[fl.id];
+        if (bpVal === '__removed__') {
+          fl.blueprint_url = null;
+        } else if (bpVal) {
+          fl.blueprint_url = bpVal;
+        }
+        if (vault.blueprintTransforms?.[fl.id]) {
+          fl.blueprint_transform = { ...vault.blueprintTransforms[fl.id] };
         }
       }
     }
@@ -659,7 +714,8 @@ export async function syncVaultIntoBundle(): Promise<BundledOfflineSnapshot | nu
       g.nodes.push({ ...item.node });
     }
   }
-  for (const g of Object.values(bundle.graphs)) {
+  for (const [slugKey, g] of Object.entries(bundle.graphs)) {
+    const detForSlug = bundle.details[slugKey];
     if (deletedNodes.size > 0) {
       g.nodes = g.nodes.filter((n) => !deletedNodes.has(n.id));
       g.edges = g.edges.filter((e) => !deletedNodes.has(e.source) && !deletedNodes.has(e.target));
@@ -677,6 +733,29 @@ export async function syncVaultIntoBundle(): Promise<BundledOfflineSnapshot | nu
         if (up.y !== undefined) nd.y = up.y;
         if (up.keywords !== undefined) nd.keywords = up.keywords;
         if (up.is_place !== undefined) nd.is_place = up.is_place;
+        if ((up.building_id !== undefined || up.floor_id !== undefined) && detForSlug) {
+          const targetB =
+            (up.building_id
+              ? detForSlug.buildings.find((b) => b.id === up.building_id)
+              : undefined) ??
+            (up.floor_id
+              ? detForSlug.buildings.find((b) => b.floors.some((f) => f.id === up.floor_id))
+              : undefined) ??
+            detForSlug.buildings.find((b) => b.id === nd.building_id);
+          if (targetB) {
+            nd.building_id = targetB.id;
+            nd.building_name = targetB.name;
+            const targetF =
+              (up.floor_id ? targetB.floors.find((f) => f.id === up.floor_id) : undefined) ??
+              targetB.floors.find((f) => f.level === nd.level) ??
+              targetB.floors[0];
+            if (targetF) {
+              nd.floor_id = targetF.id;
+              nd.floor_name = targetF.name;
+              nd.level = targetF.level;
+            }
+          }
+        }
       }
     }
   }
@@ -693,11 +772,20 @@ export async function syncVaultIntoBundle(): Promise<BundledOfflineSnapshot | nu
   }
   const closedEdgeIds = new Set((vault.addedClosures ?? []).map((c) => c.closure.edge_id));
   const edgeDistOverrides = vault.edgeDistanceOverrides ?? {};
+  const edgePatches = vault.updatedEdges ?? {};
   const hasDistOverrides = Object.keys(edgeDistOverrides).length > 0;
-  if (closedEdgeIds.size > 0 || hasDistOverrides) {
+  const hasEdgePatches = Object.keys(edgePatches).length > 0;
+  if (closedEdgeIds.size > 0 || hasDistOverrides || hasEdgePatches) {
     for (const g of Object.values(bundle.graphs)) {
       for (const e of g.edges) {
         if (closedEdgeIds.has(e.id)) e.closed = true;
+        const ep = edgePatches[e.id];
+        if (ep) {
+          if (ep.kind !== undefined) e.kind = ep.kind;
+          if (ep.accessible !== undefined) e.accessible = ep.accessible;
+          if (ep.stretcher_ok !== undefined) e.stretcher_ok = ep.stretcher_ok;
+          if (ep.distance !== undefined && Number.isFinite(ep.distance)) e.distance = ep.distance;
+        }
         if (edgeDistOverrides[e.id] !== undefined && Number.isFinite(edgeDistOverrides[e.id])) {
           e.distance = edgeDistOverrides[e.id];
         }
@@ -751,8 +839,10 @@ export async function syncVaultIntoBundle(): Promise<BundledOfflineSnapshot | nu
     }
 
     const vaultSigs: BundledPhotoSig[] = [];
+    const activeBlobUrls = new Set(blobObjectUrlCache.values());
     for (const ap of vault.addedPhotos) {
       if (ap.slug !== slug || deletedSet.has(ap.id)) continue;
+      if (!ap.url) continue;
       const mv = vault.movedPhotos[ap.id];
       const effNodeId = mv?.node_id ?? ap.node_id;
       const targetN = nodeMap.get(effNodeId) ?? graph.nodes[0];
@@ -787,7 +877,11 @@ export async function syncVaultIntoBundle(): Promise<BundledOfflineSnapshot | nu
 
     const placeCount = graph.nodes.filter((n) => n.is_place).length || graph.nodes.length;
     const peopleCount = (bundle.people[slug] ?? []).length;
-    const explicitCover = vault.venueCovers?.[slug] ?? null;
+    const rawCover = vault.venueCovers?.[slug] ?? null;
+    const explicitCover =
+      rawCover && (!rawCover.startsWith('blob:') || activeBlobUrls.has(rawCover))
+        ? rawCover
+        : null;
     const firstPhoto = explicitCover || graph.nodes.find((n) => n.photo_url)?.photo_url || null;
     const bldgCount = det ? det.buildings.length : 1;
     const floorCount = det
@@ -923,6 +1017,7 @@ export async function vaultUploadPhotosToNode(
   _compressFn?: (f: File, maxSide?: number, quality?: number) => Promise<File>,
   headingDeg?: number | null,
   onProgress?: (pct: number, stage: string) => void,
+  preExtractedOcrText?: string,
 ): Promise<UploadPhotosResponse> {
   const bundle = await syncVaultIntoBundle();
   const vault = await getVaultState();
@@ -933,8 +1028,10 @@ export async function vaultUploadPhotosToNode(
   const accepted: UploadPhotosResponse['accepted'] = [];
   const rejected: UploadPhotosResponse['rejected'] = [];
 
-  const roomDigitsMatch = targetNode?.name.match(/\b(\d{2,4})\b/);
-  const roomOcr = roomDigitsMatch ? roomDigitsMatch[1] : '';
+  const roomCodes = extractCanonicalRoomCodes(targetNode?.name || '').filter(
+    (c) => !c.startsWith('FAC:'),
+  );
+  const roomOcr = roomCodes[0] || '';
 
   const total = Math.max(1, files.length);
 
@@ -953,14 +1050,19 @@ export async function vaultUploadPhotosToNode(
 
       const [sig, ocrRes] = await Promise.all([
         computeBrowserImageSignature(processed.file),
-        processed.isPanorama360
+        processed.isPanorama360 || preExtractedOcrText !== undefined
           ? Promise.resolve({ tokens: [] as string[], boxes: [], method: 'none' as const })
           : extractSignboardTextFromImage(processed.file),
       ]);
       const pid = `local-${Date.now().toString(36)}-${i}-${Math.random().toString(36).slice(2, 6)}`;
       const blobUrl = await storeBinaryPhotoBlob(pid, processed.file);
       const isDataFallback = blobUrl.startsWith('data:');
-      const detectedOcr = ocrRes.tokens.length > 0 ? ocrRes.tokens.join(' ') : roomOcr;
+      const detectedOcr =
+        preExtractedOcrText && preExtractedOcrText.trim()
+          ? `${preExtractedOcrText.trim()} ${roomOcr}`.trim()
+          : ocrRes.tokens.length > 0
+            ? `${ocrRes.tokens.join(' ')} ${roomOcr}`.trim()
+            : roomOcr;
 
       vault.addedPhotos.unshift({
         id: pid,
@@ -1029,18 +1131,35 @@ export async function vaultBulkCreateRoomsFromPhotos(
       .replace(/\s+/g, ' ')
       .trim();
     const isGeneric = /^(img|dsc|pxl|photo|image|vid|whatsapp|snap|screenshot)\b/i.test(rawStem) || rawStem.length < 2;
-    const derivedName = isGeneric
-      ? `Room ${(bundle.graphs[slug].nodes.length || 0) + 1}`
+    let derivedName = isGeneric
+      ? ''
       : rawStem.replace(/\b\w/g, (c) => c.toUpperCase()).slice(0, 36);
+
+    if (!derivedName && f.type.startsWith('image/')) {
+      try {
+        const ocr = await extractSignboardTextFromImage(f);
+        const numTok = ocr.tokens.find((t) => /^\d{2,4}$/.test(t));
+        if (numTok) derivedName = `Room ${numTok}`;
+        else if (ocr.tokens[0]) derivedName = `Room ${ocr.tokens[0]}`;
+      } catch {
+        // Fallback to sequential room label
+      }
+    }
+    if (!derivedName) {
+      const refreshedNow = await syncVaultIntoBundle();
+      derivedName = `Room ${(refreshedNow?.graphs?.[slug]?.nodes.length || 0) + 1}`;
+    }
 
     onProgress?.(pct, `Mapping "${derivedName}" (${i + 1} of ${total})...`);
 
-    const existing = bundle.graphs[slug].nodes.find(
+    const latestBundle = await syncVaultIntoBundle();
+    const curNodes = latestBundle?.graphs?.[slug]?.nodes ?? [];
+    const existing = curNodes.find(
       (n) => n.name.trim().toLowerCase() === derivedName.toLowerCase(),
     );
     let targetNodeId = existing?.id;
     if (!targetNodeId) {
-      const idx = bundle.graphs[slug].nodes.length;
+      const idx = curNodes.length;
       const created = await vaultCreateNode(slug, {
         building_id: buildingId,
         floor_id: floorId,
@@ -1050,6 +1169,7 @@ export async function vaultBulkCreateRoomsFromPhotos(
         x: 18 + (idx % 5) * 15,
         y: 24 + Math.floor(idx / 5) * 15,
         is_place: true,
+        auto_connect: true,
       });
       targetNodeId = created.id;
       roomsCreated++;
@@ -1060,26 +1180,184 @@ export async function vaultBulkCreateRoomsFromPhotos(
     res.rejected.forEach((r) => errors.push(`${f.name}: ${r.reason}`));
   }
 
+  if (roomsCreated > 0) {
+    await vaultAutoConnectGraph(slug);
+  }
   onProgress?.(100, 'Bulk import complete!');
   return { roomsCreated, photosSaved, errors };
 }
 
 /**
- * 1-Walk Corridor Video Auto-Mapper:
- * Extracts sharp keyframes from a single hallway walkthrough video, discards motion-blurred
- * or dark frames, reads doorplate numbers via on-device pixel OCR, creates/matches rooms on
- * the target floor, and links sequential walking edges automatically!
+ * Automatically scans an uploaded floor blueprint image with RapidOCR PP-OCRv4, plots all
+ * non-duplicate room numbers, entrances, stairs, lifts, and facilities at their exact
+ * architectural blueprint coordinates, and connects a walkable corridor network.
+ */
+export async function vaultAutoPlotBlueprintRooms(
+  slug: string,
+  buildingId: string,
+  floorId: string,
+  blueprintSource?: File | string | null,
+  autoConnect = true,
+): Promise<{ plotted: number; engine: string; roomNames: string[] }> {
+  const bundle = await syncVaultIntoBundle();
+  const detail = bundle?.details?.[slug];
+  const graph = bundle?.graphs?.[slug];
+  if (!detail || !graph) {
+    return { plotted: 0, engine: 'none', roomNames: [] };
+  }
+  const building = detail.buildings.find((b) => b.id === buildingId) ?? detail.buildings[0];
+  const floor = building?.floors.find((f) => f.id === floorId) ?? building?.floors[0];
+  if (!building || !floor) {
+    return { plotted: 0, engine: 'none', roomNames: [] };
+  }
+  const src = blueprintSource ?? floor.blueprint_url;
+  if (!src) {
+    return { plotted: 0, engine: 'none', roomNames: [] };
+  }
+
+  const scan = await detectBlueprintRoomLabels(src, building, floor.blueprint_transform);
+  if (scan.labels.length === 0) {
+    return { plotted: 0, engine: scan.engine, roomNames: [] };
+  }
+
+  const floorNodes = graph.nodes.filter((n) => n.floor_id === floor.id || n.level === floor.level);
+  const existingCodes = new Set<string>();
+  const existingCoords: { x: number; y: number; name: string }[] = [];
+  for (const n of floorNodes) {
+    existingCoords.push({ x: n.x, y: n.y, name: n.name.trim().toLowerCase() });
+    for (const c of extractCanonicalRoomCodes(`${n.name} ${n.keywords || ''}`)) {
+      if (!c.startsWith('FAC:')) existingCodes.add(c);
+    }
+  }
+
+  let plotted = 0;
+  const roomNames: string[] = [];
+
+  for (const lbl of scan.labels) {
+    const cleanName = lbl.name.trim();
+    if (!cleanName) continue;
+    const lblCodes = extractCanonicalRoomCodes(`${cleanName} ${lbl.raw_text}`);
+    const primaryRoomCode = lblCodes.find((c) => !c.startsWith('FAC:'));
+
+    if (primaryRoomCode && existingCodes.has(primaryRoomCode)) {
+      continue;
+    }
+    const tooClose = existingCoords.some(
+      (ex) =>
+        ex.name === cleanName.toLowerCase() ||
+        Math.hypot(ex.x - lbl.x, ex.y - lbl.y) < 2.2,
+    );
+    if (tooClose) continue;
+
+    if (lbl.kind === 'entrance') {
+      const defaultEnt = floorNodes.find(
+        (n) => n.kind === 'entrance' && n.photo_count === 0 && n.name.toLowerCase() === 'main entrance',
+      );
+      if (defaultEnt) {
+        await vaultUpdateNode(defaultEnt.id, {
+          x: lbl.x,
+          y: lbl.y,
+          name: cleanName,
+          keywords: `${lbl.raw_text} entrance main gate`.trim(),
+        });
+        existingCoords.push({ x: lbl.x, y: lbl.y, name: cleanName.toLowerCase() });
+        plotted++;
+        roomNames.push(cleanName);
+        continue;
+      }
+    }
+
+    const created = await vaultCreateNode(slug, {
+      building_id: building.id,
+      floor_id: floor.id,
+      name: cleanName,
+      kind: lbl.kind,
+      category: lbl.category,
+      x: lbl.x,
+      y: lbl.y,
+      keywords: [lbl.raw_text, primaryRoomCode || ''].filter(Boolean).join(' '),
+      is_place: lbl.is_place,
+      auto_connect: false,
+    });
+    if (primaryRoomCode) existingCodes.add(primaryRoomCode);
+    existingCoords.push({ x: created.x, y: created.y, name: cleanName.toLowerCase() });
+    plotted++;
+    roomNames.push(created.name);
+  }
+
+  if (autoConnect && plotted > 0) {
+    await vaultAutoConnectGraph(slug);
+  }
+  return { plotted, engine: scan.engine, roomNames };
+}
+
+/**
+ * Blueprint + Video Smart Corridor Auto-Mapper:
+ * 1. Uploads & scans the floor blueprint (if provided or already on the floor) via RapidOCR PP-OCRv4
+ *    so room pins sit at their true architectural blueprint coordinates.
+ * 2. Scans dense video frames, runs RapidOCR signboard/doorplate detection, and clusters consecutive
+ *    frames of the same room number into crisp room stops.
+ * 3. Anchors recognized video rooms onto matching blueprint pins, linearly interpolates any
+ *    unplotted intermediate rooms along the blueprint walk trajectory (never dumping fake grids!),
+ *    attaches reference keyframes + OCR codes, and connects the full walkable corridor network.
  */
 export async function vaultMapCorridorWalkVideo(
   slug: string,
   videoFile: File,
   buildingId: string,
   floorId: string,
-  maxStops = 12,
+  maxStops = 16,
   onProgress?: (pct: number, stage: string) => void,
+  options?: { blueprintFile?: File | null },
 ): Promise<CorridorWalkReport> {
-  const bundle = await syncVaultIntoBundle();
-  if (!bundle?.graphs?.[slug]) throw new Error('Venue not found.');
+  let bundle = await syncVaultIntoBundle();
+  if (!bundle?.graphs?.[slug] || !bundle?.details?.[slug]) {
+    throw new Error('Venue not found.');
+  }
+
+  let blueprintRoomsPlotted = 0;
+  const recognizedRoomSet = new Set<string>();
+
+  let targetBuilding =
+    bundle.details[slug].buildings.find((b) => b.id === buildingId) ??
+    bundle.details[slug].buildings[0];
+  let targetFloor =
+    targetBuilding?.floors.find((f) => f.id === floorId) ?? targetBuilding?.floors[0];
+
+  if (!targetBuilding || !targetFloor) {
+    throw new Error('Target building or floor not found.');
+  }
+
+  if (options?.blueprintFile) {
+    onProgress?.(4, 'Uploading & calibrating floor blueprint...');
+    const up = await vaultUploadBlueprint(targetFloor.id, options.blueprintFile);
+    if (up.width > 0 && up.height > 0) {
+      const aspect = up.width / up.height;
+      const nextD = Math.max(20, Math.round(targetBuilding.w / Math.max(0.35, aspect)));
+      await vaultUpdateBuilding(targetBuilding.id, { d: nextD });
+    }
+    bundle = await syncVaultIntoBundle();
+    targetBuilding =
+      bundle!.details[slug].buildings.find((b) => b.id === targetBuilding!.id) ?? targetBuilding;
+    targetFloor =
+      targetBuilding.floors.find((f) => f.id === targetFloor!.id) ?? targetFloor;
+  }
+
+  const bpSource: File | string | null =
+    options?.blueprintFile ?? targetFloor.blueprint_url ?? null;
+  if (bpSource) {
+    onProgress?.(10, 'Scanning blueprint room numbers & layout with RapidOCR...');
+    const bpScan = await vaultAutoPlotBlueprintRooms(
+      slug,
+      targetBuilding.id,
+      targetFloor.id,
+      bpSource,
+      false,
+    );
+    blueprintRoomsPlotted = bpScan.plotted;
+    bpScan.roomNames.forEach((nm) => recognizedRoomSet.add(nm));
+    bundle = await syncVaultIntoBundle();
+  }
 
   const videoUrl = URL.createObjectURL(videoFile);
   const video = document.createElement('video');
@@ -1106,9 +1384,9 @@ export async function vaultMapCorridorWalkVideo(
       throw new Error('Video is too short or unreadable.');
     }
 
-    const candidateCount = Math.min(36, Math.max(maxStops * 2, 10));
-    const stepSec = Math.max(0.6, (duration - 0.3) / candidateCount);
-    const scale = Math.min(1, 1440 / Math.max(video.videoWidth, video.videoHeight, 1));
+    const candidateCount = Math.min(40, Math.max(maxStops * 2, 14));
+    const stepSec = Math.max(0.45, (duration - 0.25) / candidateCount);
+    const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight, 1));
     const cw = Math.max(64, Math.round(video.videoWidth * scale));
     const ch = Math.max(48, Math.round(video.videoHeight * scale));
     const canvas = document.createElement('canvas');
@@ -1118,13 +1396,21 @@ export async function vaultMapCorridorWalkVideo(
     if (!ctx) throw new Error('Canvas unavailable.');
 
     let blurrySkipped = 0;
-    const keptFrames: { file: File; sig: number[] }[] = [];
+    interface RawFrameSample {
+      ts: number;
+      file: File;
+      sig: number[];
+      sharpness: number;
+      tokens: string[];
+      roomInfo: { code: string; displayName: string; kind: string; category: string } | null;
+    }
+    const rawSamples: { ts: number; file: File; sig: number[]; sharpness: number }[] = [];
 
-    for (let i = 0; i < candidateCount && keptFrames.length < maxStops; i++) {
-      const ts = Math.min(duration - 0.1, Number((0.15 + i * stepSec).toFixed(2)));
+    for (let i = 0; i < candidateCount; i++) {
+      const ts = Math.min(duration - 0.08, Number((0.12 + i * stepSec).toFixed(2)));
       onProgress?.(
-        Math.round(8 + (i / candidateCount) * 44),
-        `Scanning walkthrough @ ${ts}s (filtering motion blur)...`,
+        Math.round(16 + (i / candidateCount) * 28),
+        `Extracting sharp walkthrough frames @ ${ts.toFixed(1)}s...`,
       );
       await new Promise<void>((resSeek) => {
         const onSeeked = () => {
@@ -1135,83 +1421,330 @@ export async function vaultMapCorridorWalkVideo(
         video.currentTime = ts;
       });
       ctx.drawImage(video, 0, 0, cw, ch);
-      const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/webp', 0.88));
+      const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/jpeg', 0.88));
       if (!blob) continue;
-      const frameFile = new File([blob], `walk_${i + 1}_${ts}s.webp`, { type: 'image/webp' });
+      const frameFile = new File([blob], `walk_${i + 1}_${ts}s.jpg`, { type: 'image/jpeg' });
       const qGate = await analyzeImageQualityGate(frameFile);
-      if (qGate.sharpness < 14 || qGate.brightness < 22) {
+      if (qGate.sharpness < 11 || qGate.brightness < 18) {
         blurrySkipped++;
         continue;
       }
       const sig = await computeBrowserImageSignature(frameFile);
-      // Deduplicate stationary pauses where adjacent frames are >93% identical
-      const prevKept = keptFrames[keptFrames.length - 1];
-      if (prevKept && prevKept.sig.length === 48 && sig.length === 48) {
+      const prev = rawSamples[rawSamples.length - 1];
+      if (prev && prev.sig.length === 48 && sig.length === 48) {
         let dot = 0;
-        for (let k = 0; k < 48; k++) dot += prevKept.sig[k] * sig[k];
-        if (dot >= 0.93) continue;
+        for (let k = 0; k < 48; k++) dot += prev.sig[k] * sig[k];
+        if (dot >= 0.96) {
+          if (qGate.sharpness > prev.sharpness) {
+            rawSamples[rawSamples.length - 1] = { ts, file: frameFile, sig, sharpness: qGate.sharpness };
+          }
+          continue;
+        }
       }
-      keptFrames.push({ file: frameFile, sig });
+      rawSamples.push({ ts, file: frameFile, sig, sharpness: qGate.sharpness });
     }
 
-    if (keptFrames.length === 0) {
+    if (rawSamples.length === 0) {
       throw new Error(
         'All video frames were too blurry or dark. Hold the phone steadier with corridor lights on.',
       );
     }
 
-    let roomsCreated = 0;
-    let roomsMatched = 0;
-    let ocrNumbersRead = 0;
-    const sequenceNodeIds: string[] = [];
-
-    for (let idx = 0; idx < keptFrames.length; idx++) {
-      const { file } = keptFrames[idx];
-      const pct = Math.round(55 + ((idx + 0.5) / keptFrames.length) * 38);
-      onProgress?.(pct, `Reading doorplate OCR & mapping stop ${idx + 1} of ${keptFrames.length}...`);
-
-      const ocr = await extractSignboardTextFromImage(file);
-      const numTok = ocr.tokens.find((t) => /^\d{2,4}$/.test(t));
-      if (numTok) ocrNumbersRead++;
-
-      const refreshed = await syncVaultIntoBundle();
-      const curNodes = refreshed?.graphs?.[slug]?.nodes ?? [];
-      let matched = numTok
-        ? curNodes.find(
-            (n) =>
-              n.floor_id === floorId &&
-              (n.name.toLowerCase().includes(numTok.toLowerCase()) ||
-                (n.keywords || '').toLowerCase().includes(numTok.toLowerCase())),
-          )
-        : undefined;
-
-      if (matched) {
-        roomsMatched++;
-      } else {
-        const stopName = numTok
-          ? `Room ${numTok}`
-          : ocr.tokens[0]
-            ? `Spot ${ocr.tokens[0]}`
-            : `Walk Waypoint ${idx + 1}`;
-        matched = await vaultCreateNode(slug, {
-          building_id: buildingId,
-          floor_id: floorId,
-          name: stopName,
-          kind: numTok ? 'room' : 'corridor',
-          category: numTok ? 'classroom' : 'corridor',
-          x: 16 + (idx % 6) * 13,
-          y: 25 + Math.floor(idx / 6) * 16,
-          keywords: ocr.tokens.join(' '),
-          is_place: Boolean(numTok || idx === 0 || idx === keptFrames.length - 1),
-        });
-        roomsCreated++;
-      }
-
-      sequenceNodeIds.push(matched.id);
-      await vaultUploadPhotosToNode(slug, matched.id, [file]);
+    const analyzedSamples: RawFrameSample[] = [];
+    const batchSize = 3;
+    for (let b = 0; b < rawSamples.length; b += batchSize) {
+      const slice = rawSamples.slice(b, b + batchSize);
+      onProgress?.(
+        Math.round(45 + (b / rawSamples.length) * 24),
+        `Reading room numbers from video frames (${Math.min(rawSamples.length, b + batchSize)}/${rawSamples.length})...`,
+      );
+      const batchRes = await Promise.all(
+        slice.map(async (s) => {
+          const ocr = await extractSignboardTextFromImage(s.file);
+          const roomInfo = extractPrimaryRoomLabelFromTokens(ocr.tokens);
+          return {
+            ...s,
+            tokens: ocr.tokens,
+            roomInfo,
+          };
+        }),
+      );
+      analyzedSamples.push(...batchRes);
     }
 
-    // Link sequential corridor walk stops cleanly
+    interface ClusteredVideoStop {
+      ts: number;
+      files: File[];
+      tokens: string[];
+      roomInfo: { code: string; displayName: string; kind: string; category: string } | null;
+      sharpness: number;
+      sig: number[];
+      matchedBlueprintNode?: GNode;
+    }
+
+    const stops: ClusteredVideoStop[] = [];
+    const seenCodeStopIdx = new Map<string, number>();
+
+    for (const sample of analyzedSamples) {
+      if (sample.roomInfo) {
+        const codeKey = sample.roomInfo.code;
+        const existingIdx = seenCodeStopIdx.get(codeKey);
+        if (existingIdx !== undefined) {
+          const ex = stops[existingIdx];
+          for (const t of sample.tokens) {
+            if (!ex.tokens.includes(t)) ex.tokens.push(t);
+          }
+          if (sample.sharpness > ex.sharpness) {
+            ex.files.unshift(sample.file);
+            ex.sharpness = sample.sharpness;
+            ex.ts = sample.ts;
+          } else if (ex.files.length < 2) {
+            ex.files.push(sample.file);
+          }
+          ex.files = ex.files.slice(0, 2);
+          continue;
+        }
+        seenCodeStopIdx.set(codeKey, stops.length);
+        stops.push({
+          ts: sample.ts,
+          files: [sample.file],
+          tokens: [...sample.tokens],
+          roomInfo: sample.roomInfo,
+          sharpness: sample.sharpness,
+          sig: sample.sig,
+        });
+      } else {
+        const prev = stops[stops.length - 1];
+        if (prev && prev.sig.length === 48 && sample.sig.length === 48) {
+          let dot = 0;
+          for (let k = 0; k < 48; k++) dot += prev.sig[k] * sample.sig[k];
+          if (dot >= 0.89) continue;
+        }
+        stops.push({
+          ts: sample.ts,
+          files: [sample.file],
+          tokens: [...sample.tokens],
+          roomInfo: null,
+          sharpness: sample.sharpness,
+          sig: sample.sig,
+        });
+      }
+    }
+
+    while (stops.length > maxStops) {
+      let dropIdx = -1;
+      let weakestSharp = Infinity;
+      for (let i = 1; i < stops.length - 1; i++) {
+        if (!stops[i].roomInfo && stops[i].sharpness < weakestSharp) {
+          weakestSharp = stops[i].sharpness;
+          dropIdx = i;
+        }
+      }
+      if (dropIdx === -1) break;
+      stops.splice(dropIdx, 1);
+    }
+
+    bundle = await syncVaultIntoBundle();
+    const floorNodesNow = (bundle?.graphs?.[slug]?.nodes ?? []).filter(
+      (n) => n.floor_id === targetFloor!.id || n.level === targetFloor!.level,
+    );
+
+    let ocrNumbersRead = 0;
+    for (const st of stops) {
+      if (st.roomInfo || st.tokens.length > 0) {
+        if (st.roomInfo) ocrNumbersRead++;
+        const hit = matchTokensToFloorNode(st.tokens, floorNodesNow);
+        if (hit) {
+          st.matchedBlueprintNode = hit.node;
+          recognizedRoomSet.add(hit.node.name);
+        }
+      }
+    }
+
+    const bldg = targetBuilding;
+    const corridorWaypoints = floorNodesNow.filter(
+      (n) => !n.is_place || n.kind.toLowerCase() === 'corridor',
+    );
+    const orderedSpine: { x: number; y: number }[] =
+      corridorWaypoints.length >= 2
+        ? [...corridorWaypoints].sort((a, b) =>
+            bldg.w >= bldg.d ? a.x - b.x : a.y - b.y,
+          )
+        : bldg.w >= bldg.d
+          ? [
+              { x: Math.round((bldg.x + bldg.w * 0.14) * 10) / 10, y: Math.round((bldg.y + bldg.d * 0.5) * 10) / 10 },
+              { x: Math.round((bldg.x + bldg.w * 0.86) * 10) / 10, y: Math.round((bldg.y + bldg.d * 0.5) * 10) / 10 },
+            ]
+          : [
+              { x: Math.round((bldg.x + bldg.w * 0.5) * 10) / 10, y: Math.round((bldg.y + bldg.d * 0.14) * 10) / 10 },
+              { x: Math.round((bldg.x + bldg.w * 0.5) * 10) / 10, y: Math.round((bldg.y + bldg.d * 0.86) * 10) / 10 },
+            ];
+
+    const pointAlongSpine = (frac: number, isRoomOffset: boolean, idx: number): { x: number; y: number } => {
+      const f = Math.max(0, Math.min(1, frac));
+      const segCount = Math.max(1, orderedSpine.length - 1);
+      const scaled = f * segCount;
+      const segIdx = Math.min(segCount - 1, Math.floor(scaled));
+      const localT = scaled - segIdx;
+      const p0 = orderedSpine[segIdx];
+      const p1 = orderedSpine[segIdx + 1] ?? p0;
+      let px = p0.x + (p1.x - p0.x) * localT;
+      let py = p0.y + (p1.y - p0.y) * localT;
+      if (isRoomOffset) {
+        const side = idx % 2 === 0 ? -1 : 1;
+        if (bldg.w >= bldg.d) py += side * Math.min(7, bldg.d * 0.22);
+        else px += side * Math.min(7, bldg.w * 0.22);
+      }
+      return {
+        x: Math.round(Math.max(bldg.x + 3, Math.min(bldg.x + bldg.w - 3, px)) * 10) / 10,
+        y: Math.round(Math.max(bldg.y + 3, Math.min(bldg.y + bldg.d - 3, py)) * 10) / 10,
+      };
+    };
+
+    const anchorIndices = stops
+      .map((s, idx) => (s.matchedBlueprintNode ? idx : -1))
+      .filter((idx) => idx >= 0);
+
+    const computeStopCoords = (idx: number, isPlaceStop: boolean): { x: number; y: number } => {
+      const st = stops[idx];
+      if (st.matchedBlueprintNode) {
+        return { x: st.matchedBlueprintNode.x, y: st.matchedBlueprintNode.y };
+      }
+      if (anchorIndices.length >= 2) {
+        let prevA = -1;
+        let nextA = -1;
+        for (const ai of anchorIndices) {
+          if (ai < idx) prevA = ai;
+          if (ai > idx && nextA === -1) nextA = ai;
+        }
+        if (prevA !== -1 && nextA !== -1) {
+          const n0 = stops[prevA].matchedBlueprintNode!;
+          const n1 = stops[nextA].matchedBlueprintNode!;
+          const dt = Math.max(0.1, stops[nextA].ts - stops[prevA].ts);
+          const t = Math.max(0.08, Math.min(0.92, (st.ts - stops[prevA].ts) / dt));
+          return {
+            x: Math.round((n0.x + (n1.x - n0.x) * t) * 10) / 10,
+            y: Math.round((n0.y + (n1.y - n0.y) * t) * 10) / 10,
+          };
+        }
+        if (prevA === -1 && anchorIndices.length >= 2) {
+          const a0 = anchorIndices[0];
+          const a1 = anchorIndices[1];
+          const n0 = stops[a0].matchedBlueprintNode!;
+          const n1 = stops[a1].matchedBlueprintNode!;
+          const stepX = (n1.x - n0.x) / Math.max(1, a1 - a0);
+          const stepY = (n1.y - n0.y) / Math.max(1, a1 - a0);
+          const mult = a0 - idx;
+          return {
+            x: Math.round(Math.max(bldg.x + 3, Math.min(bldg.x + bldg.w - 3, n0.x - stepX * mult)) * 10) / 10,
+            y: Math.round(Math.max(bldg.y + 3, Math.min(bldg.y + bldg.d - 3, n0.y - stepY * mult)) * 10) / 10,
+          };
+        }
+        if (nextA === -1 && anchorIndices.length >= 2) {
+          const aLast = anchorIndices[anchorIndices.length - 1];
+          const aPrev = anchorIndices[anchorIndices.length - 2];
+          const nPrev = stops[aPrev].matchedBlueprintNode!;
+          const nLast = stops[aLast].matchedBlueprintNode!;
+          const stepX = (nLast.x - nPrev.x) / Math.max(1, aLast - aPrev);
+          const stepY = (nLast.y - nPrev.y) / Math.max(1, aLast - aPrev);
+          const mult = idx - aLast;
+          return {
+            x: Math.round(Math.max(bldg.x + 3, Math.min(bldg.x + bldg.w - 3, nLast.x + stepX * mult)) * 10) / 10,
+            y: Math.round(Math.max(bldg.y + 3, Math.min(bldg.y + bldg.d - 3, nLast.y + stepY * mult)) * 10) / 10,
+          };
+        }
+      }
+      if (anchorIndices.length === 1) {
+        const a0 = anchorIndices[0];
+        const n0 = stops[a0].matchedBlueprintNode!;
+        const delta = idx - a0;
+        if (bldg.w >= bldg.d) {
+          return {
+            x: Math.round(Math.max(bldg.x + 3, Math.min(bldg.x + bldg.w - 3, n0.x + delta * 8)) * 10) / 10,
+            y: n0.y,
+          };
+        }
+        return {
+          x: n0.x,
+          y: Math.round(Math.max(bldg.y + 3, Math.min(bldg.y + bldg.d - 3, n0.y + delta * 8)) * 10) / 10,
+        };
+      }
+      const frac = stops.length <= 1 ? 0.5 : idx / (stops.length - 1);
+      return pointAlongSpine(frac, isPlaceStop, idx);
+    };
+
+    let roomsCreated = 0;
+    let roomsMatched = 0;
+    let keyframesSaved = 0;
+    const sequenceNodeIds: string[] = [];
+    const anyLabeledInWalk = stops.some((s) => Boolean(s.roomInfo));
+
+    for (let idx = 0; idx < stops.length; idx++) {
+      const st = stops[idx];
+      const pct = Math.round(72 + ((idx + 0.5) / stops.length) * 22);
+      onProgress?.(
+        pct,
+        `Plotting & indexing ${st.roomInfo?.displayName || `corridor view ${idx + 1}`} (${idx + 1}/${stops.length})...`,
+      );
+
+      let targetNode = st.matchedBlueprintNode;
+      if (targetNode) {
+        roomsMatched++;
+        const mergedKw = Array.from(
+          new Set(
+            `${targetNode.keywords || ''} ${st.tokens.join(' ')} ${st.roomInfo?.code || ''}`
+              .split(/\s+/)
+              .filter(Boolean),
+          ),
+        ).join(' ');
+        await vaultUpdateNode(targetNode.id, { keywords: mergedKw });
+      } else {
+        const isPlace = Boolean(
+          st.roomInfo || (!anyLabeledInWalk && (idx === 0 || idx === stops.length - 1)),
+        );
+        const coords = computeStopCoords(idx, isPlace);
+        const stopName = st.roomInfo
+          ? st.roomInfo.displayName
+          : !anyLabeledInWalk && idx === 0
+            ? 'Corridor Start'
+            : !anyLabeledInWalk && idx === stops.length - 1
+              ? 'Corridor End'
+              : `Corridor ${idx + 1}`;
+        targetNode = await vaultCreateNode(slug, {
+          building_id: targetBuilding.id,
+          floor_id: targetFloor.id,
+          name: stopName,
+          kind: st.roomInfo ? st.roomInfo.kind : 'corridor',
+          category: st.roomInfo ? st.roomInfo.category : 'transit',
+          x: coords.x,
+          y: coords.y,
+          keywords: [...st.tokens, st.roomInfo?.code || ''].filter(Boolean).join(' '),
+          is_place: isPlace,
+          auto_connect: false,
+        });
+        if (st.roomInfo) {
+          roomsCreated++;
+          recognizedRoomSet.add(targetNode.name);
+        }
+      }
+
+      sequenceNodeIds.push(targetNode.id);
+      const preOcr = [...st.tokens, st.roomInfo?.code || '', targetNode.name]
+        .filter(Boolean)
+        .join(' ');
+      const upRes = await vaultUploadPhotosToNode(
+        slug,
+        targetNode.id,
+        st.files,
+        undefined,
+        null,
+        undefined,
+        preOcr,
+      );
+      keyframesSaved += upRes.accepted.length;
+    }
+
+    let corridorLinksCreated = 0;
     for (let i = 1; i < sequenceNodeIds.length; i++) {
       if (sequenceNodeIds[i] !== sequenceNodeIds[i - 1]) {
         await vaultCreateEdge(slug, {
@@ -1221,16 +1754,22 @@ export async function vaultMapCorridorWalkVideo(
           accessible: true,
           stretcher_ok: true,
         });
+        corridorLinksCreated++;
       }
     }
+    const autoConn = await vaultAutoConnectGraph(slug);
+    corridorLinksCreated += autoConn.edges_created;
 
-    onProgress?.(100, 'Corridor walkthrough mapped!');
+    onProgress?.(100, 'Blueprint + walkthrough video mapped & ready for testing!');
     return {
-      keyframesSaved: keptFrames.length,
+      keyframesSaved,
       blurrySkipped,
       roomsCreated,
       roomsMatched,
       ocrNumbersRead,
+      blueprintRoomsPlotted,
+      recognizedRooms: Array.from(recognizedRoomSet),
+      corridorLinksCreated,
     };
   } finally {
     URL.revokeObjectURL(videoUrl);
@@ -1268,12 +1807,87 @@ export async function vaultRotatePhoto90(photoId: string): Promise<{ ok: boolean
   return { ok: true, url: blobUrl };
 }
 
+/**
+ * Replaces an existing photo's image pixels in-place (for Photo Studio crop/straighten/privacy-blur/HDR)
+ * while recomputing its 48-dim visual descriptor and optional OCR doorplate text.
+ * Works on BOTH custom-uploaded photos AND seeded venue photos!
+ */
+export async function vaultReplacePhotoFile(
+  slug: string,
+  photoId: string,
+  nodeId: string,
+  editedFile: File,
+  ocrOverride?: string,
+): Promise<{ ok: boolean; photoId: string; url: string; ocr_text: string }> {
+  const vault = await getVaultState();
+  await hydrateBinaryPhotoUrls(vault.addedPhotos);
+
+  const processed = await optimizePhotoOrPanorama(editedFile);
+  const [newSig, ocrRes] = await Promise.all([
+    computeBrowserImageSignature(processed.file),
+    ocrOverride !== undefined
+      ? Promise.resolve({ tokens: [ocrOverride], boxes: [], method: 'none' as const })
+      : processed.isPanorama360
+        ? Promise.resolve({ tokens: [] as string[], boxes: [], method: 'none' as const })
+        : extractSignboardTextFromImage(processed.file),
+  ]);
+
+  const resolvedOcr =
+    ocrOverride !== undefined
+      ? ocrOverride.trim()
+      : processed.isPanorama360
+        ? '360° Panorama'
+        : ocrRes.tokens.join(' ').trim();
+
+  const existing = vault.addedPhotos.find((p) => p.id === photoId);
+  if (existing) {
+    const blobUrl = await storeBinaryPhotoBlob(existing.id, processed.file);
+    const isData = blobUrl.startsWith('data:');
+    existing.url = isData ? blobUrl : '';
+    existing.has_blob = !isData;
+    existing.sig = newSig;
+    existing.is_360 = processed.isPanorama360;
+    existing.quality = (processed.sharpnessScore ?? 94) / 100;
+    if (resolvedOcr || ocrOverride !== undefined) {
+      existing.ocr_text = resolvedOcr;
+    }
+    await saveVaultState(vault);
+    await syncVaultIntoBundle();
+    return { ok: true, photoId: existing.id, url: blobUrl, ocr_text: existing.ocr_text || '' };
+  }
+
+  // Seeded photo replacement: hide original seeded photoId & insert edited replacement on the same room
+  if (!vault.deletedPhotoIds.includes(photoId)) {
+    vault.deletedPhotoIds.push(photoId);
+  }
+  const newId = `local-edit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const blobUrl = await storeBinaryPhotoBlob(newId, processed.file);
+  const isData = blobUrl.startsWith('data:');
+  vault.addedPhotos.unshift({
+    id: newId,
+    slug,
+    node_id: nodeId,
+    url: isData ? blobUrl : '',
+    has_blob: !isData,
+    ocr_text: resolvedOcr,
+    heading_deg: vault.movedPhotos?.[photoId]?.heading_deg ?? null,
+    quality: (processed.sharpnessScore ?? 94) / 100,
+    source: 'uploader',
+    sig: newSig,
+    is_360: processed.isPanorama360,
+  });
+  await saveVaultState(vault);
+  await syncVaultIntoBundle();
+  return { ok: true, photoId: newId, url: blobUrl, ocr_text: resolvedOcr };
+}
+
 export async function vaultPromotePhotoCover(
   slug: string,
   photoId: string,
   alsoSetVenueCover = false,
 ): Promise<{ ok: boolean }> {
   const vault = await getVaultState();
+  await hydrateBinaryPhotoUrls(vault.addedPhotos);
   const idx = vault.addedPhotos.findIndex((p) => p.id === photoId);
   if (idx > 0) {
     const [picked] = vault.addedPhotos.splice(idx, 1);
@@ -1283,8 +1897,22 @@ export async function vaultPromotePhotoCover(
     const bundle = await syncVaultIntoBundle();
     const sig = bundle?.photo_index?.[slug]?.find((s) => s.photo_id === photoId);
     if (sig?.photo_url) {
-      if (!vault.venueCovers) vault.venueCovers = {};
-      vault.venueCovers[slug] = sig.photo_url;
+      let coverUrl = sig.photo_url;
+      if (coverUrl.startsWith('blob:')) {
+        try {
+          const resp = await fetch(coverUrl);
+          const blob = await resp.blob();
+          coverUrl = await fileToDataUrl(
+            new File([blob], `${photoId}-cover.webp`, { type: blob.type || 'image/webp' }),
+          );
+        } catch {
+          coverUrl = '';
+        }
+      }
+      if (coverUrl) {
+        if (!vault.venueCovers) vault.venueCovers = {};
+        vault.venueCovers[slug] = coverUrl;
+      }
     }
   }
   await saveVaultState(vault);
@@ -1303,14 +1931,61 @@ export async function vaultAutoMapPhotos(
     files: File[];
     onProgressStage?: (stageText: string) => void;
   },
-  compressFn: (f: File, maxSide?: number, quality?: number) => Promise<File>,
+  _compressFn?: (f: File, maxSide?: number, quality?: number) => Promise<File>,
 ): Promise<AutoMapDatasetResponse> {
   const bundle = await syncVaultIntoBundle();
   const vault = await getVaultState();
   const graph = bundle?.graphs?.[slug];
-  const nodes = graph?.nodes ?? [];
-  const placeNodes = nodes.filter((n) => n.is_place);
-  const poolNodes = placeNodes.length > 0 ? placeNodes : nodes;
+  const allNodes = graph?.nodes ?? [];
+  const levelNodes =
+    options.levelFilter !== undefined && options.levelFilter !== null
+      ? allNodes.filter((n) => n.level === options.levelFilter)
+      : allNodes;
+  const candidateNodes = levelNodes.length > 0 ? levelNodes : allNodes;
+  const placeNodes = candidateNodes.filter((n) => n.is_place);
+  const poolNodes = placeNodes.length > 0 ? placeNodes : candidateNodes;
+
+  // Build route sequence if mode === 'route' and start/end nodes exist
+  let routeSeq: GNode[] = [];
+  if (options.mode === 'route' && options.fromNodeId && options.toNodeId && graph) {
+    const startN = allNodes.find((n) => n.id === options.fromNodeId);
+    const endN = allNodes.find((n) => n.id === options.toNodeId);
+    if (startN && endN) {
+      // BFS shortest hop sequence along existing graph edges, or spatial projection fallback
+      const adj = new Map<string, string[]>();
+      for (const e of graph.edges) {
+        if (!adj.has(e.source)) adj.set(e.source, []);
+        if (!adj.has(e.target)) adj.set(e.target, []);
+        adj.get(e.source)!.push(e.target);
+        adj.get(e.target)!.push(e.source);
+      }
+      const prevMap = new Map<string, string | null>([[startN.id, null]]);
+      const queue = [startN.id];
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        if (cur === endN.id) break;
+        for (const nb of adj.get(cur) ?? []) {
+          if (!prevMap.has(nb)) {
+            prevMap.set(nb, cur);
+            queue.push(nb);
+          }
+        }
+      }
+      if (prevMap.has(endN.id)) {
+        const ids: string[] = [];
+        let cur: string | null = endN.id;
+        while (cur) {
+          ids.unshift(cur);
+          cur = prevMap.get(cur) ?? null;
+        }
+        routeSeq = ids
+          .map((id) => allNodes.find((n) => n.id === id))
+          .filter((n): n is GNode => Boolean(n));
+      } else {
+        routeSeq = [startN, endN];
+      }
+    }
+  }
 
   const accepted: AutoMapDatasetResponse['accepted'] = [];
   const rejected: AutoMapDatasetResponse['rejected'] = [];
@@ -1322,33 +1997,75 @@ export async function vaultAutoMapPhotos(
     const f = options.files[i];
     rawBytes += f.size;
     options.onProgressStage?.(
-      `Compressing & mapping photo ${i + 1} of ${options.files.length}...`,
+      `Processing & indexing photo ${i + 1} of ${options.files.length}...`,
     );
     try {
-      const opt = await compressFn(f, 1280, 0.85);
-      storedBytes += opt.size;
-      const dataUrl = await fileToDataUrl(opt);
-      const sig = await computeBrowserImageSignature(opt);
+      const processed = await optimizePhotoOrPanorama(f);
+      storedBytes += processed.file.size;
+      const [sig, ocrRes] = await Promise.all([
+        computeBrowserImageSignature(processed.file),
+        processed.isPanorama360
+          ? Promise.resolve({ tokens: [] as string[], boxes: [], method: 'none' as const })
+          : extractSignboardTextFromImage(processed.file),
+      ]);
 
       const fnameLow = f.name.toLowerCase();
-      const numMatch = fnameLow.match(/\b(\d{3})\b/);
-      let matchedNode: GNode | undefined;
-      let method = 'Corridor Sequence Interpolated';
-      let ocrToken = '';
+      const fnNumMatch = fnameLow.match(/\b(\d{2,4})\b/);
+      const ocrNumTok = ocrRes.tokens.find((t) => /^\d{2,4}$/.test(t));
+      const matchedDigits = ocrNumTok || fnNumMatch?.[1] || '';
 
-      if (numMatch) {
-        ocrToken = numMatch[1];
-        matchedNode = nodes.find((n) => n.name.toLowerCase().includes(ocrToken));
+      let matchedNode: GNode | undefined;
+      let method = 'Pinned to Selected Spot';
+      const ocrTextOut = processed.isPanorama360
+        ? '360° Panorama'
+        : ocrRes.tokens.length > 0
+          ? ocrRes.tokens.join(' ')
+          : matchedDigits;
+
+      if (options.mode === 'route' && routeSeq.length > 0) {
+        const frac = options.files.length <= 1 ? 0 : i / (options.files.length - 1);
+        const rIdx = Math.min(routeSeq.length - 1, Math.round(frac * (routeSeq.length - 1)));
+        matchedNode = routeSeq[rIdx];
+        method = `Corridor Sequence (${rIdx + 1}/${routeSeq.length})`;
+      }
+
+      if (!matchedNode && matchedDigits) {
+        matchedNode =
+          candidateNodes.find(
+            (n) =>
+              n.name.toLowerCase().includes(matchedDigits.toLowerCase()) ||
+              (n.keywords || '').toLowerCase().includes(matchedDigits.toLowerCase()),
+          ) ??
+          allNodes.find((n) => n.name.toLowerCase().includes(matchedDigits.toLowerCase()));
         if (matchedNode) {
-          method = `Door Number Tag (${ocrToken})`;
+          method = ocrNumTok
+            ? `Signboard OCR (${ocrNumTok})`
+            : `Filename Door Tag (${matchedDigits})`;
         }
       }
-      if (!matchedNode && options.fallbackNodeId) {
-        matchedNode = nodes.find((n) => n.id === options.fallbackNodeId);
-        if (matchedNode) method = 'Pinned to Active Node';
+
+      if (!matchedNode && ocrRes.tokens.length > 0) {
+        for (const tok of ocrRes.tokens) {
+          if (tok.length < 3) continue;
+          const hit = candidateNodes.find((n) =>
+            n.name.toLowerCase().includes(tok.toLowerCase()),
+          );
+          if (hit) {
+            matchedNode = hit;
+            method = `Signboard Text (${tok})`;
+            break;
+          }
+        }
       }
+
+      if (!matchedNode && options.fallbackNodeId) {
+        matchedNode = allNodes.find((n) => n.id === options.fallbackNodeId);
+        if (matchedNode) method = 'Pinned to Active Spot';
+      }
+
       if (!matchedNode && poolNodes.length > 0) {
         matchedNode = poolNodes[i % poolNodes.length];
+        method = 'Floor Spot Fallback';
       }
 
       if (!matchedNode) {
@@ -1356,34 +2073,43 @@ export async function vaultAutoMapPhotos(
         continue;
       }
 
-      const pid = `local-${Date.now().toString(36)}-${i}-${Math.random().toString(36).slice(2, 5)}`;
+      const pid = `local-${Date.now().toString(36)}-${i}-${Math.random().toString(36).slice(2, 6)}`;
+      const blobUrl = await storeBinaryPhotoBlob(pid, processed.file);
+      const isDataFallback = blobUrl.startsWith('data:');
+      const qScore = Math.round(((processed.sharpnessScore ?? 93) / 100) * 100) / 100;
+
       vault.addedPhotos.unshift({
         id: pid,
         slug,
         node_id: matchedNode.id,
-        url: dataUrl,
-        ocr_text: ocrToken,
+        url: isDataFallback ? blobUrl : '',
+        has_blob: !isDataFallback,
+        ocr_text: ocrTextOut,
         heading_deg: null,
-        quality: 0.93,
+        quality: qScore,
         source: 'uploader',
         sig,
+        is_360: processed.isPanorama360,
       });
 
       updatedIds.add(matchedNode.id);
       accepted.push({
         id: pid,
         filename: f.name,
-        url: dataUrl,
+        url: blobUrl,
         node_id: matchedNode.id,
         node_name: matchedNode.name,
         level: matchedNode.level,
-        quality: 0.93,
+        quality: qScore,
         heading_deg: null,
-        ocr_text: ocrToken,
+        ocr_text: ocrTextOut,
         method,
       });
-    } catch {
-      rejected.push({ filename: f.name, reason: 'Image decode error' });
+    } catch (err) {
+      rejected.push({
+        filename: f.name,
+        reason: err instanceof Error ? err.message : 'Image decode error',
+      });
     }
   }
 
@@ -1894,15 +2620,76 @@ export async function vaultUploadVenueCover(slug: string, file: File): Promise<V
 export async function vaultUploadBlueprint(
   floorId: string,
   file: File,
-): Promise<{ ok: boolean; blueprint_url: string }> {
+): Promise<{ ok: boolean; blueprint_url: string; width: number; height: number }> {
   const processed = await optimizePhotoOrPanorama(file);
   const dataUrl = await fileToDataUrl(processed.file);
   const vault = await getVaultState();
   if (!vault.blueprints) vault.blueprints = {};
   vault.blueprints[floorId] = dataUrl;
+  if (!vault.blueprintTransforms) vault.blueprintTransforms = {};
+  if (!vault.blueprintTransforms[floorId]) {
+    vault.blueprintTransforms[floorId] = {
+      opacity: 0.78,
+      scale: 1,
+      offsetX: 0,
+      offsetY: 0,
+      rotationDeg: 0,
+      fitMode: 'contain',
+      locked: false,
+    };
+  }
   await saveVaultState(vault);
   await syncVaultIntoBundle();
-  return { ok: true, blueprint_url: dataUrl };
+  return {
+    ok: true,
+    blueprint_url: dataUrl,
+    width: processed.width,
+    height: processed.height,
+  };
+}
+
+export async function vaultUpdateBlueprintTransform(
+  floorId: string,
+  patch: Partial<BlueprintTransform>,
+): Promise<{ ok: boolean; transform: BlueprintTransform }> {
+  const vault = await getVaultState();
+  if (!vault.blueprintTransforms) vault.blueprintTransforms = {};
+  const cur: BlueprintTransform = vault.blueprintTransforms[floorId] ?? {
+    opacity: 0.78,
+    scale: 1,
+    offsetX: 0,
+    offsetY: 0,
+    rotationDeg: 0,
+    fitMode: 'contain',
+    locked: false,
+  };
+  const next: BlueprintTransform = {
+    opacity:
+      patch.opacity !== undefined ? Math.max(0.1, Math.min(1, patch.opacity)) : cur.opacity,
+    scale:
+      patch.scale !== undefined ? Math.max(0.3, Math.min(3.5, patch.scale)) : cur.scale,
+    offsetX: patch.offsetX !== undefined ? Math.round(patch.offsetX * 10) / 10 : cur.offsetX,
+    offsetY: patch.offsetY !== undefined ? Math.round(patch.offsetY * 10) / 10 : cur.offsetY,
+    rotationDeg: patch.rotationDeg !== undefined ? patch.rotationDeg : cur.rotationDeg,
+    fitMode: patch.fitMode !== undefined ? patch.fitMode : cur.fitMode,
+    locked: patch.locked !== undefined ? patch.locked : cur.locked,
+  };
+  vault.blueprintTransforms[floorId] = next;
+  await saveVaultState(vault);
+  await syncVaultIntoBundle();
+  return { ok: true, transform: next };
+}
+
+export async function vaultRemoveBlueprint(floorId: string): Promise<{ ok: boolean }> {
+  const vault = await getVaultState();
+  if (!vault.blueprints) vault.blueprints = {};
+  vault.blueprints[floorId] = '__removed__';
+  if (vault.blueprintTransforms) {
+    delete vault.blueprintTransforms[floorId];
+  }
+  await saveVaultState(vault);
+  await syncVaultIntoBundle();
+  return { ok: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -2392,16 +3179,331 @@ export async function vaultCreateFloor(
   return fl;
 }
 
+export type FloorRenumberMode = 'auto_shift' | 'offset' | 'replace' | 'keep';
+
+export interface CopyFloorOptions {
+  sourceBuildingId: string;
+  sourceFloorId: string;
+  targetBuildingId: string;
+  targetFloorId?: string;
+  targetLevel: number;
+  targetFloorName?: string;
+  renumberMode: FloorRenumberMode;
+  numberOffset?: number;
+  findText?: string;
+  replaceText?: string;
+  includeCorridors?: boolean;
+  copyEdges?: boolean;
+  linkVerticalShafts?: boolean;
+  copyBlueprint?: boolean;
+}
+
+export interface CopyFloorResult {
+  ok: boolean;
+  targetFloor: Floor;
+  nodesCreated: number;
+  edgesCreated: number;
+  shaftLinksCreated: number;
+  blueprintCopied: boolean;
+}
+
+function floorShortTag(level: number): string {
+  if (level === 0) return 'G';
+  if (level < 0) return `B${Math.abs(level)}`;
+  return `F${level}`;
+}
+
+export function computeRenumberedRoomName(
+  originalName: string,
+  opts: {
+    mode: FloorRenumberMode;
+    sourceLevel: number;
+    targetLevel: number;
+    numberOffset?: number;
+    findText?: string;
+    replaceText?: string;
+  },
+): string {
+  const name = originalName.trim();
+  if (!name || opts.mode === 'keep') return name;
+
+  if (opts.mode === 'replace') {
+    const needle = (opts.findText ?? '').trim();
+    if (!needle) return name;
+    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return name.replace(new RegExp(escaped, 'gi'), opts.replaceText ?? '');
+  }
+
+  if (opts.mode === 'offset') {
+    const delta = Number.isFinite(opts.numberOffset) ? Math.round(opts.numberOffset!) : 100;
+    if (delta === 0) return name;
+    return name.replace(/\b(\d{2,4})\b/g, (m, digits: string) => {
+      const n = parseInt(digits, 10);
+      const next = n + delta;
+      if (!Number.isFinite(next) || next < 1) return m;
+      return String(next).padStart(digits.length, '0');
+    });
+  }
+
+  // mode === 'auto_shift'
+  const delta = opts.targetLevel - opts.sourceLevel;
+  if (delta === 0) return name;
+
+  let out = name;
+  const targetTag = floorShortTag(opts.targetLevel);
+  const srcTag = floorShortTag(opts.sourceLevel);
+
+  // 1. Update parenthetical floor tags like "(G)", "(GF)", "(F1)", "(B1)"
+  out = out.replace(/\(\s*(?:GF|G|F\d+|B\d+|L\d+)\s*\)/gi, `(${targetTag})`);
+
+  // 2. Update explicit "Floor N" / "Ground Floor" mentions
+  const targetFloorText =
+    opts.targetLevel === 0
+      ? 'Ground Floor'
+      : opts.targetLevel < 0
+        ? `Basement ${Math.abs(opts.targetLevel)}`
+        : `Floor ${opts.targetLevel}`;
+  out = out.replace(/\b(?:Ground\s+Floor|Floor\s+\d+|Basement\s+\d+)\b/gi, targetFloorText);
+
+  // 3. Update prefix tags like "GF-01" or "G-04" -> "104" / "F1-04"
+  if (opts.sourceLevel === 0 && opts.targetLevel > 0) {
+    out = out.replace(/\bGF[- ]?(\d{1,2})\b/gi, (_, d: string) => `${opts.targetLevel}${d.padStart(2, '0')}`);
+    out = out.replace(/\bG[- ](\d{1,2})\b/gi, (_, d: string) => `${opts.targetLevel}${d.padStart(2, '0')}`);
+  } else if (srcTag !== targetTag) {
+    const tagRe = new RegExp(`\\b${srcTag}([- ])`, 'gi');
+    out = out.replace(tagRe, `${targetTag}$1`);
+  }
+
+  // 4. Shift 3-digit (and 4-digit) room numbers by floor delta * 100 (or * 1000 for 4-digit floor-prefixed rooms)
+  out = out.replace(/\b([A-Za-z]-?)?(\d{3,4})([A-Za-z]?)\b/g, (full, prefix = '', digits: string, suffix = '') => {
+    const num = parseInt(digits, 10);
+    if (digits.length === 4) {
+      const step = Math.floor(num / 1000) === opts.sourceLevel ? 1000 : 100;
+      const next = num + delta * step;
+      if (next < 1) return full;
+      return `${prefix}${String(next).padStart(4, '0')}${suffix}`;
+    }
+    const next = num + delta * 100;
+    if (next < 1) return full;
+    return `${prefix}${String(next).padStart(digits.length, '0')}${suffix}`;
+  });
+
+  return out;
+}
+
+export async function vaultCopyFloor(
+  slug: string,
+  options: CopyFloorOptions,
+): Promise<CopyFloorResult> {
+  const bundle = await syncVaultIntoBundle();
+  const vault = await getVaultState();
+  const detail = bundle?.details?.[slug];
+  const graph = bundle?.graphs?.[slug];
+  if (!detail || !graph) {
+    throw new Error('Venue map not loaded.');
+  }
+
+  const sourceBuilding =
+    detail.buildings.find((b) => b.id === options.sourceBuildingId) ??
+    detail.buildings.find((b) => b.floors.some((f) => f.id === options.sourceFloorId));
+  if (!sourceBuilding) throw new Error('Source building not found.');
+
+  const sourceFloor = sourceBuilding.floors.find((f) => f.id === options.sourceFloorId);
+  if (!sourceFloor) throw new Error('Source floor not found.');
+
+  const targetBuilding =
+    detail.buildings.find((b) => b.id === options.targetBuildingId) ?? sourceBuilding;
+
+  // Resolve or create target floor
+  let targetFloor: Floor | undefined = options.targetFloorId
+    ? targetBuilding.floors.find((f) => f.id === options.targetFloorId)
+    : targetBuilding.floors.find((f) => f.level === options.targetLevel);
+
+  if (!targetFloor) {
+    const lvl = options.targetLevel;
+    const defaultName =
+      lvl === 0
+        ? 'Ground Floor'
+        : lvl === 1
+          ? 'First Floor'
+          : lvl === 2
+            ? 'Second Floor'
+            : lvl === 3
+              ? 'Third Floor'
+              : lvl < 0
+                ? `Basement ${Math.abs(lvl)}`
+                : `Floor ${lvl}`;
+    targetFloor = {
+      id: `${slug}:f-${lvl}-${Date.now().toString(36).slice(-4)}`,
+      level: lvl,
+      name: options.targetFloorName?.trim() || defaultName,
+    };
+    if (!vault.addedFloors) vault.addedFloors = [];
+    vault.addedFloors.push({ slug, buildingId: targetBuilding.id, floor: targetFloor });
+  }
+
+  if (targetFloor.id === sourceFloor.id && targetBuilding.id === sourceBuilding.id) {
+    throw new Error('Target floor must be different from the source floor.');
+  }
+
+  const includeCorridors = options.includeCorridors !== false;
+  const sourceNodes = graph.nodes.filter((n) => {
+    const onSourceFloor =
+      n.floor_id === sourceFloor.id ||
+      (n.building_id === sourceBuilding.id && n.level === sourceFloor.level);
+    if (!onSourceFloor) return false;
+    if (!includeCorridors && !n.is_place && n.kind.toLowerCase() === 'corridor') {
+      return false;
+    }
+    return true;
+  });
+
+  if (!vault.addedNodes) vault.addedNodes = [];
+  if (!vault.addedEdges) vault.addedEdges = [];
+
+  const dx = targetBuilding.id !== sourceBuilding.id ? targetBuilding.x - sourceBuilding.x : 0;
+  const dy = targetBuilding.id !== sourceBuilding.id ? targetBuilding.y - sourceBuilding.y : 0;
+  const stamp = Date.now().toString(36);
+  const sourceToClone = new Map<string, GNode>();
+
+  for (let i = 0; i < sourceNodes.length; i++) {
+    const src = sourceNodes[i];
+    const nextName = computeRenumberedRoomName(src.name, {
+      mode: options.renumberMode,
+      sourceLevel: sourceFloor.level,
+      targetLevel: targetFloor.level,
+      numberOffset: options.numberOffset,
+      findText: options.findText,
+      replaceText: options.replaceText,
+    });
+    const rawX = src.x + dx;
+    const rawY = src.y + dy;
+    const clampedX =
+      dx !== 0
+        ? Math.max(targetBuilding.x + 2, Math.min(targetBuilding.x + targetBuilding.w - 2, rawX))
+        : rawX;
+    const clampedY =
+      dy !== 0
+        ? Math.max(targetBuilding.y + 2, Math.min(targetBuilding.y + targetBuilding.d - 2, rawY))
+        : rawY;
+
+    const clone: GNode = {
+      id: `${slug}:${nextName.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 22)}-${stamp}-${i}-${Math.random().toString(36).slice(2, 5)}`,
+      name: nextName,
+      kind: src.kind,
+      category: src.category,
+      building_id: targetBuilding.id,
+      building_name: targetBuilding.name,
+      floor_id: targetFloor.id,
+      floor_name: targetFloor.name,
+      level: targetFloor.level,
+      x: Math.round(clampedX * 10) / 10,
+      y: Math.round(clampedY * 10) / 10,
+      keywords: src.keywords || '',
+      is_place: src.is_place,
+      photo_url: null,
+      photo_count: 0,
+    };
+    vault.addedNodes.push({ slug, node: clone });
+    sourceToClone.set(src.id, clone);
+  }
+
+  let edgesCreated = 0;
+  if (options.copyEdges !== false) {
+    const seenPairs = new Set<string>();
+    for (const e of graph.edges) {
+      const ca = sourceToClone.get(e.source);
+      const cb = sourceToClone.get(e.target);
+      if (!ca || !cb || ca.id === cb.id) continue;
+      const pk = ca.id < cb.id ? `${ca.id}::${cb.id}` : `${cb.id}::${ca.id}`;
+      if (seenPairs.has(pk)) continue;
+      seenPairs.add(pk);
+      const clonedEdge: GEdge = {
+        id: `edge-cp-${stamp}-${edgesCreated}-${Math.random().toString(36).slice(2, 5)}`,
+        source: ca.id,
+        target: cb.id,
+        distance: e.distance,
+        kind: e.kind,
+        accessible: e.accessible,
+        stretcher_ok: e.stretcher_ok,
+        closed: false,
+      };
+      vault.addedEdges.push({ slug, edge: clonedEdge });
+      edgesCreated++;
+    }
+  }
+
+  // Automatically connect vertical lift & stairs shafts between source and target floor
+  let shaftLinksCreated = 0;
+  if (
+    options.linkVerticalShafts !== false &&
+    targetBuilding.id === sourceBuilding.id &&
+    targetFloor.level !== sourceFloor.level
+  ) {
+    const levelDelta = Math.max(1, Math.abs(targetFloor.level - sourceFloor.level));
+    for (const src of sourceNodes) {
+      const k = src.kind.toLowerCase();
+      const isLift = k.includes('lift') || k.includes('elev');
+      const isStair = k.includes('stair');
+      if (!isLift && !isStair) continue;
+      const clone = sourceToClone.get(src.id);
+      if (!clone) continue;
+      const shaftEdge: GEdge = {
+        id: `edge-shaft-${stamp}-${shaftLinksCreated}-${Math.random().toString(36).slice(2, 5)}`,
+        source: src.id,
+        target: clone.id,
+        distance: levelDelta * (isLift ? 6 : 12),
+        kind: isLift ? 'lift' : 'stairs',
+        accessible: isLift,
+        stretcher_ok: isLift,
+        closed: false,
+      };
+      vault.addedEdges.push({ slug, edge: shaftEdge });
+      shaftLinksCreated++;
+    }
+  }
+
+  let blueprintCopied = false;
+  if (options.copyBlueprint) {
+    const srcBp = vault.blueprints?.[sourceFloor.id] || sourceFloor.blueprint_url;
+    if (srcBp) {
+      if (!vault.blueprints) vault.blueprints = {};
+      vault.blueprints[targetFloor.id] = srcBp;
+      const srcTf = vault.blueprintTransforms?.[sourceFloor.id] || sourceFloor.blueprint_transform;
+      if (srcTf) {
+        if (!vault.blueprintTransforms) vault.blueprintTransforms = {};
+        vault.blueprintTransforms[targetFloor.id] = { ...srcTf };
+      }
+      blueprintCopied = true;
+    }
+  }
+
+  await saveVaultState(vault);
+  await syncVaultIntoBundle();
+
+  return {
+    ok: true,
+    targetFloor,
+    nodesCreated: sourceToClone.size,
+    edgesCreated,
+    shaftLinksCreated,
+    blueprintCopied,
+  };
+}
+
 export async function vaultCreateNode(slug: string, payload: CreateNodePayload): Promise<GNode> {
   const bundle = await syncVaultIntoBundle();
   const vault = await getVaultState();
   const detail = bundle?.details?.[slug];
   const graph = bundle?.graphs?.[slug];
-  const bldg = detail?.buildings.find((b) => b.id === payload.building_id) ?? detail?.buildings[0];
+  const bldg =
+    detail?.buildings.find((b) => b.id === payload.building_id) ??
+    detail?.buildings.find((b) => b.floors.some((f) => f.id === payload.floor_id)) ??
+    detail?.buildings[0];
   const flr = bldg?.floors.find((f) => f.id === payload.floor_id) ?? bldg?.floors[0];
   const existingNodes = graph?.nodes ?? [];
   const node: GNode = {
-    id: `${slug}:${payload.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString(36).slice(-3)}`,
+    id: `${slug}:${payload.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString(36).slice(-3)}-${Math.random().toString(36).slice(2, 5)}`,
     name: payload.name,
     kind: payload.kind,
     category: payload.category ?? 'general',
@@ -2410,41 +3512,51 @@ export async function vaultCreateNode(slug: string, payload: CreateNodePayload):
     floor_id: flr?.id ?? payload.floor_id,
     floor_name: flr?.name ?? 'Ground Floor',
     level: flr?.level ?? 0,
-    x: payload.x,
-    y: payload.y,
+    x: Math.round(payload.x * 10) / 10,
+    y: Math.round(payload.y * 10) / 10,
     keywords: payload.keywords ?? '',
     is_place: payload.is_place ?? true,
     photo_url: null,
     photo_count: 0,
   };
 
-  const sameLevelExisting = existingNodes.filter((n) => n.level === node.level);
-  const linkTarget =
-    sameLevelExisting.length > 0
-      ? sameLevelExisting[sameLevelExisting.length - 1]
-      : existingNodes[existingNodes.length - 1] ?? null;
-
   if (!vault.addedNodes) vault.addedNodes = [];
   vault.addedNodes.push({ slug, node });
 
-  if (linkTarget) {
-    const dist = Math.max(
-      4,
-      Math.round(Math.hypot(node.x - linkTarget.x, node.y - linkTarget.y) * 10) / 10,
+  // Only auto-connect inside vaultCreateNode when explicitly requested (e.g. quick list-based room add),
+  // and ONLY to the nearest hub/pin on the SAME floor — never across floors or random map corners!
+  if (payload.auto_connect) {
+    const sameFloorExisting = existingNodes.filter(
+      (n) => n.level === node.level && (!n.building_id || n.building_id === node.building_id),
     );
-    const isCrossFloor = linkTarget.level !== node.level;
-    const autoEdge: GEdge = {
-      id: `edge-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
-      source: linkTarget.id,
-      target: node.id,
-      distance: dist,
-      kind: isCrossFloor ? 'stairs' : 'walk',
-      accessible: !isCrossFloor || node.kind === 'lift' || linkTarget.kind === 'lift',
-      stretcher_ok: !isCrossFloor || node.kind === 'lift' || linkTarget.kind === 'lift',
-      closed: false,
-    };
-    if (!vault.addedEdges) vault.addedEdges = [];
-    vault.addedEdges.push({ slug, edge: autoEdge });
+    if (sameFloorExisting.length > 0) {
+      const corridorHubs = sameFloorExisting.filter(
+        (n) => !n.is_place || ['corridor', 'entrance', 'lift', 'stairs'].includes(n.kind.toLowerCase()),
+      );
+      const candidates = corridorHubs.length > 0 && node.is_place ? corridorHubs : sameFloorExisting;
+      let nearest = candidates[0];
+      let bestDist = Math.hypot(node.x - nearest.x, node.y - nearest.y);
+      for (const cand of candidates.slice(1)) {
+        const d = Math.hypot(node.x - cand.x, node.y - cand.y);
+        if (d < bestDist) {
+          bestDist = d;
+          nearest = cand;
+        }
+      }
+      const dist = Math.max(1.5, Math.round(bestDist * 10) / 10);
+      const autoEdge: GEdge = {
+        id: `edge-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+        source: nearest.id,
+        target: node.id,
+        distance: dist,
+        kind: node.kind === 'corridor' ? 'walk' : 'door',
+        accessible: true,
+        stretcher_ok: true,
+        closed: false,
+      };
+      if (!vault.addedEdges) vault.addedEdges = [];
+      vault.addedEdges.push({ slug, edge: autoEdge });
+    }
   }
 
   await saveVaultState(vault);
@@ -2458,17 +3570,49 @@ export async function vaultUpdateNode(
 ): Promise<{ ok: boolean; x: number; y: number }> {
   const vault = await getVaultState();
   if (!vault.updatedNodes) vault.updatedNodes = {};
-  vault.updatedNodes[nodeId] = { ...(vault.updatedNodes[nodeId] ?? {}), ...payload };
+  const normalizedPayload: UpdateNodePayload = { ...payload };
+  if (normalizedPayload.x !== undefined) {
+    normalizedPayload.x = Math.round(normalizedPayload.x * 10) / 10;
+  }
+  if (normalizedPayload.y !== undefined) {
+    normalizedPayload.y = Math.round(normalizedPayload.y * 10) / 10;
+  }
+  vault.updatedNodes[nodeId] = { ...(vault.updatedNodes[nodeId] ?? {}), ...normalizedPayload };
   await saveVaultState(vault);
-  const bundle = await syncVaultIntoBundle();
-  let x = payload.x ?? 0;
-  let y = payload.y ?? 0;
+  let bundle = await syncVaultIntoBundle();
+  let x = normalizedPayload.x ?? 0;
+  let y = normalizedPayload.y ?? 0;
+  const movedCoords = normalizedPayload.x !== undefined || normalizedPayload.y !== undefined;
+
   if (bundle) {
     for (const g of Object.values(bundle.graphs)) {
       const found = g.nodes.find((n) => n.id === nodeId);
       if (found) {
         x = found.x;
         y = found.y;
+        // Automatically recalculate Euclidean walking distance on connected same-floor paths when a pin moves!
+        if (movedCoords) {
+          const nodeById = new Map(g.nodes.map((n) => [n.id, n]));
+          if (!vault.edgeDistanceOverrides) vault.edgeDistanceOverrides = {};
+          let changedEdges = false;
+          for (const e of g.edges) {
+            if (e.source !== nodeId && e.target !== nodeId) continue;
+            const s = nodeById.get(e.source);
+            const t = nodeById.get(e.target);
+            if (!s || !t || s.level !== t.level) continue;
+            if (!['walk', 'door', 'outdoor'].includes(e.kind)) continue;
+            const newDist = Math.max(1.5, Math.round(Math.hypot(s.x - t.x, s.y - t.y) * 10) / 10);
+            vault.edgeDistanceOverrides[e.id] = newDist;
+            for (const item of vault.addedEdges ?? []) {
+              if (item.edge.id === e.id) item.edge.distance = newDist;
+            }
+            changedEdges = true;
+          }
+          if (changedEdges) {
+            await saveVaultState(vault);
+            bundle = await syncVaultIntoBundle();
+          }
+        }
         break;
       }
     }
@@ -2492,22 +3636,64 @@ export async function vaultDeleteNode(nodeId: string): Promise<{ ok: boolean }> 
 }
 
 export async function vaultCreateEdge(slug: string, payload: CreateEdgePayload): Promise<GEdge> {
+  if (payload.source === payload.target) {
+    throw new Error('Cannot connect a pin to itself.');
+  }
   const bundle = await syncVaultIntoBundle();
   const vault = await getVaultState();
   const graph = bundle?.graphs?.[slug];
   const a = graph?.nodes.find((n) => n.id === payload.source);
   const b = graph?.nodes.find((n) => n.id === payload.target);
+
+  // Deduplicate: if an edge between source and target already exists, update its attributes cleanly
+  const existing = graph?.edges.find(
+    (e) =>
+      (e.source === payload.source && e.target === payload.target) ||
+      (e.source === payload.target && e.target === payload.source),
+  );
+  const isCrossFloor = Boolean(a && b && a.level !== b.level);
+  const resolvedKind: EdgeKind =
+    isCrossFloor && payload.kind !== 'lift' && payload.kind !== 'stairs'
+      ? payload.accessible === false
+        ? 'stairs'
+        : 'lift'
+      : payload.kind;
+  const resolvedAccessible =
+    resolvedKind === 'stairs' ? false : (payload.accessible ?? true);
+  const resolvedStretcher =
+    resolvedKind === 'stairs' || !resolvedAccessible ? false : (payload.stretcher_ok ?? true);
   const dist =
     payload.distance ??
-    (a && b ? Math.max(1, Math.round(Math.hypot(a.x - b.x, a.y - b.y) * 10) / 10) : 10);
+    (a && b
+      ? isCrossFloor
+        ? Math.max(6, Math.abs(a.level - b.level) * (resolvedKind === 'lift' ? 6 : 12))
+        : Math.max(1.5, Math.round(Math.hypot(a.x - b.x, a.y - b.y) * 10) / 10)
+      : 10);
+
+  if (existing) {
+    await vaultUpdateEdge(existing.id, {
+      kind: resolvedKind,
+      distance: dist,
+      accessible: resolvedAccessible,
+      stretcher_ok: resolvedStretcher,
+    });
+    return {
+      ...existing,
+      kind: resolvedKind,
+      distance: dist,
+      accessible: resolvedAccessible,
+      stretcher_ok: resolvedStretcher,
+    };
+  }
+
   const edge: GEdge = {
     id: `edge-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
     source: payload.source,
     target: payload.target,
     distance: dist,
-    kind: payload.kind,
-    accessible: payload.accessible ?? true,
-    stretcher_ok: payload.stretcher_ok ?? true,
+    kind: resolvedKind,
+    accessible: resolvedAccessible,
+    stretcher_ok: resolvedStretcher,
     closed: false,
   };
   if (!vault.addedEdges) vault.addedEdges = [];
@@ -2515,6 +3701,39 @@ export async function vaultCreateEdge(slug: string, payload: CreateEdgePayload):
   await saveVaultState(vault);
   await syncVaultIntoBundle();
   return edge;
+}
+
+export async function vaultUpdateEdge(
+  edgeId: string,
+  payload: UpdateEdgePayload,
+): Promise<{ ok: boolean }> {
+  const vault = await getVaultState();
+  if (!vault.updatedEdges) vault.updatedEdges = {};
+  const nextPatch: UpdateEdgePayload = { ...(vault.updatedEdges[edgeId] ?? {}), ...payload };
+  if (nextPatch.kind === 'stairs') {
+    nextPatch.accessible = false;
+    nextPatch.stretcher_ok = false;
+  } else if (nextPatch.accessible === false) {
+    nextPatch.stretcher_ok = false;
+  }
+  if (nextPatch.distance !== undefined && Number.isFinite(nextPatch.distance)) {
+    const clamped = Math.max(0.5, Math.round(nextPatch.distance * 10) / 10);
+    nextPatch.distance = clamped;
+    if (!vault.edgeDistanceOverrides) vault.edgeDistanceOverrides = {};
+    vault.edgeDistanceOverrides[edgeId] = clamped;
+  }
+  vault.updatedEdges[edgeId] = nextPatch;
+  for (const item of vault.addedEdges ?? []) {
+    if (item.edge.id === edgeId) {
+      if (nextPatch.kind !== undefined) item.edge.kind = nextPatch.kind;
+      if (nextPatch.accessible !== undefined) item.edge.accessible = nextPatch.accessible;
+      if (nextPatch.stretcher_ok !== undefined) item.edge.stretcher_ok = nextPatch.stretcher_ok;
+      if (nextPatch.distance !== undefined) item.edge.distance = nextPatch.distance;
+    }
+  }
+  await saveVaultState(vault);
+  await syncVaultIntoBundle();
+  return { ok: true };
 }
 
 export async function vaultDeleteEdge(edgeId: string): Promise<{ ok: boolean }> {
@@ -2526,6 +3745,9 @@ export async function vaultDeleteEdge(edgeId: string): Promise<{ ok: boolean }> 
   vault.addedEdges = (vault.addedEdges ?? []).filter((e) => e.edge.id !== edgeId);
   if (vault.edgeDistanceOverrides) {
     delete vault.edgeDistanceOverrides[edgeId];
+  }
+  if (vault.updatedEdges) {
+    delete vault.updatedEdges[edgeId];
   }
   await saveVaultState(vault);
   await syncVaultIntoBundle();
@@ -2599,36 +3821,264 @@ export async function vaultAutoConnectGraph(slug: string): Promise<{
   const bundle = await syncVaultIntoBundle();
   const vault = await getVaultState();
   const graph = bundle?.graphs?.[slug];
-  if (!graph) return { ok: true, edges_created: 0, total_nodes: 0, total_edges: 0 };
+  if (!graph || graph.nodes.length < 2) {
+    return {
+      ok: true,
+      edges_created: 0,
+      total_nodes: graph?.nodes.length ?? 0,
+      total_edges: graph?.edges.length ?? 0,
+    };
+  }
 
   const existingPairs = new Set<string>();
+  const parent = new Map<string, string>();
+  const findRoot = (id: string): string => {
+    let cur = id;
+    while (parent.get(cur) && parent.get(cur) !== cur) {
+      cur = parent.get(cur)!;
+    }
+    return cur;
+  };
+  const unionNodes = (a: string, b: string) => {
+    const ra = findRoot(a);
+    const rb = findRoot(b);
+    if (ra !== rb) parent.set(ra, rb);
+  };
+
+  for (const n of graph.nodes) parent.set(n.id, n.id);
   for (const e of graph.edges) {
     existingPairs.add(`${e.source}::${e.target}`);
     existingPairs.add(`${e.target}::${e.source}`);
+    if (parent.has(e.source) && parent.has(e.target)) {
+      unionNodes(e.source, e.target);
+    }
   }
+
   if (!vault.addedEdges) vault.addedEdges = [];
   let created = 0;
 
-  for (let i = 1; i < graph.nodes.length; i++) {
-    const prev = graph.nodes[i - 1];
-    const cur = graph.nodes[i];
-    if (!existingPairs.has(`${prev.id}::${cur.id}`)) {
-      const dist = Math.max(4, Math.round(Math.hypot(cur.x - prev.x, cur.y - prev.y) * 10) / 10);
-      const isSameFloor = prev.level === cur.level;
-      const newEdge: GEdge = {
-        id: `edge-auto-${Date.now().toString(36)}-${i}`,
-        source: prev.id,
-        target: cur.id,
-        distance: dist,
-        kind: isSameFloor ? 'walk' : 'stairs',
-        accessible: isSameFloor,
-        stretcher_ok: isSameFloor,
-        closed: false,
-      };
-      vault.addedEdges.push({ slug, edge: newEdge });
-      existingPairs.add(`${prev.id}::${cur.id}`);
-      existingPairs.add(`${cur.id}::${prev.id}`);
-      created++;
+  const addSmartEdge = (
+    a: GNode,
+    b: GNode,
+    kind: EdgeKind,
+    distance: number,
+    accessible: boolean,
+    stretcherOk: boolean,
+  ) => {
+    if (a.id === b.id || existingPairs.has(`${a.id}::${b.id}`)) return;
+    const newEdge: GEdge = {
+      id: `edge-auto-${Date.now().toString(36)}-${created}-${Math.random().toString(36).slice(2, 5)}`,
+      source: a.id,
+      target: b.id,
+      distance: Math.max(1.5, Math.round(distance * 10) / 10),
+      kind,
+      accessible,
+      stretcher_ok: stretcherOk,
+      closed: false,
+    };
+    vault.addedEdges!.push({ slug, edge: newEdge });
+    existingPairs.add(`${a.id}::${b.id}`);
+    existingPairs.add(`${b.id}::${a.id}`);
+    unionNodes(a.id, b.id);
+    created++;
+  };
+
+  const isBackboneHub = (n: GNode) =>
+    !n.is_place ||
+    ['corridor', 'entrance', 'lift', 'stairs', 'reception'].includes(n.kind.toLowerCase());
+
+  // 1. Connect each floor cleanly via spatial Minimum Spanning Tree (preferring corridor/hub spines!)
+  const floorsMap = new Map<string, GNode[]>();
+  for (const n of graph.nodes) {
+    const key = `${n.building_id || 'main'}::${n.level}`;
+    if (!floorsMap.has(key)) floorsMap.set(key, []);
+    floorsMap.get(key)!.push(n);
+  }
+
+  for (const fNodes of floorsMap.values()) {
+    if (fNodes.length < 2) continue;
+    const hubs = fNodes.filter(isBackboneHub);
+    const rooms = fNodes.filter((n) => !isBackboneHub(n));
+
+    if (hubs.length >= 1 && rooms.length >= 1) {
+      // 1A. Chain all corridor / entrance / stair / lift hubs into a clean hallway backbone first
+      if (hubs.length >= 2) {
+        const hubPairs: { a: GNode; b: GNode; dist: number }[] = [];
+        for (let i = 0; i < hubs.length; i++) {
+          for (let j = i + 1; j < hubs.length; j++) {
+            hubPairs.push({
+              a: hubs[i],
+              b: hubs[j],
+              dist: Math.hypot(hubs[i].x - hubs[j].x, hubs[i].y - hubs[j].y),
+            });
+          }
+        }
+        hubPairs.sort((x, y) => x.dist - y.dist);
+        for (const hp of hubPairs) {
+          if (findRoot(hp.a.id) !== findRoot(hp.b.id)) {
+            addSmartEdge(hp.a, hp.b, 'walk', hp.dist, true, true);
+          }
+        }
+      }
+
+      // 1B. Connect each room directly to its nearest corridor/hub (never cutting through walls room-to-room!)
+      for (const rm of rooms) {
+        const alreadyLinked = graph.edges.some(
+          (e) => e.source === rm.id || e.target === rm.id,
+        );
+        if (alreadyLinked) continue;
+        let bestHub = hubs[0];
+        let bestDist = Math.hypot(rm.x - bestHub.x, rm.y - bestHub.y);
+        for (const h of hubs.slice(1)) {
+          const d = Math.hypot(rm.x - h.x, rm.y - h.y);
+          if (d < bestDist) {
+            bestDist = d;
+            bestHub = h;
+          }
+        }
+        addSmartEdge(rm, bestHub, 'door', bestDist, true, true);
+      }
+
+      // Ensure full floor connectivity if pre-existing room-only subgraphs were isolated
+      const anyPairs: { a: GNode; b: GNode; dist: number }[] = [];
+      for (const rm of rooms) {
+        for (const h of hubs) {
+          anyPairs.push({ a: rm, b: h, dist: Math.hypot(rm.x - h.x, rm.y - h.y) });
+        }
+      }
+      anyPairs.sort((x, y) => x.dist - y.dist);
+      for (const ap of anyPairs) {
+        if (findRoot(ap.a.id) !== findRoot(ap.b.id)) {
+          addSmartEdge(ap.a, ap.b, 'door', ap.dist, true, true);
+        }
+      }
+    } else {
+      // Fallback MST when floor has only rooms or only hubs
+      const candPairs: { a: GNode; b: GNode; rawDist: number }[] = [];
+      for (let i = 0; i < fNodes.length; i++) {
+        for (let j = i + 1; j < fNodes.length; j++) {
+          candPairs.push({
+            a: fNodes[i],
+            b: fNodes[j],
+            rawDist: Math.hypot(fNodes[i].x - fNodes[j].x, fNodes[i].y - fNodes[j].y),
+          });
+        }
+      }
+      candPairs.sort((x, y) => x.rawDist - y.rawDist);
+      for (const pair of candPairs) {
+        if (findRoot(pair.a.id) !== findRoot(pair.b.id)) {
+          const edgeKind: EdgeKind =
+            isBackboneHub(pair.a) && isBackboneHub(pair.b) ? 'walk' : 'door';
+          addSmartEdge(pair.a, pair.b, edgeKind, pair.rawDist, true, true);
+        }
+      }
+    }
+  }
+
+  // 2. Link vertical Lift & Staircase shafts across floors within each building
+  const buildingsMap = new Map<string, GNode[]>();
+  for (const n of graph.nodes) {
+    const bKey = n.building_id || 'main';
+    if (!buildingsMap.has(bKey)) buildingsMap.set(bKey, []);
+    buildingsMap.get(bKey)!.push(n);
+  }
+
+  for (const bNodes of buildingsMap.values()) {
+    for (const shaftKind of ['lift', 'stairs'] as const) {
+      const shaftNodes = bNodes
+        .filter((n) => n.kind.toLowerCase().includes(shaftKind === 'lift' ? 'lift' : 'stair'))
+        .sort((a, b) => a.level - b.level);
+      const byLevel = new Map<number, GNode[]>();
+      for (const sn of shaftNodes) {
+        if (!byLevel.has(sn.level)) byLevel.set(sn.level, []);
+        byLevel.get(sn.level)!.push(sn);
+      }
+      const sortedLvls = Array.from(byLevel.keys()).sort((a, b) => a - b);
+      for (let li = 1; li < sortedLvls.length; li++) {
+        const lowerList = byLevel.get(sortedLvls[li - 1])!;
+        const upperList = byLevel.get(sortedLvls[li])!;
+        for (const lo of lowerList) {
+          let bestUp = upperList[0];
+          let bestXY = Math.hypot(lo.x - bestUp.x, lo.y - bestUp.y);
+          for (const up of upperList.slice(1)) {
+            const d = Math.hypot(lo.x - up.x, lo.y - up.y);
+            if (d < bestXY) {
+              bestXY = d;
+              bestUp = up;
+            }
+          }
+          const dLvl = Math.max(1, Math.abs(bestUp.level - lo.level));
+          addSmartEdge(
+            lo,
+            bestUp,
+            shaftKind,
+            dLvl * (shaftKind === 'lift' ? 6 : 12),
+            shaftKind === 'lift',
+            shaftKind === 'lift',
+          );
+        }
+      }
+    }
+
+    // If a building has multiple floors with rooms but NO lift/stairs pin yet, bridge adjacent floors at their closest transition spot
+    const levelsInBldg = Array.from(new Set(bNodes.map((n) => n.level))).sort((a, b) => a - b);
+    for (let li = 1; li < levelsInBldg.length; li++) {
+      const prevLvlNodes = bNodes.filter((n) => n.level === levelsInBldg[li - 1]);
+      const curLvlNodes = bNodes.filter((n) => n.level === levelsInBldg[li]);
+      const alreadyLinked = prevLvlNodes.some((a) =>
+        curLvlNodes.some((b) => findRoot(a.id) === findRoot(b.id)),
+      );
+      if (!alreadyLinked && prevLvlNodes.length > 0 && curLvlNodes.length > 0) {
+        const anchorA =
+          prevLvlNodes.find((n) => isBackboneHub(n)) ?? prevLvlNodes[0];
+        const anchorB =
+          curLvlNodes.find((n) => isBackboneHub(n)) ?? curLvlNodes[0];
+        addSmartEdge(
+          anchorA,
+          anchorB,
+          'stairs',
+          Math.max(1, Math.abs(anchorB.level - anchorA.level)) * 12,
+          false,
+          false,
+        );
+      }
+    }
+  }
+
+  // 3. Connect separate buildings on Ground Floor (or lowest level) via outdoor walkways
+  const groundCandidates = graph.nodes.filter((n) => n.level === 0);
+  const crossPool = groundCandidates.length >= 2 ? groundCandidates : graph.nodes;
+  if (crossPool.length >= 2) {
+    const crossPairs: { a: GNode; b: GNode; dist: number }[] = [];
+    for (let i = 0; i < crossPool.length; i++) {
+      for (let j = i + 1; j < crossPool.length; j++) {
+        const a = crossPool[i];
+        const b = crossPool[j];
+        if (findRoot(a.id) === findRoot(b.id)) continue;
+        const entranceBonus =
+          (['entrance', 'exit'].includes(a.kind) ? 0.7 : 1) *
+          (['entrance', 'exit'].includes(b.kind) ? 0.7 : 1);
+        crossPairs.push({
+          a,
+          b,
+          dist: Math.hypot(a.x - b.x, a.y - b.y) * entranceBonus,
+        });
+      }
+    }
+    crossPairs.sort((x, y) => x.dist - y.dist);
+    for (const cp of crossPairs) {
+      if (findRoot(cp.a.id) !== findRoot(cp.b.id)) {
+        const realD = Math.hypot(cp.a.x - cp.b.x, cp.a.y - cp.b.y);
+        const sameLvl = cp.a.level === cp.b.level;
+        addSmartEdge(
+          cp.a,
+          cp.b,
+          sameLvl ? 'outdoor' : 'stairs',
+          sameLvl ? Math.max(4, realD) : 12,
+          sameLvl,
+          sameLvl,
+        );
+      }
     }
   }
 
@@ -2829,9 +4279,11 @@ export async function buildPortableVenuePackage(
   if (!summary || !detail || !graph) return null;
 
   const blueprints: Record<string, string> = {};
+  const blueprintTransforms: Record<string, BlueprintTransform> = {};
   for (const b of detail.buildings) {
     for (const f of b.floors) {
       if (f.blueprint_url) blueprints[f.id] = f.blueprint_url;
+      if (f.blueprint_transform) blueprintTransforms[f.id] = f.blueprint_transform;
     }
   }
 
@@ -2847,6 +4299,7 @@ export async function buildPortableVenuePackage(
       vault.addedPhotos.filter((p) => p.slug === slug).map((p) => serializePhotoForExport(p)),
     ),
     blueprints,
+    blueprintTransforms,
     exams: getVenueExamRules(slug, graph.nodes),
     hotspots: getVenueHotspots(slug, graph.nodes),
   };
@@ -2866,13 +4319,19 @@ async function ingestCloudPackageIntoVault(parsed: PortableVenuePackage): Promis
   if (vault.deletedVenueSlugs?.includes(slug)) return;
 
   if (!vault.createdVenues) vault.createdVenues = [];
-  if (!vault.createdVenues.some((cv) => cv.summary.slug === slug)) {
+  const localOwner = getActiveOwnerEmail();
+  const existingVenue = vault.createdVenues.find((cv) => cv.summary.slug === slug);
+  if (!existingVenue) {
     vault.createdVenues.push({
       owner_email: 'cloud@shared.navigator',
       summary: parsed.summary,
       detail: parsed.detail,
       graph: parsed.graph,
     });
+  } else if (existingVenue.owner_email === 'cloud@shared.navigator' && existingVenue.owner_email !== localOwner) {
+    existingVenue.summary = parsed.summary;
+    existingVenue.detail = parsed.detail;
+    existingVenue.graph = parsed.graph;
   }
   if (Array.isArray(parsed.photos) && parsed.photos.length > 0) {
     const existingIds = new Set(vault.addedPhotos.map((p) => p.id));
@@ -2882,6 +4341,12 @@ async function ingestCloudPackageIntoVault(parsed: PortableVenuePackage): Promis
   }
   if (parsed.blueprints) {
     vault.blueprints = { ...parsed.blueprints, ...(vault.blueprints ?? {}) };
+  }
+  if (parsed.blueprintTransforms) {
+    vault.blueprintTransforms = {
+      ...parsed.blueprintTransforms,
+      ...(vault.blueprintTransforms ?? {}),
+    };
   }
   if (Array.isArray(parsed.exams) && parsed.exams.length > 0) {
     saveVenueExamRules(slug, parsed.exams);
@@ -2971,6 +4436,12 @@ export async function importPortableVenuePackage(file: File): Promise<VenueSumma
   }
   if (parsed.blueprints) {
     vault.blueprints = { ...(vault.blueprints ?? {}), ...parsed.blueprints };
+  }
+  if (parsed.blueprintTransforms) {
+    vault.blueprintTransforms = {
+      ...(vault.blueprintTransforms ?? {}),
+      ...parsed.blueprintTransforms,
+    };
   }
   if (Array.isArray(parsed.people)) {
     if (!vault.addedPeople) vault.addedPeople = [];

@@ -21,7 +21,24 @@ const EXPLICIT_API_BASE = (
   (import.meta.env.VITE_API_URL as string | undefined)?.trim() || ''
 ).replace(/\/+$/, '');
 
-function getOrCreateCloudOwnerKey(): string {
+type RelayDownGlobal = typeof globalThis & { __navRelayDownUntil?: number };
+
+export function isRelayBackendDown(): boolean {
+  const g = globalThis as RelayDownGlobal;
+  return typeof g.__navRelayDownUntil === 'number' && Date.now() < g.__navRelayDownUntil;
+}
+
+export function markRelayBackendDown(durationMs = 45_000): void {
+  const g = globalThis as RelayDownGlobal;
+  g.__navRelayDownUntil = Date.now() + durationMs;
+}
+
+export function clearRelayBackendDown(): void {
+  const g = globalThis as RelayDownGlobal;
+  g.__navRelayDownUntil = 0;
+}
+
+export function getOrCreateCloudOwnerKey(): string {
   if (typeof window === 'undefined') return '';
   try {
     let key = localStorage.getItem(CLOUD_OWNER_KEY_STORAGE) || '';
@@ -43,11 +60,15 @@ function getOrCreateCloudOwnerKey(): string {
 
 function getRelayApiBase(): string | null {
   if (EXPLICIT_API_BASE) return EXPLICIT_API_BASE;
-  if (
-    typeof window !== 'undefined' &&
-    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-  ) {
-    return '';
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname;
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host.endsWith('.vercel.app')
+    ) {
+      return '';
+    }
   }
   return null;
 }
@@ -124,24 +145,31 @@ export async function pushVenueToCloud(
   const sb = getSupabaseConfig();
   if (sb) {
     try {
-      const res = await fetch(`${sb.url}/rest/v1/navigator_venues?on_conflict=slug`, {
-        method: 'POST',
-        headers: {
-          apikey: sb.anonKey,
-          Authorization: `Bearer ${sb.anonKey}`,
-          'Content-Type': 'application/json',
-          Prefer: 'resolution=merge-duplicates',
-        },
-        body: JSON.stringify({
-          slug: pkg.slug,
-          name: pkg.summary.name,
-          owner_email: ownerEmail,
-          updated_at: new Date().toISOString(),
-          payload: pkg,
-        }),
-      });
-      if (res.ok) {
-        syncedTarget = 'supabase';
+      const sbCtrl = new AbortController();
+      const sbTimer = window.setTimeout(() => sbCtrl.abort(), 4500);
+      try {
+        const res = await fetch(`${sb.url}/rest/v1/navigator_venues?on_conflict=slug`, {
+          method: 'POST',
+          headers: {
+            apikey: sb.anonKey,
+            Authorization: `Bearer ${sb.anonKey}`,
+            'Content-Type': 'application/json',
+            Prefer: 'resolution=merge-duplicates',
+          },
+          body: JSON.stringify({
+            slug: pkg.slug,
+            name: pkg.summary.name,
+            owner_email: ownerEmail,
+            updated_at: new Date().toISOString(),
+            payload: pkg,
+          }),
+          signal: sbCtrl.signal,
+        });
+        if (res.ok) {
+          syncedTarget = 'supabase';
+        }
+      } finally {
+        window.clearTimeout(sbTimer);
       }
     } catch {
       // Continue to API relay
@@ -150,7 +178,7 @@ export async function pushVenueToCloud(
 
   // 2. Also push to `/api/cloud-venues/{slug}` FastAPI relay when backend API host is active
   const relayBase = getRelayApiBase();
-  if (relayBase !== null) {
+  if (relayBase !== null && !isRelayBackendDown()) {
     try {
       const ctrl = new AbortController();
       const timer = window.setTimeout(() => ctrl.abort(), 4500);
@@ -159,26 +187,31 @@ export async function pushVenueToCloud(
       if (ownerKey) headers['X-Venue-Owner-Key'] = ownerKey;
       try {
         const tok = localStorage.getItem('navigator_admin_token');
-        if (tok) headers.Authorization = `Bearer ${tok}`;
+        if (tok && tok.includes('.')) headers.Authorization = `Bearer ${tok}`;
       } catch {
         // Ignore
       }
-      const res = await fetch(`${relayBase}/api/cloud-venues/${encodeURIComponent(pkg.slug)}`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(pkg),
-        signal: ctrl.signal,
-      });
-      window.clearTimeout(timer);
-      if (
-        res.ok &&
-        (res.headers.get('content-type') || '').includes('application/json') &&
-        syncedTarget === 'local'
-      ) {
-        syncedTarget = 'api';
+      try {
+        const res = await fetch(`${relayBase}/api/cloud-venues/${encodeURIComponent(pkg.slug)}`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(pkg),
+          signal: ctrl.signal,
+        });
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (res.ok && !ct.includes('application/json')) {
+          markRelayBackendDown(60_000);
+        } else if (res.ok && ct.includes('application/json')) {
+          clearRelayBackendDown();
+          if (syncedTarget === 'local') {
+            syncedTarget = 'api';
+          }
+        }
+      } finally {
+        window.clearTimeout(timer);
       }
     } catch {
-      // Graceful fallback when running pure static
+      markRelayBackendDown();
     }
   }
 
@@ -216,20 +249,27 @@ export async function pullVenueFromCloud(slug: string): Promise<PortableVenuePac
   }
 
   const relayBase = getRelayApiBase();
-  if (relayBase !== null) {
+  if (relayBase !== null && !isRelayBackendDown()) {
     try {
       const ctrl = new AbortController();
-      const timer = window.setTimeout(() => ctrl.abort(), 2800);
-      const res = await fetch(`${relayBase}/api/cloud-venues/${encodeURIComponent(slug)}`, {
-        signal: ctrl.signal,
-      });
-      window.clearTimeout(timer);
-      if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
-        const pkg = (await res.json()) as PortableVenuePackage;
-        if (pkg?.slug) return pkg;
+      const timer = window.setTimeout(() => ctrl.abort(), 1800);
+      try {
+        const res = await fetch(`${relayBase}/api/cloud-venues/${encodeURIComponent(slug)}`, {
+          signal: ctrl.signal,
+        });
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (res.ok && !ct.includes('application/json')) {
+          markRelayBackendDown(60_000);
+        } else if (res.ok && ct.includes('application/json')) {
+          clearRelayBackendDown();
+          const pkg = (await res.json()) as PortableVenuePackage;
+          if (pkg?.slug) return pkg;
+        }
+      } finally {
+        window.clearTimeout(timer);
       }
     } catch {
-      // Offline or not found
+      markRelayBackendDown();
     }
   }
 
@@ -274,25 +314,32 @@ export async function pullCloudVenueList(): Promise<PortableVenuePackage[]> {
   }
 
   const relayBase = getRelayApiBase();
-  if (relayBase !== null) {
+  if (relayBase !== null && !isRelayBackendDown()) {
     try {
       const ctrl = new AbortController();
-      const timer = window.setTimeout(() => ctrl.abort(), 2200);
-      const res = await fetch(`${relayBase}/api/cloud-venues`, { signal: ctrl.signal });
-      window.clearTimeout(timer);
-      if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
-        const list = (await res.json()) as PortableVenuePackage[];
-        if (Array.isArray(list)) {
-          for (const pkg of list) {
-            if (pkg?.slug && !seen.has(pkg.slug)) {
-              seen.add(pkg.slug);
-              results.push(pkg);
+      const timer = window.setTimeout(() => ctrl.abort(), 1800);
+      try {
+        const res = await fetch(`${relayBase}/api/cloud-venues`, { signal: ctrl.signal });
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (res.ok && !ct.includes('application/json')) {
+          markRelayBackendDown(60_000);
+        } else if (res.ok && ct.includes('application/json')) {
+          clearRelayBackendDown();
+          const list = (await res.json()) as PortableVenuePackage[];
+          if (Array.isArray(list)) {
+            for (const pkg of list) {
+              if (pkg?.slug && !seen.has(pkg.slug)) {
+                seen.add(pkg.slug);
+                results.push(pkg);
+              }
             }
           }
         }
+      } finally {
+        window.clearTimeout(timer);
       }
     } catch {
-      // Ignore
+      markRelayBackendDown();
     }
   }
 

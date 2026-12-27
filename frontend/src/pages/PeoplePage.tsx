@@ -6,8 +6,6 @@ import {
   Building2,
   Camera,
   Clock,
-  Loader2,
-  MapPin,
   Navigation,
   Search,
   Users,
@@ -18,6 +16,7 @@ import { StatusChip, VenueTypeBadge } from '../components/StatusChip';
 import { ErrorState } from '../components/ErrorState';
 import { getVenue, getVenueGraph, getVenuePeople } from '../lib/api';
 import { formatLevel, useVisitorLocation } from '../lib/locationStore';
+import { buildVenueAccentStyle } from '../lib/themeStore';
 import type { Graph, Person, PersonStatus, VenueDetail } from '../lib/types';
 
 const STATUS_FILTERS: { key: 'all' | PersonStatus; label: string }[] = [
@@ -179,7 +178,10 @@ export const PeoplePage: React.FC = () => {
         : 'People & Officer Directory';
 
   return (
-    <div className="min-h-[100dvh] w-full max-w-[100vw] overflow-x-clip bg-slate-50 text-slate-900 pb-16">
+    <div
+      style={buildVenueAccentStyle(venue.accent)}
+      className="visitor-surface venue-aurora-backdrop min-h-[100dvh] w-full max-w-[100vw] overflow-x-clip bg-slate-50 text-slate-900 pb-16"
+    >
       {/* Sticky Top Bar */}
       <header className="sticky top-0 z-40 border-b border-white/10 bg-[#070B18] sm:bg-[#070B18]/95 text-white sm:backdrop-blur-xl safe-top-header">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2.5 px-3.5 sm:px-6 lg:px-8 py-3">
@@ -221,18 +223,11 @@ export const PeoplePage: React.FC = () => {
       </header>
 
       {/* Filter Hero */}
-      <div className="bg-[#0B1228] text-white border-b border-white/10 py-8">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 space-y-5">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div>
-              <h2 className="font-display text-2xl sm:text-3xl font-extrabold">
-                {pageHeading}
-              </h2>
-              <p className="mt-1 text-sm text-slate-300">
-                Real-time cabin availability. When a doctor or faculty member temporarily moves to another wing or OT, routing updates automatically.
-              </p>
-            </div>
-          </div>
+      <div className="bg-[#0B1228] text-white border-b border-white/10 py-5 sm:py-7">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 space-y-3.5 sm:space-y-4">
+          <p className="text-xs sm:text-sm text-slate-300">
+            Real-time cabin availability. When a doctor or faculty member temporarily moves to another wing or OT, routing updates automatically.
+          </p>
 
           {/* Search + Status Pills */}
           <div className="flex flex-col md:flex-row gap-3">
@@ -257,13 +252,13 @@ export const PeoplePage: React.FC = () => {
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-nowrap sm:flex-wrap overflow-x-auto no-scrollbar items-center gap-1.5 pb-0.5">
               {STATUS_FILTERS.map((sf) => (
                 <button
                   key={sf.key}
                   type="button"
                   onClick={() => setStatusFilter(sf.key)}
-                  className={`min-h-[40px] whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                  className={`min-h-[40px] shrink-0 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
                     statusFilter === sf.key
                       ? 'bg-gradient-to-r from-cyan-500 to-indigo-600 text-white shadow-sm'
                       : 'bg-white/[0.07] text-slate-300 ring-1 ring-white/10 hover:bg-white/15'
@@ -277,11 +272,11 @@ export const PeoplePage: React.FC = () => {
 
           {/* Department Filter Pills */}
           {departments.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            <div className="flex flex-nowrap sm:flex-wrap overflow-x-auto no-scrollbar items-center gap-1.5 pt-0.5 pb-1">
               <button
                 type="button"
                 onClick={() => setDeptFilter('all')}
-                className={`min-h-[40px] whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-semibold transition ${
+                className={`min-h-[40px] shrink-0 whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-semibold transition ${
                   deptFilter === 'all'
                     ? 'bg-white text-slate-950'
                     : 'bg-white/[0.06] text-slate-300 hover:bg-white/15'
@@ -294,7 +289,7 @@ export const PeoplePage: React.FC = () => {
                   key={dept}
                   type="button"
                   onClick={() => setDeptFilter(dept)}
-                  className={`min-h-[40px] whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-semibold transition ${
+                  className={`min-h-[40px] shrink-0 whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-semibold transition ${
                     deptFilter === dept
                       ? 'bg-white text-slate-950'
                       : 'bg-white/[0.06] text-slate-300 hover:bg-white/15'

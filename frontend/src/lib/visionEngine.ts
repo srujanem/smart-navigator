@@ -7,7 +7,13 @@
  *  5. Optional Progressive Browser WebGPU / WASM Quantized DINOv2 Vision Backbone ($0 Server GPU)
  */
 
-import type { GNode, OCRBox } from './types';
+import type { BlueprintTransform, GNode, OCRBox } from './types';
+import {
+  clearRelayBackendDown,
+  getOrCreateCloudOwnerKey,
+  isRelayBackendDown,
+  markRelayBackendDown,
+} from './cloudSync';
 
 export interface ImageQualityReport {
   passed: boolean;
@@ -22,7 +28,136 @@ export interface ImageQualityReport {
 export interface PixelOcrResult {
   tokens: string[];
   boxes: OCRBox[];
-  method: 'hardware-text-detector' | 'plaque-digit-ocr' | 'filename-hint' | 'none';
+  method: 'rapidocr' | 'hardware-text-detector' | 'plaque-digit-ocr' | 'filename-hint' | 'none';
+}
+
+const FACILITY_ALIASES: Record<string, string[]> = {
+  STAIRS: ['stair', 'stairs', 'staircase', 'stairway', 'steps'],
+  LIFT: ['lift', 'elevator', 'elev'],
+  ENTRANCE: ['entrance', 'entry', 'main gate', 'foyer'],
+  EXIT: ['exit', 'emergency exit', 'fire exit'],
+  WASHROOM: ['washroom', 'toilet', 'restroom', 'wc', 'lavatory', 'bath'],
+  MESS: ['mess', 'canteen', 'cafeteria', 'dining', 'pantry'],
+  WARDEN: ['warden', 'office', 'reception', 'enquiry', 'help desk'],
+  LAB: ['lab', 'laboratory', 'workshop'],
+};
+
+/**
+ * Normalizes messy OCR or floorplan room strings ("Room 101", "R-101", "101", "G-02", "A 204", "Staircase")
+ * into canonical uppercase room codes ("101", "G02", "A204") and facility tags ("STAIRS", "WASHROOM", etc.).
+ */
+export function extractCanonicalRoomCodes(input: string | string[]): string[] {
+  const joined = (Array.isArray(input) ? input.join(' ') : input || '').toUpperCase();
+  if (!joined.trim()) return [];
+  const codes: string[] = [];
+  const add = (c: string) => {
+    if (c && !codes.includes(c)) codes.push(c);
+  };
+
+  // 1. Strip generic prefixes like "ROOM", "RM", "NO", "DOOR" before extracting alphanumeric codes
+  const normalized = joined
+    .replace(/\b(?:ROOM|RM|NO|NUMBER|DOOR|BLOCK|HOSTEL)\b[\s.:#-]*/gi, ' ')
+    .replace(/[^A-Z0-9\s-]/g, ' ');
+
+  // Match prefixed room numbers like "G-01", "A-102", "B204", "F-12" (exclude pure English words)
+  const alphaNumMatches = normalized.matchAll(/\b([A-HJ-Z])\s*-?\s*(\d{1,4}[A-Z]?)\b/g);
+  for (const m of alphaNumMatches) {
+    const prefix = m[1];
+    const digits = m[2];
+    // "R 101" from "R-101" -> store both "R101" and bare "101" so it matches "Room 101"
+    add(`${prefix}${digits}`);
+    if (prefix === 'R' && /^\d{2,4}$/.test(digits)) {
+      add(digits);
+    }
+  }
+
+  // Match standalone 1..4 digit room numbers (excluding 4-digit years 2020..2029 and round mm dims 1500..9900)
+  const bareMatches = normalized.matchAll(/\b(\d{1,4})\b/g);
+  for (const m of bareMatches) {
+    const d = m[1];
+    if (/^202\d$/.test(d)) continue;
+    if (d.length === 4 && /^[1-9]\d00$/.test(d) && Number(d) >= 1500) continue;
+    add(d);
+    // Also add unpadded integer form for "01" <-> "1" matching when >= 1
+    if (d.length === 2 && d.startsWith('0') && d !== '00') {
+      add(String(Number(d)));
+    }
+  }
+
+  // 2. Facility semantic tags
+  const low = joined.toLowerCase();
+  for (const [canon, words] of Object.entries(FACILITY_ALIASES)) {
+    if (words.some((w) => low.includes(w))) {
+      add(`FAC:${canon}`);
+    }
+  }
+
+  return codes;
+}
+
+export function extractPrimaryRoomLabelFromTokens(
+  tokens: string[],
+): { code: string; displayName: string; kind: string; category: string } | null {
+  const codes = extractCanonicalRoomCodes(tokens);
+  const roomCode = codes.find((c) => !c.startsWith('FAC:'));
+  if (roomCode) {
+    return {
+      code: roomCode,
+      displayName: `Room ${roomCode}`,
+      kind: 'room',
+      category: 'rooms',
+    };
+  }
+  const facCode = codes.find((c) => c.startsWith('FAC:'));
+  if (facCode) {
+    const tag = facCode.slice(4);
+    if (tag === 'STAIRS') return { code: facCode, displayName: 'Stairs', kind: 'stairs', category: 'transit' };
+    if (tag === 'LIFT') return { code: facCode, displayName: 'Lift', kind: 'lift', category: 'transit' };
+    if (tag === 'ENTRANCE') return { code: facCode, displayName: 'Main Entrance', kind: 'entrance', category: 'entrance' };
+    if (tag === 'EXIT') return { code: facCode, displayName: 'Emergency Exit', kind: 'exit', category: 'safety' };
+    if (tag === 'WASHROOM') return { code: facCode, displayName: 'Washroom', kind: 'washroom', category: 'facilities' };
+    if (tag === 'MESS') return { code: facCode, displayName: 'Mess / Dining', kind: 'cafeteria', category: 'amenities' };
+    if (tag === 'WARDEN') return { code: facCode, displayName: 'Warden Office', kind: 'reception', category: 'administration' };
+    if (tag === 'LAB') return { code: facCode, displayName: 'Lab', kind: 'room', category: 'labs' };
+  }
+  return null;
+}
+
+export function matchTokensToFloorNode(
+  tokens: string[],
+  floorNodes: GNode[],
+): { node: GNode; matchedCode: string } | null {
+  const queryCodes = extractCanonicalRoomCodes(tokens);
+  if (queryCodes.length === 0 || floorNodes.length === 0) return null;
+
+  const roomQueryCodes = queryCodes.filter((c) => !c.startsWith('FAC:'));
+  const facQueryCodes = queryCodes.filter((c) => c.startsWith('FAC:'));
+
+  // Priority 1: Exact canonical room number match (e.g. "101" === "Room 101", "G02" === "Room G-02")
+  if (roomQueryCodes.length > 0) {
+    for (const qCode of roomQueryCodes) {
+      for (const n of floorNodes) {
+        if (!n.is_place && n.kind === 'corridor') continue;
+        const nodeCodes = extractCanonicalRoomCodes(`${n.name} ${n.keywords || ''}`);
+        if (nodeCodes.includes(qCode)) {
+          return { node: n, matchedCode: qCode };
+        }
+      }
+    }
+  }
+
+  // Priority 2: Facility kind / name match (Stairs, Lift, Entrance, Washroom, Mess, Warden)
+  for (const fCode of facQueryCodes) {
+    const tag = fCode.slice(4);
+    for (const n of floorNodes) {
+      const nodeCodes = extractCanonicalRoomCodes(`${n.name} ${n.kind} ${n.keywords || ''}`);
+      if (nodeCodes.includes(fCode)) {
+        return { node: n, matchedCode: tag };
+      }
+    }
+  }
+
+  return null;
 }
 
 // Canonical 7x9 bitmap stroke templates for clean sans-serif corridor doorplate digits 0..9
@@ -162,9 +297,11 @@ function decodeViaImgTag(
 ): Promise<{ el: CanvasImageSource; width: number; height: number; cleanup: () => void } | null> {
   return new Promise((resolve) => {
     const img = new Image();
-    img.crossOrigin = 'anonymous';
     const ownedBlobUrl = typeof source === 'string' ? null : URL.createObjectURL(source);
     const targetSrc = ownedBlobUrl ?? (source as string);
+    if (!targetSrc.startsWith('data:') && !targetSrc.startsWith('blob:')) {
+      img.crossOrigin = 'anonymous';
+    }
     img.onload = () => {
       resolve({
         el: img,
@@ -423,7 +560,9 @@ function extractCleanTokensFromText(raw: string): string[] {
 function detectPlaqueDigitsFromCanvas(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
+  opts?: { fullSheet?: boolean },
 ): { tokens: string[]; boxes: OCRBox[] } {
+  const fullSheet = Boolean(opts?.fullSheet);
   const w = canvas.width;
   const h = canvas.height;
   const rgba = ctx.getImageData(0, 0, w, h).data;
@@ -457,14 +596,15 @@ function detectPlaqueDigitsFromCanvas(
     return sum / area;
   };
 
-  // Focus on upper/middle 78% of frame where doorplates & hanging signs appear
-  const maxScanY = Math.floor(h * 0.78);
+  // Focus on upper/middle 78% of frame where doorplates & hanging signs appear (or 100% for architectural floorplans)
+  const maxScanY = fullSheet ? h - 4 : Math.floor(h * 0.78);
   const visited = new Uint8Array(w * h);
   const binDark = new Uint8Array(w * h);
+  const darkDelta = fullSheet ? 18 : 22;
   for (let y = 4; y < maxScanY; y++) {
     for (let x = 4; x < w - 4; x++) {
       const mean = getBoxMean(x - 10, y - 10, x + 11, y + 11);
-      if (gray[y * w + x] < mean - 22) {
+      if (gray[y * w + x] < mean - darkDelta) {
         binDark[y * w + x] = 1;
       }
     }
@@ -535,7 +675,8 @@ function detectPlaqueDigitsFromCanvas(
       const bh = maxY - minY + 1;
       const aspect = bw / Math.max(1, bh);
       const fillRatio = count / Math.max(1, bw * bh);
-      if (bh < 12 || bh > 92 || bw < 4 || bw > 68) continue;
+      const minH = fullSheet ? 8 : 12;
+      if (bh < minH || bh > 92 || bw < 3 || bw > 68) continue;
       if (aspect < 0.22 || aspect > 0.95) continue;
       if (fillRatio < 0.18 || fillRatio > 0.78) continue;
 
@@ -569,12 +710,13 @@ function detectPlaqueDigitsFromCanvas(
         }
       }
 
-      if (bestScore >= 0.74 && bestDigit) {
+      const maxBlobs = fullSheet ? 260 : 60;
+      if (bestScore >= (fullSheet ? 0.72 : 0.74) && bestDigit) {
         blobs.push({ minX, minY, maxX, maxY, digit: bestDigit, conf: bestScore });
       }
-      if (blobs.length >= 60) break;
+      if (blobs.length >= maxBlobs) break;
     }
-    if (blobs.length >= 60) break;
+    if (blobs.length >= (fullSheet ? 260 : 60)) break;
   }
 
   // Group horizontally aligned adjacent digits into 3-digit room numbers (e.g. 101..999)
@@ -603,11 +745,16 @@ function detectPlaqueDigitsFromCanvas(
       }
     }
 
-    if (chain.length === 3) {
+    const validChainLen = fullSheet
+      ? chain.length >= 2 && chain.length <= 4
+      : chain.length >= 2 && chain.length <= 4;
+    if (validChainLen) {
       const str = chain.map((c) => c.digit).join('');
       const avgConf = chain.reduce((a, c) => a + c.conf, 0) / chain.length;
-      if (/^[1-9]\d{2}$/.test(str) && avgConf >= 0.78 && !tokens.includes(str)) {
-        tokens.push(str);
+      const isRoomNum = /^[0-9]\d{1,3}$/.test(str) && !/^202\d$/.test(str);
+      const minAvgConf = fullSheet ? 0.74 : 0.76;
+      if (isRoomNum && avgConf >= minAvgConf && (fullSheet || !tokens.includes(str))) {
+        if (!tokens.includes(str)) tokens.push(str);
         const bx0 = chain[0].minX;
         const by0 = Math.min(...chain.map((c) => c.minY));
         const bx1 = chain[chain.length - 1].maxX;
@@ -624,7 +771,8 @@ function detectPlaqueDigitsFromCanvas(
     }
   }
 
-  return { tokens: tokens.slice(0, 4), boxes: boxes.slice(0, 4) };
+  const maxOut = fullSheet ? 60 : 4;
+  return { tokens: tokens.slice(0, maxOut), boxes: boxes.slice(0, maxOut) };
 }
 
 export async function extractSignboardTextFromImage(
@@ -663,6 +811,78 @@ export async function extractSignboardTextFromImage(
   }
 
   try {
+    // Tier 0: High-Accuracy Backend RapidOCR PP-OCRv4 Signboard & Doorplate Reader (/api/ocr/read-sign)
+    const apiBase = (
+      ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_URL || '').trim()
+    ).replace(/\/+$/, '');
+    const canTryBackend =
+      !isRelayBackendDown() &&
+      (apiBase.length > 0 ||
+        (typeof window !== 'undefined' &&
+          (window.location.hostname === 'localhost' ||
+            window.location.hostname === '127.0.0.1')));
+
+    if (canTryBackend) {
+      try {
+        const sendScale = Math.min(1, 1080 / Math.max(decoded.width, decoded.height, 1));
+        const sw = Math.max(64, Math.round(decoded.width * sendScale));
+        const sh = Math.max(48, Math.round(decoded.height * sendScale));
+        const sendCanvas = document.createElement('canvas');
+        sendCanvas.width = sw;
+        sendCanvas.height = sh;
+        const sendCtx = sendCanvas.getContext('2d');
+        if (sendCtx) {
+          sendCtx.drawImage(decoded.el, 0, 0, sw, sh);
+          const blob = await new Promise<Blob | null>((r) =>
+            sendCanvas.toBlob(r, 'image/jpeg', 0.88),
+          );
+          if (blob) {
+            const fd = new FormData();
+            fd.append('file', blob, 'sign.jpg');
+            const ctrl = new AbortController();
+            const timer = window.setTimeout(() => ctrl.abort(), 5000);
+            try {
+              const resp = await fetch(`${apiBase}/api/ocr/read-sign`, {
+                method: 'POST',
+                body: fd,
+                signal: ctrl.signal,
+              });
+              const ct = (resp.headers.get('content-type') || '').toLowerCase();
+              if (resp.ok && ct.includes('application/json')) {
+                clearRelayBackendDown();
+                const data = (await resp.json()) as {
+                  ok?: boolean;
+                  tokens?: string[];
+                  boxes?: OCRBox[];
+                };
+                const rawToks = Array.isArray(data.tokens) ? data.tokens : [];
+                const mergedToks: string[] = [];
+                for (const t of [...rawToks, ...filenameTokens]) {
+                  const clean = t.trim();
+                  if (clean && !mergedToks.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+                    mergedToks.push(clean);
+                  }
+                }
+                if (mergedToks.length > 0 || (Array.isArray(data.boxes) && data.boxes.length > 0)) {
+                  return {
+                    tokens: mergedToks.slice(0, 10),
+                    boxes: Array.isArray(data.boxes) ? data.boxes.slice(0, 8) : [],
+                    method: 'rapidocr',
+                  };
+                }
+              } else if (resp.ok && !ct.includes('application/json')) {
+                markRelayBackendDown(60_000);
+              }
+            } finally {
+              window.clearTimeout(timer);
+            }
+          }
+        }
+      } catch {
+        markRelayBackendDown();
+      }
+    }
+
     // Tier 1: Native Hardware TextDetector API (Android Chrome / Edge / macOS)
     const TD = (
       window as unknown as {
@@ -714,7 +934,7 @@ export async function extractSignboardTextFromImage(
     }
 
     // Tier 2: Universal On-Device Adaptive Plaque Digit Recognizer
-    const scale = Math.min(1, 480 / Math.max(decoded.width, decoded.height, 1));
+    const scale = Math.min(1, 760 / Math.max(decoded.width, decoded.height, 1));
     const cw = Math.max(64, Math.round(decoded.width * scale));
     const ch = Math.max(48, Math.round(decoded.height * scale));
     const canvas = document.createElement('canvas');
@@ -1098,4 +1318,444 @@ export function resolveRoomFromQrPayload(
   if (byName) return { node: byName };
 
   return null;
+}
+
+// ============================================================================
+// 6. ARCHITECTURAL FLOORPLAN AUTO-ROOM OCR SCANNER + BLUEPRINT PROJECTION
+// ============================================================================
+
+export interface BlueprintDetectedLabel {
+  id: string;
+  nx: number;
+  ny: number;
+  w: number;
+  h: number;
+  x: number;
+  y: number;
+  raw_text: string;
+  name: string;
+  kind: string;
+  category: string;
+  is_place: boolean;
+  confidence: number;
+}
+
+export interface BlueprintScanResult {
+  labels: BlueprintDetectedLabel[];
+  engine: string;
+  imageWidth: number;
+  imageHeight: number;
+}
+
+export function classifyBlueprintLabel(text: string): {
+  kind: string;
+  category: string;
+  is_place: boolean;
+} {
+  const low = text.toLowerCase().trim();
+  if (/(lift|elev|elevator)/.test(low)) return { kind: 'lift', category: 'transit', is_place: true };
+  if (/(stair|steps|staircase|stairwell|up\/dn)/.test(low)) {
+    return { kind: 'stairs', category: 'transit', is_place: true };
+  }
+  if (/(wc|w\.c|washroom|toilet|restroom|lavatory|gents|ladies|bath)/.test(low)) {
+    return { kind: 'washroom', category: 'amenities', is_place: true };
+  }
+  if (/(emergency|trauma|casualty|\ber\b|icu|triage)/.test(low)) {
+    return { kind: 'emergency', category: 'emergency', is_place: true };
+  }
+  if (/(fire exit|evacuation|\bexit\b)/.test(low)) {
+    return { kind: 'exit', category: 'safety', is_place: true };
+  }
+  if (/(entrance|entry|main gate|foyer|porch)/.test(low)) {
+    return { kind: 'entrance', category: 'entrance', is_place: true };
+  }
+  if (/(reception|help desk|enquiry|inquiry|info|registration|front desk)/.test(low)) {
+    return { kind: 'reception', category: 'administration', is_place: true };
+  }
+  if (/(pharmacy|chemist|dispensary|medical store)/.test(low)) {
+    return { kind: 'pharmacy', category: 'pharmacy', is_place: true };
+  }
+  if (/(cafe|cafeteria|canteen|dining|mess|pantry|kitchen|food)/.test(low)) {
+    return { kind: 'cafeteria', category: 'amenities', is_place: true };
+  }
+  if (/(corridor|hallway|passage|walkway|lobby|atrium|veranda|balcony)/.test(low)) {
+    return { kind: 'corridor', category: 'transit', is_place: false };
+  }
+  if (/(lab|workshop|studio|library|auditorium|seminar)/.test(low)) {
+    return { kind: 'room', category: 'labs', is_place: true };
+  }
+  return { kind: 'room', category: 'rooms', is_place: true };
+}
+
+function isBlueprintNoiseClient(text: string): boolean {
+  const t = text.trim();
+  if (t.length < 2) return true;
+  if (/^[^A-Za-z0-9]+$/.test(t)) return true;
+  if (/^(scale\s*)?\d+\s*:\s*\d+$/i.test(t)) return true;
+  if (/^\d+(\.\d+)?\s*(mm|cm|m|ft|in|sq\.?ft|sqm|'|")$/i.test(t)) return true;
+  if (/^\d+(\.\d+)?\s*['"]?\s*[x×]\s*\d+(\.\d+)?\s*['"]?$/i.test(t)) return true;
+  if (
+    /^(n|s|e|w|ne|nw|se|sw|dn|up|typ|nts|dwg|rev|date|sheet|floor\s*plan|ground\s*floor|first\s*floor|second\s*floor|legend|notes?)$/i.test(
+      t,
+    )
+  ) {
+    return true;
+  }
+  if (/^[1-9]\d00$/.test(t) && Number(t) >= 1500) return true;
+  return false;
+}
+
+function formatBlueprintLabelName(raw: string): string {
+  const clean = raw.replace(/\s+/g, ' ').trim();
+  if (/^([A-Za-z]-?)?\d{2,4}[A-Za-z]?$/.test(clean)) {
+    return `Room ${clean.toUpperCase()}`;
+  }
+  return clean
+    .split(' ')
+    .map((w) => (w === w.toUpperCase() && w.length <= 4 ? w : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()))
+    .join(' ')
+    .slice(0, 38);
+}
+
+/**
+ * Projects a normalized blueprint point (nx, ny in 0..1) into exact world floorplan meters (x, y),
+ * mirroring the SVG <image> fitMode, scale, offset, and rotation rendered by FloorPlan2D.tsx.
+ */
+export function projectBlueprintPointToWorld(
+  nx: number,
+  ny: number,
+  imageWidth: number,
+  imageHeight: number,
+  building: { x: number; y: number; w: number; d: number },
+  transform?: BlueprintTransform | null,
+): { x: number; y: number } {
+  const bw = Math.max(20, building.w);
+  const bd = Math.max(16, building.d);
+  const bpScale = transform?.scale ?? 1;
+  const bpOffX = transform?.offsetX ?? 0;
+  const bpOffY = transform?.offsetY ?? 0;
+  const bpRot = transform?.rotationDeg ?? 0;
+  const fitMode = transform?.fitMode ?? 'contain';
+
+  const imgW = bw * bpScale;
+  const imgH = bd * bpScale;
+  const imgX = building.x + (bw - imgW) / 2 + bpOffX;
+  const imgY = building.y + (bd - imgH) / 2 + bpOffY;
+  const imgCx = imgX + imgW / 2;
+  const imgCy = imgY + imgH / 2;
+
+  const natW = Math.max(1, imageWidth);
+  const natH = Math.max(1, imageHeight);
+
+  let rx = imgX;
+  let ry = imgY;
+  let rw = imgW;
+  let rh = imgH;
+
+  if (fitMode === 'contain') {
+    const s = Math.min(imgW / natW, imgH / natH);
+    rw = natW * s;
+    rh = natH * s;
+    rx = imgX + (imgW - rw) / 2;
+    ry = imgY + (imgH - rh) / 2;
+  } else if (fitMode === 'cover') {
+    const s = Math.max(imgW / natW, imgH / natH);
+    rw = natW * s;
+    rh = natH * s;
+    rx = imgX + (imgW - rw) / 2;
+    ry = imgY + (imgH - rh) / 2;
+  }
+
+  let wx = rx + nx * rw;
+  let wy = ry + ny * rh;
+
+  if (bpRot !== 0) {
+    const rad = (bpRot * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const dx = wx - imgCx;
+    const dy = wy - imgCy;
+    wx = imgCx + dx * cos - dy * sin;
+    wy = imgCy + dx * sin + dy * cos;
+  }
+
+  return {
+    x: Math.round(wx * 10) / 10,
+    y: Math.round(wy * 10) / 10,
+  };
+}
+
+export async function detectBlueprintRoomLabels(
+  source: File | string,
+  building: { x: number; y: number; w: number; d: number },
+  transform?: BlueprintTransform | null,
+): Promise<BlueprintScanResult> {
+  let imageWidth = 1000;
+  let imageHeight = 700;
+
+  // Decode image dimensions up front so projection is accurate even if backend omits size
+  const decoded = await decodeFileToElement(source);
+  if (decoded) {
+    imageWidth = decoded.width;
+    imageHeight = decoded.height;
+  }
+
+  const projectItems = (
+    rawList: {
+      nx: number;
+      ny: number;
+      w: number;
+      h: number;
+      raw_text: string;
+      name: string;
+      kind: string;
+      category: string;
+      is_place: boolean;
+      confidence: number;
+    }[],
+    wPx: number,
+    hPx: number,
+  ): BlueprintDetectedLabel[] =>
+    rawList.map((item, idx) => {
+      const world = projectBlueprintPointToWorld(
+        item.nx,
+        item.ny,
+        wPx,
+        hPx,
+        building,
+        transform,
+      );
+      return {
+        id: `bp-lbl-${idx}-${Math.round(item.nx * 1000)}-${Math.round(item.ny * 1000)}`,
+        ...item,
+        x: world.x,
+        y: world.y,
+      };
+    });
+
+  // Tier 1: High-accuracy Backend RapidOCR PP-OCRv4 Scanner (/api/blueprint/detect-rooms)
+  try {
+    const apiBase = (
+      ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_URL || '').trim()
+    ).replace(/\/+$/, '');
+    const tok =
+      typeof window !== 'undefined'
+        ? localStorage.getItem('navigator_admin_token') || ''
+        : '';
+    const ownerKey = getOrCreateCloudOwnerKey();
+    const canTryBackend =
+      !isRelayBackendDown() &&
+      (apiBase.length > 0 ||
+        (typeof window !== 'undefined' &&
+          (window.location.hostname === 'localhost' ||
+            window.location.hostname === '127.0.0.1')));
+
+    if (canTryBackend) {
+      let uploadBlob: Blob | null = null;
+      if (typeof source !== 'string') {
+        uploadBlob = source;
+      } else {
+        const res = await fetch(source);
+        if (res.ok) uploadBlob = await res.blob();
+      }
+      if (uploadBlob) {
+        const fd = new FormData();
+        fd.append(
+          'file',
+          uploadBlob,
+          typeof source !== 'string' ? source.name || 'floorplan.png' : 'floorplan.png',
+        );
+        const headers: Record<string, string> = {
+          'X-Venue-Owner-Key': ownerKey,
+        };
+        if (tok.includes('.')) {
+          headers.Authorization = `Bearer ${tok}`;
+        }
+        const ctrl = new AbortController();
+        const timer = window.setTimeout(() => ctrl.abort(), 18000);
+        try {
+          const resp = await fetch(`${apiBase}/api/blueprint/detect-rooms`, {
+            method: 'POST',
+            headers,
+            body: fd,
+            signal: ctrl.signal,
+          });
+          const ct = (resp.headers.get('content-type') || '').toLowerCase();
+          if (resp.ok && ct.includes('application/json')) {
+            clearRelayBackendDown();
+            const data = (await resp.json()) as {
+              engine?: string;
+              width?: number;
+              height?: number;
+              labels?: {
+                nx: number;
+                ny: number;
+                w: number;
+                h: number;
+                raw_text: string;
+                name: string;
+                kind: string;
+                category: string;
+                is_place: boolean;
+                confidence: number;
+              }[];
+            };
+            const bwPx = data.width || imageWidth;
+            const bhPx = data.height || imageHeight;
+            if (Array.isArray(data.labels) && data.labels.length > 0) {
+              decoded?.cleanup();
+              return {
+                labels: projectItems(data.labels, bwPx, bhPx),
+                engine: data.engine || 'rapidocr',
+                imageWidth: bwPx,
+                imageHeight: bhPx,
+              };
+            }
+          } else if (resp.ok && !ct.includes('application/json')) {
+            markRelayBackendDown(60_000);
+          }
+        } finally {
+          window.clearTimeout(timer);
+        }
+      }
+    }
+  } catch {
+    markRelayBackendDown();
+  }
+
+  if (!decoded) {
+    return { labels: [], engine: 'none', imageWidth, imageHeight };
+  }
+
+  try {
+    const foundRaw: {
+      nx: number;
+      ny: number;
+      w: number;
+      h: number;
+      raw_text: string;
+      confidence: number;
+    }[] = [];
+
+    const addCandidate = (
+      rawText: string,
+      nx: number,
+      ny: number,
+      w: number,
+      h: number,
+      confidence: number,
+    ) => {
+      const cleaned = rawText.replace(/\s+/g, ' ').trim();
+      if (!cleaned || isBlueprintNoiseClient(cleaned)) return;
+      for (const ex of foundRaw) {
+        const dist = Math.hypot(nx - ex.nx, ny - ex.ny);
+        if (dist < 0.032) {
+          if (cleaned.length > ex.raw_text.length) {
+            ex.raw_text = cleaned;
+            ex.confidence = Math.max(ex.confidence, confidence);
+          }
+          return;
+        }
+      }
+      foundRaw.push({
+        nx: Math.max(0.01, Math.min(0.99, nx)),
+        ny: Math.max(0.01, Math.min(0.99, ny)),
+        w: Math.max(0.02, Math.min(0.5, w)),
+        h: Math.max(0.015, Math.min(0.3, h)),
+        raw_text: cleaned,
+        confidence,
+      });
+    };
+
+    // Tier 2A: Native Hardware TextDetector API across full sheet + 2x2 tiles
+    const TD = (
+      window as unknown as {
+        TextDetector?: new () => {
+          detect: (
+            img: CanvasImageSource,
+          ) => Promise<
+            {
+              rawValue: string;
+              boundingBox?: { x: number; y: number; width: number; height: number };
+            }[]
+          >;
+        };
+      }
+    ).TextDetector;
+
+    let engineName = 'browser-digit-ocr';
+    if (typeof TD === 'function') {
+      try {
+        const detector = new TD();
+        const blocks = await detector.detect(decoded.el);
+        for (const blk of blocks) {
+          if (!blk.rawValue?.trim() || !blk.boundingBox) continue;
+          const bx = blk.boundingBox;
+          addCandidate(
+            blk.rawValue,
+            (bx.x + bx.width * 0.5) / Math.max(1, decoded.width),
+            (bx.y + bx.height * 0.5) / Math.max(1, decoded.height),
+            bx.width / Math.max(1, decoded.width),
+            bx.height / Math.max(1, decoded.height),
+            0.9,
+          );
+        }
+        if (foundRaw.length > 0) engineName = 'hardware-text-detector';
+      } catch {
+        // Fall back to canvas adaptive digit scanner
+      }
+    }
+
+    // Tier 2B: Full-sheet adaptive connected-component room-number scanner (works in every browser offline)
+    if (foundRaw.length === 0) {
+      const targetMax = 1000;
+      const sc = Math.min(1.5, targetMax / Math.max(decoded.width, decoded.height, 1));
+      const cw = Math.max(120, Math.round(decoded.width * sc));
+      const ch = Math.max(96, Math.round(decoded.height * sc));
+      const canvas = document.createElement('canvas');
+      canvas.width = cw;
+      canvas.height = ch;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (ctx) {
+        ctx.drawImage(decoded.el, 0, 0, cw, ch);
+        const digitScan = detectPlaqueDigitsFromCanvas(canvas, ctx, { fullSheet: true });
+        for (const box of digitScan.boxes) {
+          addCandidate(
+            box.text,
+            box.x + box.w * 0.5,
+            box.y + box.h * 0.5,
+            box.w,
+            box.h,
+            box.confidence,
+          );
+        }
+      }
+    }
+
+    const formatted = foundRaw.slice(0, 80).map((f) => {
+      const name = formatBlueprintLabelName(f.raw_text);
+      const cls = classifyBlueprintLabel(name);
+      return {
+        nx: Math.round(f.nx * 10000) / 10000,
+        ny: Math.round(f.ny * 10000) / 10000,
+        w: Math.round(f.w * 10000) / 10000,
+        h: Math.round(f.h * 10000) / 10000,
+        raw_text: f.raw_text,
+        name,
+        kind: cls.kind,
+        category: cls.category,
+        is_place: cls.is_place,
+        confidence: Math.round(f.confidence * 1000) / 1000,
+      };
+    });
+
+    return {
+      labels: projectItems(formatted, imageWidth, imageHeight),
+      engine: formatted.length > 0 ? engineName : 'none',
+      imageWidth,
+      imageHeight,
+    };
+  } finally {
+    decoded.cleanup();
+  }
 }

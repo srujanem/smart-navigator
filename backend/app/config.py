@@ -52,6 +52,7 @@ TOKEN_TTL_HOURS = 24 * 7
 ADMIN_EMAIL = os.getenv("NAV_ADMIN_EMAIL", "admin@navigator.dev")
 ADMIN_PASSWORD = _load_or_create_secret(".admin_password", "NAV_ADMIN_PASSWORD", nbytes=16)
 DEBUG_DOCS = os.getenv("NAV_DEBUG_DOCS", "0") == "1"
+SEED_DEMO_VENUES = os.getenv("NAV_SEED_DEMO", "0") == "1"
 
 _DEFAULT_ORIGINS = "https://smart-navigator-vert.vercel.app,http://localhost:5173,http://127.0.0.1:5173"
 CORS_ORIGINS = [o.strip() for o in os.getenv("NAV_CORS", _DEFAULT_ORIGINS).split(",") if o.strip()]

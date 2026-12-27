@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
-import { Compass, Eye, Layers, Lock, Menu, Sparkles, UserCheck, X } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Compass, Eye, Layers, Lock, Menu, Moon, Sparkles, Sun, UserCheck, X } from 'lucide-react';
 import { getAdminToken, getAdminUser } from '../lib/api';
 import { useSeniorMode } from '../lib/locationStore';
+import { useVisualTheme } from '../lib/themeStore';
 
 interface NavbarProps {
   variant?: 'dark' | 'light';
@@ -10,8 +11,8 @@ interface NavbarProps {
 
 export const Navbar: React.FC<NavbarProps> = ({ variant = 'dark' }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
-  const location = useLocation();
-  const isDark = variant === 'dark';
+  const { isCyber, toggleTheme } = useVisualTheme();
+  const isDark = variant === 'dark' || isCyber;
   const { seniorMode, toggleSeniorMode } = useSeniorMode();
   const token = getAdminToken();
   const studioUser = token ? getAdminUser() : null;
@@ -62,20 +63,6 @@ export const Navbar: React.FC<NavbarProps> = ({ variant = 'dark' }) => {
 
         {/* Desktop Nav */}
         <nav className="hidden lg:flex items-center gap-0.5 xl:gap-1">
-          <Link
-            to="/venues"
-            className={`whitespace-nowrap rounded-lg px-2.5 xl:px-3.5 py-2 text-[13px] xl:text-sm font-medium transition ${
-              location.pathname.startsWith('/venues')
-                ? isDark
-                  ? 'bg-white/10 text-white'
-                  : 'bg-slate-100 text-slate-900'
-                : isDark
-                  ? 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-            }`}
-          >
-            Live Venues
-          </Link>
           <a
             href="/#how-it-works"
             className={`whitespace-nowrap rounded-lg px-2.5 xl:px-3.5 py-2 text-[13px] xl:text-sm font-medium transition ${
@@ -111,6 +98,22 @@ export const Navbar: React.FC<NavbarProps> = ({ variant = 'dark' }) => {
 
         {/* Actions */}
         <div className="hidden lg:flex items-center gap-1.5 xl:gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={toggleTheme}
+            title={isCyber ? 'Switch to Daylight Glass Theme' : 'Switch to Midnight Cyber Glass Theme'}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-bold whitespace-nowrap transition ${
+              isCyber
+                ? 'bg-cyan-500/20 text-cyan-200 ring-1 ring-cyan-400/40 hover:bg-cyan-500/30'
+                : isDark
+                  ? 'bg-white/[0.07] text-slate-300 ring-1 ring-white/15 hover:bg-white/[0.12]'
+                  : 'bg-slate-100 text-slate-700 ring-1 ring-slate-200 hover:bg-slate-200/70'
+            }`}
+          >
+            {isCyber ? <Sun className="h-3.5 w-3.5 text-amber-300" /> : <Moon className="h-3.5 w-3.5 text-cyan-400" />}
+            <span>{isCyber ? 'Daylight' : 'Cyber'}</span>
+          </button>
+
           <button
             type="button"
             onClick={toggleSeniorMode}
@@ -158,7 +161,22 @@ export const Navbar: React.FC<NavbarProps> = ({ variant = 'dark' }) => {
         </div>
 
         {/* Mobile / Tablet Menu Toggle */}
-        <div className="flex items-center gap-2 lg:hidden">
+        <div className="flex items-center gap-1.5 lg:hidden">
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className={`inline-flex h-10 w-10 items-center justify-center rounded-xl transition ${
+              isCyber
+                ? 'bg-cyan-500/20 text-amber-300 ring-1 ring-cyan-400/40'
+                : isDark
+                  ? 'bg-white/10 text-cyan-300'
+                  : 'bg-slate-100 text-slate-700'
+            }`}
+            title={isCyber ? 'Switch to Daylight Theme' : 'Switch to Midnight Cyber Theme'}
+            aria-label="Toggle visual theme"
+          >
+            {isCyber ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          </button>
           <button
             type="button"
             onClick={toggleSeniorMode}
@@ -216,20 +234,13 @@ export const Navbar: React.FC<NavbarProps> = ({ variant = 'dark' }) => {
           >
             How It Works
           </a>
-          <div className="pt-2 grid grid-cols-2 gap-2">
+          <div className="pt-2">
             <Link
               to={studioUser ? '/admin/profile' : '/admin/login?mode=register'}
               onClick={() => setMobileOpen(false)}
-              className="flex min-h-[44px] items-center justify-center text-center rounded-xl px-3 py-2.5 text-xs font-bold ring-1 ring-slate-400/35"
+              className="flex min-h-[44px] w-full items-center justify-center text-center rounded-xl px-3 py-2.5 text-xs font-bold ring-1 ring-slate-400/35"
             >
-              {studioUser ? `${studioUser.name} (Studio)` : 'Studio Login'}
-            </Link>
-            <Link
-              to="/venues"
-              onClick={() => setMobileOpen(false)}
-              className="flex min-h-[44px] items-center justify-center text-center rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-3 py-2.5 text-xs font-extrabold text-white"
-            >
-              Explore Venues
+              {studioUser ? `${studioUser.name} (Studio)` : 'Studio Login / Create Map'}
             </Link>
           </div>
         </div>

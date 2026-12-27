@@ -3,6 +3,7 @@ import type {
   AdminUser,
   AuthResponse,
   AutoMapDatasetResponse,
+  BlueprintTransform,
   Building,
   Closure,
   CreateEdgePayload,
@@ -22,6 +23,7 @@ import type {
   RouteProfile,
   SampleQuery,
   SearchResponse,
+  UpdateEdgePayload,
   UpdateNodePayload,
   UpdatePersonPayload,
   UploaderProfileResponse,
@@ -48,6 +50,12 @@ import {
   loadBundledOfflineSnapshot,
 } from './offlineRouter';
 import {
+  clearRelayBackendDown,
+  isRelayBackendDown,
+  markRelayBackendDown,
+} from './cloudSync';
+import {
+  computeRenumberedRoomName,
   downloadUpdatedStaticBundle,
   exportPortableVenuePackage,
   hydrateCloudVenueDirectory,
@@ -57,11 +65,13 @@ import {
   syncVenueToCloudNow,
   vaultAutoConnectGraph,
   vaultAutoMapPhotos,
+  vaultAutoPlotBlueprintRooms,
   vaultBulkCreateRoomsFromPhotos,
   vaultCalibrateVenueScale,
   vaultChangePassword,
   vaultCleanVenueData,
   vaultConfirmLocalization,
+  vaultCopyFloor,
   vaultCreateBuilding,
   vaultCreateClosure,
   vaultCreateEdge,
@@ -89,9 +99,13 @@ import {
   vaultRecordRouteTelemetry,
   vaultRecordSearchTelemetry,
   vaultRegisterUser,
+  vaultRemoveBlueprint,
+  vaultReplacePhotoFile,
   vaultRevokeSessions,
   vaultRotatePhoto90,
+  vaultUpdateBlueprintTransform,
   vaultUpdateBuilding,
+  vaultUpdateEdge,
   vaultUpdateEdgeDistance,
   vaultUpdateNode,
   vaultUpdatePerson,
@@ -101,28 +115,44 @@ import {
   vaultUploadBlueprint,
   vaultUploadPhotosToNode,
   vaultUploadVenueCover,
+  type CopyFloorOptions,
+  type CopyFloorResult,
   type CorridorWalkReport,
+  type FloorRenumberMode,
   type VenuePublishStatus,
 } from './adminVault';
 import {
   analyzeImageQualityGate,
   applySmartHdrRescue,
+  detectBlueprintRoomLabels,
   isWebGpuSupported,
   warmupProgressiveWebGpuModel,
+  type BlueprintDetectedLabel,
+  type BlueprintScanResult,
   type ImageQualityReport,
 } from './visionEngine';
 
 export {
   analyzeImageQualityGate,
   applySmartHdrRescue,
+  computeRenumberedRoomName,
+  detectBlueprintRoomLabels,
   downloadUpdatedStaticBundle,
   isWebGpuSupported,
   syncVenueToCloudNow,
+  vaultAutoPlotBlueprintRooms as autoPlotBlueprintRooms,
+  vaultCopyFloor as copyAdminFloor,
   vaultGetPublishStatus as getVenuePublishStatus,
   vaultMapCorridorWalkVideo as mapCorridorWalkVideo,
   vaultPublishVenue as publishAdminVenue,
+  vaultReplacePhotoFile as replaceAdminPhotoFile,
   warmupProgressiveWebGpuModel,
+  type BlueprintDetectedLabel,
+  type BlueprintScanResult,
+  type CopyFloorOptions,
+  type CopyFloorResult,
   type CorridorWalkReport,
+  type FloorRenumberMode,
   type ImageQualityReport,
   type VenuePublishStatus,
 };
@@ -190,8 +220,6 @@ function hasConfiguredBackendServer(): boolean {
   return false;
 }
 
-let apiServerDownUntil = 0;
-
 function isOfflineFallbackError(err: unknown): boolean {
   return err instanceof ApiError && (err.status === 0 || err.status === 404 || err.status === 405 || err.status >= 502);
 }
@@ -215,12 +243,7 @@ export function mediaUrl(url: string | null | undefined): string {
     return url;
   }
   const normalized = `${url.startsWith('/') ? '' : '/'}${url}`;
-  // Static media bundled inside frontend/public/media/... is served directly from same-origin CDN with zero database/server call
-  if (
-    !API_BASE ||
-    (normalized.startsWith('/media/venues/') && !normalized.includes('/queries/')) ||
-    Date.now() < apiServerDownUntil
-  ) {
+  if (!API_BASE || isRelayBackendDown()) {
     return normalized;
   }
   return `${API_BASE}${normalized}`;
@@ -245,7 +268,7 @@ async function request<T>(
       options.method === 'GET' ||
       path.endsWith('/route') ||
       path.includes('/route/'));
-  if (canFastFallback && Date.now() < apiServerDownUntil) {
+  if (canFastFallback && isRelayBackendDown()) {
     throw new ApiError(
       'Unable to reach Navigator API server. Check connection or use cached offline mode.',
       0,
@@ -274,7 +297,7 @@ async function request<T>(
       signal: options.signal ?? controller?.signal,
     });
   } catch {
-    apiServerDownUntil = Date.now() + 45_000;
+    markRelayBackendDown();
     throw new ApiError(
       'Unable to reach Navigator API server. Check connection or use cached offline mode.',
       0,
@@ -286,14 +309,14 @@ async function request<T>(
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
   // Detect static SPA hosts returning index.html for /api/* routes
   if (res.ok && res.status !== 204 && !contentType.includes('application/json')) {
-    apiServerDownUntil = Date.now() + 60_000;
+    markRelayBackendDown(60_000);
     throw new ApiError('Static host HTML fallback detected.', 0);
   }
 
   if (res.status >= 502) {
-    apiServerDownUntil = Date.now() + 45_000;
+    markRelayBackendDown();
   } else {
-    apiServerDownUntil = 0;
+    clearRelayBackendDown();
   }
 
   if (res.status === 401 && auth) {
@@ -440,13 +463,6 @@ function isLikelyImageFile(file: File): boolean {
   return (
     file.type.startsWith('image/') ||
     /\.(jpe?g|png|webp|heic|heif|avif|bmp|gif)$/i.test(file.name)
-  );
-}
-
-function isLikelyVideoFile(file: File): boolean {
-  return (
-    file.type.startsWith('video/') ||
-    /\.(mp4|webm|mov|mkv|avi|m4v|3gp)$/i.test(file.name)
   );
 }
 
@@ -864,7 +880,7 @@ export async function adminLogin(
   email: string,
   password: string,
 ): Promise<AuthResponse> {
-  if (hasConfiguredBackendServer() && Date.now() >= apiServerDownUntil) {
+  if (hasConfiguredBackendServer() && !isRelayBackendDown()) {
     try {
       const data = await request<AuthResponse>(
         '/api/auth/login',
@@ -903,7 +919,7 @@ export async function registerUploader(payload: {
   organization?: string;
   bio?: string;
 }): Promise<AuthResponse> {
-  if (hasConfiguredBackendServer() && Date.now() >= apiServerDownUntil) {
+  if (hasConfiguredBackendServer() && !isRelayBackendDown()) {
     try {
       const data = await request<AuthResponse>(
         '/api/auth/register',
@@ -1079,8 +1095,19 @@ export async function createAdminFloor(
 export async function uploadFloorBlueprint(
   floorId: string,
   file: File,
-): Promise<{ ok: boolean; blueprint_url: string }> {
+): Promise<{ ok: boolean; blueprint_url: string; width: number; height: number }> {
   return vaultUploadBlueprint(floorId, file);
+}
+
+export function updateFloorBlueprintTransform(
+  floorId: string,
+  patch: Partial<BlueprintTransform>,
+): Promise<{ ok: boolean; transform: BlueprintTransform }> {
+  return vaultUpdateBlueprintTransform(floorId, patch);
+}
+
+export function removeFloorBlueprint(floorId: string): Promise<{ ok: boolean }> {
+  return vaultRemoveBlueprint(floorId);
 }
 
 export function createAdminNode(
@@ -1110,6 +1137,13 @@ export function createAdminEdge(
 
 export function deleteAdminEdge(edgeId: string): Promise<{ ok: boolean }> {
   return vaultDeleteEdge(edgeId);
+}
+
+export function updateAdminEdge(
+  edgeId: string,
+  payload: UpdateEdgePayload,
+): Promise<{ ok: boolean }> {
+  return vaultUpdateEdge(edgeId, payload);
 }
 
 export function updateAdminEdgeDistance(

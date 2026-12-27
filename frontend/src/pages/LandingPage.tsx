@@ -26,6 +26,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { Navbar } from '../components/Navbar';
+import { AiVisionXrayShowcase } from '../components/GraphicsEnhancements';
 import { IsometricVenueArt, Tilt3DCard, VenueCard } from '../components/VenueCard';
 import { ErrorState, Skeleton3D } from '../components/ErrorState';
 import { Canvas3DErrorBoundary } from '../components/ErrorBoundary';
@@ -227,7 +228,7 @@ export const LandingPage: React.FC = () => {
               <div className="flex flex-wrap items-center gap-3.5 pt-1">
                 <Link
                   to="/venues"
-                  className="inline-flex items-center gap-2.5 rounded-2xl bg-gradient-to-r from-cyan-400 via-sky-500 to-indigo-600 px-6 py-3.5 text-sm font-extrabold text-white shadow-xl shadow-cyan-500/30 hover:from-cyan-300 hover:to-indigo-500 transition-all hover:-translate-y-0.5"
+                  className="inline-flex min-h-[46px] items-center gap-2.5 rounded-2xl bg-gradient-to-r from-cyan-400 via-sky-500 to-indigo-600 px-6 py-3.5 text-sm font-extrabold text-white shadow-xl shadow-cyan-500/30 hover:from-cyan-300 hover:to-indigo-500 transition-all hover:-translate-y-0.5"
                 >
                   <Navigation className="h-4 w-4" />
                   Explore Live Venues
@@ -235,19 +236,11 @@ export const LandingPage: React.FC = () => {
                 </Link>
 
                 <Link
-                  to="/admin/login?mode=register"
-                  className="inline-flex items-center gap-2 rounded-2xl bg-emerald-500/15 px-5 py-3.5 text-sm font-bold text-emerald-200 ring-1 ring-emerald-400/35 hover:bg-emerald-500/25 transition"
-                >
-                  <ShieldCheck className="h-4 w-4 text-emerald-400" />
-                  Create & Map Your Venue
-                </Link>
-
-                <Link
                   to="/admin"
-                  className="inline-flex items-center gap-2 rounded-2xl bg-white/[0.07] px-5 py-3.5 text-sm font-semibold text-white ring-1 ring-white/15 hover:bg-white/[0.12] transition"
+                  className="inline-flex min-h-[46px] items-center gap-2 rounded-2xl bg-white/[0.07] px-5 py-3.5 text-sm font-semibold text-white ring-1 ring-white/15 hover:bg-white/[0.12] transition"
                 >
                   <Lock className="h-4 w-4 text-cyan-400" />
-                  Admin Studio
+                  Map Creator &amp; Admin Studio
                 </Link>
               </div>
 
@@ -748,6 +741,11 @@ export const LandingPage: React.FC = () => {
                 </div>
               </div>
             </div>
+          </div>
+
+          {/* Interactive Drag-Slider AI Vision X-Ray Scanner & Feature Heatmap Showcase */}
+          <div className="mt-10">
+            <AiVisionXrayShowcase />
           </div>
         </div>
       </section>

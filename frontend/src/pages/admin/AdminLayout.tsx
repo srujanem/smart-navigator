@@ -15,6 +15,7 @@ import {
   Loader2,
   LogOut,
   Map as MapIcon,
+  Monitor,
   Plus,
   ShieldAlert,
   UserCheck,
@@ -31,6 +32,11 @@ import {
   uploadAdminVenueCover,
 } from '../../lib/api';
 import { ErrorState } from '../../components/ErrorState';
+import {
+  CROWD_REPORTS_CHANGED_EVENT,
+  fetchVenueCrowdReports,
+  getPendingCrowdReportCount,
+} from '../../lib/crowdReportsStore';
 import { AdminVenueContext } from './adminVenueContext';
 import type { VenueSummary, VenueType } from '../../lib/types';
 
@@ -89,6 +95,27 @@ export const AdminLayout: React.FC = () => {
 
   // Never pre-populate another user's venue slug before verifying strict ownership!
   const [selectedSlug, setSelectedSlugState] = useState<string>('');
+  const [pendingReportsCount, setPendingReportsCount] = useState<number>(0);
+
+  useEffect(() => {
+    if (!selectedSlug) {
+      setPendingReportsCount(0);
+      return;
+    }
+    setPendingReportsCount(getPendingCrowdReportCount(selectedSlug));
+    void fetchVenueCrowdReports(selectedSlug).then((list) => {
+      setPendingReportsCount(list.filter((r) => r.status === 'pending').length);
+    });
+    const syncCount = () => {
+      setPendingReportsCount(getPendingCrowdReportCount(selectedSlug));
+    };
+    window.addEventListener(CROWD_REPORTS_CHANGED_EVENT, syncCount);
+    window.addEventListener('storage', syncCount);
+    return () => {
+      window.removeEventListener(CROWD_REPORTS_CHANGED_EVENT, syncCount);
+      window.removeEventListener('storage', syncCount);
+    };
+  }, [selectedSlug]);
 
   const setSelectedSlug = useCallback(
     (slug: string) => {
@@ -302,15 +329,26 @@ export const AdminLayout: React.FC = () => {
                 </button>
 
                 {selectedSlug && (
-                  <Link
-                    to={`/v/${encodeURIComponent(selectedSlug)}`}
-                    className="inline-flex h-10 min-w-[40px] items-center justify-center gap-1 rounded-xl bg-white/10 px-2.5 text-xs font-bold text-cyan-300 ring-1 ring-white/15 hover:bg-white/15 transition"
-                    title="Open Public Map"
-                    aria-label="Open Public Map"
-                  >
-                    <ExternalLink className="h-4 w-4" />
-                    <span className="hidden sm:inline">Live Map</span>
-                  </Link>
+                  <>
+                    <Link
+                      to={`/kiosk/${encodeURIComponent(selectedSlug)}`}
+                      className="inline-flex h-10 min-w-[40px] items-center justify-center gap-1 rounded-xl bg-white/10 px-2.5 text-xs font-bold text-indigo-300 ring-1 ring-white/15 hover:bg-white/15 transition"
+                      title="Launch Touch-Screen Lobby Kiosk Mode"
+                      aria-label="Launch Lobby Kiosk Mode"
+                    >
+                      <Monitor className="h-4 w-4" />
+                      <span className="hidden md:inline">Kiosk</span>
+                    </Link>
+                    <Link
+                      to={`/v/${encodeURIComponent(selectedSlug)}`}
+                      className="inline-flex h-10 min-w-[40px] items-center justify-center gap-1 rounded-xl bg-white/10 px-2.5 text-xs font-bold text-cyan-300 ring-1 ring-white/15 hover:bg-white/15 transition"
+                      title="Open Public Map"
+                      aria-label="Open Public Map"
+                    >
+                      <ExternalLink className="h-4 w-4" />
+                      <span className="hidden sm:inline">Live Map</span>
+                    </Link>
+                  </>
                 )}
 
                 <Link
@@ -363,6 +401,11 @@ export const AdminLayout: React.FC = () => {
                     >
                       <Icon className="h-3.5 w-3.5 shrink-0" />
                       <span>{tab.label}</span>
+                      {tab.to === '/admin/closures' && pendingReportsCount > 0 && (
+                        <span className="rounded-full bg-rose-500 px-1.5 py-0.2 text-[10px] font-black text-white">
+                          {pendingReportsCount}
+                        </span>
+                      )}
                     </Link>
                   );
                 })}
@@ -426,7 +469,14 @@ export const AdminLayout: React.FC = () => {
                         : 'text-slate-300 hover:bg-white/10 hover:text-white'
                     }`}
                   >
-                    <Icon className="h-4 w-4 shrink-0" />
+                    <div className="relative">
+                      <Icon className="h-4 w-4 shrink-0" />
+                      {tab.to === '/admin/closures' && pendingReportsCount > 0 && (
+                        <span className="absolute -top-1.5 -right-2.5 rounded-full bg-rose-500 px-1 text-[9px] font-black text-white">
+                          {pendingReportsCount}
+                        </span>
+                      )}
+                    </div>
                     <span className="leading-none truncate max-w-full">{tab.label}</span>
                   </Link>
                 );

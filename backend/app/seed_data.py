@@ -18,7 +18,15 @@ from PIL import Image, ImageEnhance
 from sqlmodel import Session, select
 
 from .auth import hash_password, verify_password
-from .config import ADMIN_EMAIL, ADMIN_PASSWORD, BASE_DIR, LOW_MEMORY_MODE, MEDIA_DIR, SEED_DIR
+from .config import (
+    ADMIN_EMAIL,
+    ADMIN_PASSWORD,
+    BASE_DIR,
+    LOW_MEMORY_MODE,
+    MEDIA_DIR,
+    SEED_DEMO_VENUES,
+    SEED_DIR,
+)
 from .models import (
     Building,
     Closure,
@@ -55,6 +63,9 @@ def ensure_seeded(session: Session) -> None:
         admin_user.token_version = int(admin_user.token_version or 1) + 1
         session.add(admin_user)
         session.commit()
+
+    if not SEED_DEMO_VENUES:
+        return
 
     if session.exec(select(Venue)).first():
         return

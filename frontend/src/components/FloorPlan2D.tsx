@@ -1,8 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Crosshair, Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
 import type { CoverageLevel, GEdge, GNode, Graph, VenueDetail } from '../lib/types';
 import { mediaUrl } from '../lib/api';
 import { formatLevel } from '../lib/locationStore';
+
+function nowMs(): number {
+  return Date.now();
+}
 
 export interface FloorPlan2DProps {
   venue: VenueDetail;
@@ -21,11 +25,21 @@ export interface FloorPlan2DProps {
   onSelectEdge?: (edge: GEdge) => void;
   dark?: boolean;
   // Interactive Map Builder extensions
-  editorMode?: 'view' | 'select' | 'add_node' | 'connect';
+  editorMode?: 'view' | 'select' | 'add_node' | 'connect' | 'draw_corridor';
   connectFromNodeId?: string | null;
+  corridorChainNodeId?: string | null;
+  pendingCoords?: { x: number; y: number } | null;
   snapToGrid?: boolean;
+  gridStep?: number;
+  showGridOverlay?: boolean;
+  showEdgeDistances?: boolean;
+  calibrationPair?: [string, string] | null;
   activeStampLabel?: string | null;
   onCanvasClick?: (x: number, y: number) => void;
+  onDrawCorridorSegment?: (
+    start: { x: number; y: number; snapNodeId?: string },
+    end: { x: number; y: number; snapNodeId?: string },
+  ) => void;
   onNodeDragEnd?: (node: GNode, x: number, y: number) => void;
   onBuildingDragEnd?: (
     buildingId: string,
@@ -40,6 +54,8 @@ export interface FloorPlan2DProps {
     nextD: number,
   ) => void;
   onDropStampAt?: (kind: string, x: number, y: number) => void;
+  onDropFilesOnNode?: (node: GNode, files: File[]) => void;
+  onDropFilesOnCanvas?: (files: File[], x: number, y: number) => void;
 }
 
 function getRoomZoneTheme(
@@ -129,13 +145,22 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
   dark = false,
   editorMode = 'view',
   connectFromNodeId = null,
+  corridorChainNodeId = null,
+  pendingCoords = null,
   snapToGrid = true,
+  gridStep = 2,
+  showGridOverlay = false,
+  showEdgeDistances = false,
+  calibrationPair = null,
   activeStampLabel = null,
   onCanvasClick,
+  onDrawCorridorSegment,
   onNodeDragEnd,
   onBuildingDragEnd,
   onBuildingResizeEnd,
   onDropStampAt,
+  onDropFilesOnNode,
+  onDropFilesOnCanvas,
 }) => {
   const svgRef = useRef<SVGSVGElement>(null);
   const canvasWrapRef = useRef<HTMLDivElement>(null);
@@ -164,6 +189,10 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
     node: GNode;
     x: number;
     y: number;
+    offsetX: number;
+    offsetY: number;
+    startClientX: number;
+    startClientY: number;
     moved: boolean;
   } | null>(null);
   const [draggingBuilding, setDraggingBuilding] = useState<{
@@ -184,10 +213,25 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
     d: number;
     moved: boolean;
   } | null>(null);
+  const [drawingCorridor, setDrawingCorridor] = useState<{
+    startX: number;
+    startY: number;
+    startSnapNodeId?: string;
+    endX: number;
+    endY: number;
+    endSnapNodeId?: string;
+    startClientX: number;
+    startClientY: number;
+    moved: boolean;
+  } | null>(null);
   const [cursorWorld, setCursorWorld] = useState<{ x: number; y: number } | null>(
     null,
   );
   const [dropHover, setDropHover] = useState(false);
+  const [dropHoverNodeId, setDropHoverNodeId] = useState<string | null>(null);
+  const [dropPreviewWorld, setDropPreviewWorld] = useState<{ x: number; y: number } | null>(null);
+  const suppressClickUntilRef = useRef<number>(0);
+  const dragDepthRef = useRef<number>(0);
   const touchRef = useRef<{
     startX: number;
     startY: number;
@@ -198,10 +242,43 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
   } | null>(null);
 
   const isEditing = editorMode !== 'view';
+  const [autoFocusEnabled, setAutoFocusEnabled] = useState<boolean>(() => !isEditing);
   const allowSingleTouchPan = isEditing || mobilePanUnlocked || zoom > 1.05;
+  const effStep = Math.max(0.5, gridStep || 2);
 
   const snapCoord = (v: number) =>
-    snapToGrid ? Math.round(v / 2) * 2 : Math.round(v * 10) / 10;
+    snapToGrid ? Math.round(v / effStep) * effStep : Math.round(v * 10) / 10;
+
+  const clientToSvgPoint = (clientX: number, clientY: number) => {
+    const svg = svgRef.current;
+    if (!svg) return null;
+    const pt = svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = clientY;
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return null;
+    const res = pt.matrixTransform(ctm.inverse());
+    return {
+      x: Math.round(res.x * 10) / 10,
+      y: Math.round(res.y * 10) / 10,
+    };
+  };
+
+  const beginNodeDrag = (node: GNode, clientX: number, clientY: number) => {
+    const wpt = clientToSvgPoint(clientX, clientY);
+    const offsetX = wpt ? node.x - wpt.x : 0;
+    const offsetY = wpt ? node.y - wpt.y : 0;
+    setDraggingNode({
+      node,
+      x: node.x,
+      y: node.y,
+      offsetX,
+      offsetY,
+      startClientX: clientX,
+      startClientY: clientY,
+      moved: false,
+    });
+  };
 
   const getNodeDrawPos = (n: GNode) => {
     if (draggingNode && draggingNode.node.id === n.id) {
@@ -217,21 +294,6 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
       };
     }
     return { x: n.x, y: n.y };
-  };
-
-  const clientToSvgPoint = (clientX: number, clientY: number) => {
-    const svg = svgRef.current;
-    if (!svg) return null;
-    const pt = svg.createSVGPoint();
-    pt.x = clientX;
-    pt.y = clientY;
-    const ctm = svg.getScreenCTM();
-    if (!ctm) return null;
-    const res = pt.matrixTransform(ctm.inverse());
-    return {
-      x: Math.round(res.x * 10) / 10,
-      y: Math.round(res.y * 10) / 10,
-    };
   };
 
   const levels = useMemo(() => {
@@ -299,6 +361,33 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
     [graph.nodes, selectedLevel],
   );
 
+  const beginCorridorDraw = (clientX: number, clientY: number) => {
+    const wpt = clientToSvgPoint(clientX, clientY);
+    if (!wpt) return;
+    let snapStart: GNode | null = null;
+    let bestD = Math.max(2.6, unit * 3.0);
+    for (const fn of floorNodes) {
+      const d = Math.hypot(fn.x - wpt.x, fn.y - wpt.y);
+      if (d <= bestD) {
+        bestD = d;
+        snapStart = fn;
+      }
+    }
+    const sx = snapStart ? snapStart.x : snapCoord(wpt.x);
+    const sy = snapStart ? snapStart.y : snapCoord(wpt.y);
+    setDrawingCorridor({
+      startX: sx,
+      startY: sy,
+      startSnapNodeId: snapStart?.id,
+      endX: sx,
+      endY: sy,
+      endSnapNodeId: undefined,
+      startClientX: clientX,
+      startClientY: clientY,
+      moved: false,
+    });
+  };
+
   const floorEdges = useMemo(
     () =>
       graph.edges.filter((e) => {
@@ -348,8 +437,250 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
     setPan({ x: 0, y: 0 });
   };
 
+  // Smooth Apple-Maps-style camera auto-focus glide onto a target world point (tx, ty)
+  const focusCameraOnWorldPoint = useCallback(
+    (tx: number, ty: number, desiredZoom = 1.48) => {
+      const wrap = canvasWrapRef.current;
+      if (!wrap) return;
+      const rect = wrap.getBoundingClientRect();
+      if (rect.width < 40 || rect.height < 40) return;
+      const pxPerUnit = Math.min(rect.width / Math.max(1, bounds.w), rect.height / Math.max(1, bounds.h));
+      const dx0 = (tx - (bounds.x + bounds.w * 0.5)) * pxPerUnit;
+      const dy0 = (ty - (bounds.y + bounds.h * 0.5)) * pxPerUnit;
+      const clampedZ = Math.max(1.15, Math.min(2.6, desiredZoom));
+      setZoom(clampedZ);
+      setPan({
+        x: Math.round(-dx0 * clampedZ),
+        y: Math.round(-dy0 * clampedZ),
+      });
+    },
+    [bounds.x, bounds.y, bounds.w, bounds.h],
+  );
+
+  // Auto-glide onto selected room or active route walker when autoFocusEnabled is active
+  const focusTargetId = selectedNodeId || walkerNodeId || null;
+  useEffect(() => {
+    if (!autoFocusEnabled || isEditing || !focusTargetId) return;
+    const targetNode = nodeMap.get(focusTargetId);
+    if (!targetNode || targetNode.level !== selectedLevel) return;
+    focusCameraOnWorldPoint(targetNode.x, targetNode.y, selectedNodeId ? 1.55 : 1.38);
+  }, [
+    autoFocusEnabled,
+    isEditing,
+    focusTargetId,
+    selectedNodeId,
+    selectedLevel,
+    nodeMap,
+    focusCameraOnWorldPoint,
+  ]);
+
+  // Keep node / building / corridor pathway drags smooth even if cursor or finger leaves the SVG bounds
+  useEffect(() => {
+    if (!draggingNode && !draggingBuilding && !resizingBuilding && !drawingCorridor) return;
+
+    const findNearestFloorSnapNode = (wx: number, wy: number, excludeId?: string) => {
+      let best: GNode | null = null;
+      let bestD = Math.max(2.6, unit * 3.0);
+      for (const fn of floorNodes) {
+        if (fn.id === excludeId) continue;
+        const d = Math.hypot(fn.x - wx, fn.y - wy);
+        if (d <= bestD) {
+          bestD = d;
+          best = fn;
+        }
+      }
+      return best;
+    };
+
+    const handleWindowMouseMove = (ev: MouseEvent) => {
+      const wpt = clientToSvgPoint(ev.clientX, ev.clientY);
+      if (!wpt) return;
+      if (drawingCorridor) {
+        const distPx = Math.hypot(
+          ev.clientX - drawingCorridor.startClientX,
+          ev.clientY - drawingCorridor.startClientY,
+        );
+        const snapEnd = findNearestFloorSnapNode(wpt.x, wpt.y, drawingCorridor.startSnapNodeId);
+        const ex = snapEnd ? snapEnd.x : snapCoord(wpt.x);
+        const ey = snapEnd ? snapEnd.y : snapCoord(wpt.y);
+        setDrawingCorridor((prev) =>
+          prev
+            ? {
+                ...prev,
+                endX: ex,
+                endY: ey,
+                endSnapNodeId: snapEnd?.id,
+                moved: prev.moved || distPx >= 8,
+              }
+            : null,
+        );
+        return;
+      }
+      if (draggingNode) {
+        const distPx = Math.hypot(
+          ev.clientX - draggingNode.startClientX,
+          ev.clientY - draggingNode.startClientY,
+        );
+        const hasMoved = draggingNode.moved || distPx >= 3;
+        if (!hasMoved) return;
+        setDraggingNode((prev) =>
+          prev
+            ? {
+                ...prev,
+                x: snapCoord(wpt.x + prev.offsetX),
+                y: snapCoord(wpt.y + prev.offsetY),
+                moved: true,
+              }
+            : null,
+        );
+      } else if (draggingBuilding) {
+        const rawDx = wpt.x - draggingBuilding.startWorldX;
+        const rawDy = wpt.y - draggingBuilding.startWorldY;
+        const dx = snapToGrid
+          ? Math.round(rawDx / effStep) * effStep
+          : Math.round(rawDx * 10) / 10;
+        const dy = snapToGrid
+          ? Math.round(rawDy / effStep) * effStep
+          : Math.round(rawDy * 10) / 10;
+        setDraggingBuilding((prev) => (prev ? { ...prev, dx, dy, moved: true } : null));
+      } else if (resizingBuilding) {
+        const nextW = Math.max(20, snapCoord(wpt.x - resizingBuilding.originX));
+        const nextD = Math.max(16, snapCoord(wpt.y - resizingBuilding.originY));
+        setResizingBuilding((prev) => (prev ? { ...prev, w: nextW, d: nextD, moved: true } : null));
+      }
+    };
+
+    const handleWindowMouseUp = () => {
+      if (drawingCorridor) {
+        const dc = drawingCorridor;
+        setDrawingCorridor(null);
+        const segLen = Math.hypot(dc.endX - dc.startX, dc.endY - dc.startY);
+        if (dc.moved && segLen >= 1.0 && onDrawCorridorSegment) {
+          suppressClickUntilRef.current = nowMs() + 300;
+          onDrawCorridorSegment(
+            { x: dc.startX, y: dc.startY, snapNodeId: dc.startSnapNodeId },
+            { x: dc.endX, y: dc.endY, snapNodeId: dc.endSnapNodeId },
+          );
+        } else if (!dc.moved && onCanvasClick) {
+          suppressClickUntilRef.current = nowMs() + 260;
+          onCanvasClick(dc.startX, dc.startY);
+        }
+        return;
+      }
+      if (draggingNode) {
+        const dn = draggingNode;
+        setDraggingNode(null);
+        if (dn.moved && onNodeDragEnd) {
+          suppressClickUntilRef.current = nowMs() + 260;
+          onNodeDragEnd(dn.node, dn.x, dn.y);
+        }
+        return;
+      }
+      if (draggingBuilding) {
+        const db = draggingBuilding;
+        setDraggingBuilding(null);
+        if (db.moved && onBuildingDragEnd && (db.dx !== 0 || db.dy !== 0)) {
+          suppressClickUntilRef.current = nowMs() + 260;
+          onBuildingDragEnd(
+            db.buildingId,
+            Math.round((db.originX + db.dx) * 10) / 10,
+            Math.round((db.originY + db.dy) * 10) / 10,
+            db.dx,
+            db.dy,
+          );
+        }
+        return;
+      }
+      if (resizingBuilding) {
+        const rb = resizingBuilding;
+        setResizingBuilding(null);
+        if (rb.moved && onBuildingResizeEnd) {
+          suppressClickUntilRef.current = nowMs() + 260;
+          onBuildingResizeEnd(rb.buildingId, rb.w, rb.d);
+        }
+      }
+    };
+
+    const handleWindowTouchMove = (ev: TouchEvent) => {
+      if (ev.touches.length !== 1) return;
+      ev.preventDefault();
+      const t = ev.touches[0];
+      const wpt = clientToSvgPoint(t.clientX, t.clientY);
+      if (!wpt) return;
+      if (drawingCorridor) {
+        const distPx = Math.hypot(
+          t.clientX - drawingCorridor.startClientX,
+          t.clientY - drawingCorridor.startClientY,
+        );
+        const snapEnd = findNearestFloorSnapNode(wpt.x, wpt.y, drawingCorridor.startSnapNodeId);
+        const ex = snapEnd ? snapEnd.x : snapCoord(wpt.x);
+        const ey = snapEnd ? snapEnd.y : snapCoord(wpt.y);
+        setDrawingCorridor((prev) =>
+          prev
+            ? {
+                ...prev,
+                endX: ex,
+                endY: ey,
+                endSnapNodeId: snapEnd?.id,
+                moved: prev.moved || distPx >= 10,
+              }
+            : null,
+        );
+        return;
+      }
+      if (draggingNode) {
+        const distPx = Math.hypot(
+          t.clientX - draggingNode.startClientX,
+          t.clientY - draggingNode.startClientY,
+        );
+        const hasMoved = draggingNode.moved || distPx >= 4;
+        if (!hasMoved) return;
+        setDraggingNode((prev) =>
+          prev
+            ? {
+                ...prev,
+                x: snapCoord(wpt.x + prev.offsetX),
+                y: snapCoord(wpt.y + prev.offsetY),
+                moved: true,
+              }
+            : null,
+        );
+      } else if (draggingBuilding) {
+        const rawDx = wpt.x - draggingBuilding.startWorldX;
+        const rawDy = wpt.y - draggingBuilding.startWorldY;
+        const dx = snapToGrid
+          ? Math.round(rawDx / effStep) * effStep
+          : Math.round(rawDx * 10) / 10;
+        const dy = snapToGrid
+          ? Math.round(rawDy / effStep) * effStep
+          : Math.round(rawDy * 10) / 10;
+        setDraggingBuilding((prev) => (prev ? { ...prev, dx, dy, moved: true } : null));
+      } else if (resizingBuilding) {
+        const nextW = Math.max(20, snapCoord(wpt.x - resizingBuilding.originX));
+        const nextD = Math.max(16, snapCoord(wpt.y - resizingBuilding.originY));
+        setResizingBuilding((prev) => (prev ? { ...prev, w: nextW, d: nextD, moved: true } : null));
+      }
+    };
+
+    window.addEventListener('mousemove', handleWindowMouseMove);
+    window.addEventListener('mouseup', handleWindowMouseUp);
+    window.addEventListener('touchmove', handleWindowTouchMove, { passive: false });
+    window.addEventListener('touchend', handleWindowMouseUp);
+    window.addEventListener('touchcancel', handleWindowMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', handleWindowMouseMove);
+      window.removeEventListener('mouseup', handleWindowMouseUp);
+      window.removeEventListener('touchmove', handleWindowTouchMove);
+      window.removeEventListener('touchend', handleWindowMouseUp);
+      window.removeEventListener('touchcancel', handleWindowMouseUp);
+    };
+  });
+
   const connectSourceNode = connectFromNodeId
     ? nodeMap.get(connectFromNodeId) ?? null
+    : null;
+  const corridorChainNode = corridorChainNodeId
+    ? nodeMap.get(corridorChainNodeId) ?? null
     : null;
 
   // Compute facing view-cone angle (degrees where 0° = North / -Y) for the Google-Maps-style "You Are Here" cone
@@ -441,6 +772,30 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
           )}
           <button
             type="button"
+            onClick={() => {
+              const next = !autoFocusEnabled;
+              setAutoFocusEnabled(next);
+              const focusId = selectedNodeId || walkerNodeId || startNodeId || null;
+              const fn = focusId ? nodeMap.get(focusId) : null;
+              if (next && fn && fn.level === selectedLevel) {
+                focusCameraOnWorldPoint(fn.x, fn.y, 1.5);
+              }
+            }}
+            className={`flex h-10 sm:h-8 items-center justify-center gap-1 rounded-xl px-2 text-[11px] font-extrabold transition ${
+              autoFocusEnabled
+                ? 'bg-cyan-500 text-slate-950 shadow-sm'
+                : dark
+                  ? 'bg-white/[0.06] hover:bg-white/10 text-slate-300'
+                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+            }`}
+            title="Toggle Smooth Auto-Focus Camera Glide"
+            aria-label="Toggle Auto-Focus Camera"
+          >
+            <Crosshair className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Focus</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setZoom((z) => Math.min(3.4, +(z + 0.25).toFixed(2)))}
             className={`flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-xl transition ${
               dark ? 'bg-white/[0.06] hover:bg-white/10 text-slate-200' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
@@ -480,34 +835,110 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
         ref={canvasWrapRef}
         data-floorplan-canvas="true"
         style={{ touchAction: allowSingleTouchPan ? 'none' : 'pan-y' }}
-        className={`relative flex-1 overflow-hidden transition-shadow ${
+        className={`relative flex-1 overflow-hidden select-none transition-shadow ${
           dropHover ? 'ring-4 ring-inset ring-cyan-400 bg-cyan-50/30' : ''
         } ${
-          editorMode === 'add_node' || activeStampLabel
+          editorMode === 'add_node' || editorMode === 'draw_corridor' || activeStampLabel
             ? 'cursor-crosshair'
             : editorMode === 'connect'
               ? 'cursor-pointer'
               : 'cursor-grab active:cursor-grabbing'
         }`}
+        onDragEnter={(e) => {
+          const types = Array.from(e.dataTransfer?.types ?? []);
+          const hasFiles = types.includes('Files');
+          const hasStamp =
+            Boolean(onDropStampAt) &&
+            (types.includes('application/x-campus-stamp') || types.includes('text/plain') || types.length === 0);
+          if (!hasStamp && !hasFiles) return;
+          e.preventDefault();
+          dragDepthRef.current += 1;
+          setDropHover(true);
+        }}
         onDragOver={(e) => {
-          if (!onDropStampAt) return;
+          const types = Array.from(e.dataTransfer?.types ?? []);
+          const hasFiles = types.includes('Files');
+          if (!onDropStampAt && !hasFiles) return;
           e.preventDefault();
           e.dataTransfer.dropEffect = 'copy';
           if (!dropHover) setDropHover(true);
+          const pt = clientToSvgPoint(e.clientX, e.clientY);
+          if (pt) {
+            if (!hasFiles && onDropStampAt) {
+              setDropPreviewWorld({ x: snapCoord(pt.x), y: snapCoord(pt.y) });
+            } else {
+              setDropPreviewWorld(null);
+            }
+            if (hasFiles && onDropFilesOnNode) {
+              let best: GNode | null = null;
+              let bestD = unit * 4.5;
+              for (const fn of floorNodes) {
+                const d = Math.hypot(fn.x - pt.x, fn.y - pt.y);
+                if (d <= bestD) {
+                  bestD = d;
+                  best = fn;
+                }
+              }
+              const nextHoverId = best?.id ?? null;
+              if (nextHoverId !== dropHoverNodeId) setDropHoverNodeId(nextHoverId);
+            }
+          }
         }}
-        onDragLeave={() => setDropHover(false)}
+        onDragLeave={() => {
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+          if (dragDepthRef.current === 0) {
+            setDropHover(false);
+            setDropHoverNodeId(null);
+            setDropPreviewWorld(null);
+          }
+        }}
         onDrop={(e) => {
+          dragDepthRef.current = 0;
           setDropHover(false);
+          setDropPreviewWorld(null);
+          const hoveredId = dropHoverNodeId;
+          setDropHoverNodeId(null);
+          const droppedFiles = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+          if (droppedFiles.length > 0 && (onDropFilesOnNode || onDropFilesOnCanvas)) {
+            e.preventDefault();
+            const pt = clientToSvgPoint(e.clientX, e.clientY);
+            let targetNode = hoveredId ? floorNodes.find((n) => n.id === hoveredId) ?? null : null;
+            if (!targetNode && pt && onDropFilesOnNode) {
+              let bestD = unit * 4.5;
+              for (const fn of floorNodes) {
+                const d = Math.hypot(fn.x - pt.x, fn.y - pt.y);
+                if (d <= bestD) {
+                  bestD = d;
+                  targetNode = fn;
+                }
+              }
+            }
+            if (targetNode && onDropFilesOnNode) {
+              onDropFilesOnNode(targetNode, droppedFiles);
+              return;
+            }
+            if (pt && onDropFilesOnCanvas) {
+              onDropFilesOnCanvas(droppedFiles, snapCoord(pt.x), snapCoord(pt.y));
+              return;
+            }
+          }
           if (!onDropStampAt) return;
           e.preventDefault();
-          const kind = e.dataTransfer.getData('application/x-campus-stamp') || e.dataTransfer.getData('text/plain');
+          const kind =
+            e.dataTransfer.getData('application/x-campus-stamp') ||
+            e.dataTransfer.getData('text/plain');
           const pt = clientToSvgPoint(e.clientX, e.clientY);
           if (kind && pt) {
             onDropStampAt(kind, snapCoord(pt.x), snapCoord(pt.y));
           }
         }}
         onTouchStart={(e) => {
-          if (draggingNode || draggingBuilding || resizingBuilding) return;
+          if (draggingNode || draggingBuilding || resizingBuilding || drawingCorridor) return;
+          if (e.touches.length === 1 && editorMode === 'draw_corridor') {
+            const t = e.touches[0];
+            beginCorridorDraw(t.clientX, t.clientY);
+            return;
+          }
           if (e.touches.length === 1) {
             const t = e.touches[0];
             touchRef.current = {
@@ -531,41 +962,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
           }
         }}
         onTouchMove={(e) => {
-          if (draggingNode && e.touches.length === 1) {
-            const t = e.touches[0];
-            const wpt = clientToSvgPoint(t.clientX, t.clientY);
-            if (wpt) {
-              setDraggingNode({
-                ...draggingNode,
-                x: snapCoord(wpt.x),
-                y: snapCoord(wpt.y),
-                moved: true,
-              });
-            }
-            return;
-          }
-          if (draggingBuilding && e.touches.length === 1) {
-            const t = e.touches[0];
-            const wpt = clientToSvgPoint(t.clientX, t.clientY);
-            if (wpt) {
-              const rawDx = wpt.x - draggingBuilding.startWorldX;
-              const rawDy = wpt.y - draggingBuilding.startWorldY;
-              const dx = snapToGrid ? Math.round(rawDx / 2) * 2 : Math.round(rawDx * 10) / 10;
-              const dy = snapToGrid ? Math.round(rawDy / 2) * 2 : Math.round(rawDy * 10) / 10;
-              setDraggingBuilding({ ...draggingBuilding, dx, dy, moved: true });
-            }
-            return;
-          }
-          if (resizingBuilding && e.touches.length === 1) {
-            const t = e.touches[0];
-            const wpt = clientToSvgPoint(t.clientX, t.clientY);
-            if (wpt) {
-              const nextW = Math.max(20, snapCoord(wpt.x - resizingBuilding.originX));
-              const nextD = Math.max(16, snapCoord(wpt.y - resizingBuilding.originY));
-              setResizingBuilding({ ...resizingBuilding, w: nextW, d: nextD, moved: true });
-            }
-            return;
-          }
+          if (draggingNode || draggingBuilding || resizingBuilding || drawingCorridor) return;
           if (!touchRef.current) return;
           if (e.touches.length === 1 && touchRef.current.initDist === undefined) {
             const t = e.touches[0];
@@ -589,10 +986,12 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
           }
         }}
         onTouchEnd={(e) => {
+          if (drawingCorridor) return;
           if (draggingNode) {
             const dn = draggingNode;
             setDraggingNode(null);
             if (dn.moved && onNodeDragEnd) {
+              suppressClickUntilRef.current = nowMs() + 260;
               onNodeDragEnd(dn.node, dn.x, dn.y);
             }
             touchRef.current = null;
@@ -602,6 +1001,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             const db = draggingBuilding;
             setDraggingBuilding(null);
             if (db.moved && onBuildingDragEnd && (db.dx !== 0 || db.dy !== 0)) {
+              suppressClickUntilRef.current = nowMs() + 260;
               onBuildingDragEnd(
                 db.buildingId,
                 Math.round((db.originX + db.dx) * 10) / 10,
@@ -617,6 +1017,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             const rb = resizingBuilding;
             setResizingBuilding(null);
             if (rb.moved && onBuildingResizeEnd) {
+              suppressClickUntilRef.current = nowMs() + 260;
               onBuildingResizeEnd(rb.buildingId, rb.w, rb.d);
             }
             touchRef.current = null;
@@ -633,7 +1034,12 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
           }
         }}
         onMouseDown={(e) => {
-          if (draggingNode || draggingBuilding || resizingBuilding) return;
+          if (draggingNode || draggingBuilding || resizingBuilding || drawingCorridor) return;
+          if (editorMode === 'draw_corridor') {
+            e.preventDefault();
+            beginCorridorDraw(e.clientX, e.clientY);
+            return;
+          }
           setDraggingPan({
             startX: e.clientX - pan.x,
             startY: e.clientY - pan.y,
@@ -646,40 +1052,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             if (wpt) setCursorWorld(wpt);
           }
 
-          if (draggingNode) {
-            const wpt = clientToSvgPoint(e.clientX, e.clientY);
-            if (wpt) {
-              setDraggingNode({
-                ...draggingNode,
-                x: snapCoord(wpt.x),
-                y: snapCoord(wpt.y),
-                moved: true,
-              });
-            }
-            return;
-          }
-
-          if (draggingBuilding) {
-            const wpt = clientToSvgPoint(e.clientX, e.clientY);
-            if (wpt) {
-              const rawDx = wpt.x - draggingBuilding.startWorldX;
-              const rawDy = wpt.y - draggingBuilding.startWorldY;
-              const dx = snapToGrid ? Math.round(rawDx / 2) * 2 : Math.round(rawDx * 10) / 10;
-              const dy = snapToGrid ? Math.round(rawDy / 2) * 2 : Math.round(rawDy * 10) / 10;
-              setDraggingBuilding({ ...draggingBuilding, dx, dy, moved: true });
-            }
-            return;
-          }
-
-          if (resizingBuilding) {
-            const wpt = clientToSvgPoint(e.clientX, e.clientY);
-            if (wpt) {
-              const nextW = Math.max(20, snapCoord(wpt.x - resizingBuilding.originX));
-              const nextD = Math.max(16, snapCoord(wpt.y - resizingBuilding.originY));
-              setResizingBuilding({ ...resizingBuilding, w: nextW, d: nextD, moved: true });
-            }
-            return;
-          }
+          if (draggingNode || draggingBuilding || resizingBuilding || drawingCorridor) return;
 
           if (draggingPan) {
             const nx = e.clientX - draggingPan.startX;
@@ -694,10 +1067,12 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
           }
         }}
         onMouseUp={(e) => {
+          if (drawingCorridor) return;
           if (draggingNode) {
             const dn = draggingNode;
             setDraggingNode(null);
             if (dn.moved && onNodeDragEnd) {
+              suppressClickUntilRef.current = nowMs() + 260;
               onNodeDragEnd(dn.node, dn.x, dn.y);
             }
             return;
@@ -706,6 +1081,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             const db = draggingBuilding;
             setDraggingBuilding(null);
             if (db.moved && onBuildingDragEnd && (db.dx !== 0 || db.dy !== 0)) {
+              suppressClickUntilRef.current = nowMs() + 260;
               onBuildingDragEnd(
                 db.buildingId,
                 Math.round((db.originX + db.dx) * 10) / 10,
@@ -720,52 +1096,76 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             const rb = resizingBuilding;
             setResizingBuilding(null);
             if (rb.moved && onBuildingResizeEnd) {
+              suppressClickUntilRef.current = nowMs() + 260;
               onBuildingResizeEnd(rb.buildingId, rb.w, rb.d);
             }
             return;
           }
           const wasMoved = draggingPan?.moved ?? false;
           setDraggingPan(null);
+          if (wasMoved) {
+            suppressClickUntilRef.current = nowMs() + 180;
+          }
           if (!wasMoved && (editorMode === 'add_node' || activeStampLabel) && onCanvasClick) {
             const pt = clientToSvgPoint(e.clientX, e.clientY);
             if (pt) onCanvasClick(snapCoord(pt.x), snapCoord(pt.y));
           }
         }}
         onMouseLeave={() => {
+          if (draggingNode || draggingBuilding || resizingBuilding || drawingCorridor) return;
           setDraggingPan(null);
-          setDraggingNode(null);
-          setDraggingBuilding(null);
-          setResizingBuilding(null);
         }}
       >
-        {/* Live Floating Status Pill for Active Touch Drag / Resize / Stamp Mode */}
-        {(draggingNode || draggingBuilding || resizingBuilding || activeStampLabel) && (
+        {/* Live Floating Status Pill for Active Touch Drag / Resize / Pathway / Stamp Mode */}
+        {(draggingNode ||
+          draggingBuilding ||
+          resizingBuilding ||
+          drawingCorridor ||
+          editorMode === 'draw_corridor' ||
+          activeStampLabel) && (
           <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 z-20 rounded-full bg-slate-950/90 px-3.5 py-1.5 text-[11px] font-extrabold text-cyan-300 ring-1 ring-cyan-400/45 shadow-xl whitespace-nowrap">
-            {draggingNode
-              ? `✋ Moving ${draggingNode.node.name} → (${draggingNode.x}m, ${draggingNode.y}m)`
-              : draggingBuilding
-                ? `🏢 Moving Building (${draggingBuilding.dx >= 0 ? '+' : ''}${draggingBuilding.dx}m, ${draggingBuilding.dy >= 0 ? '+' : ''}${draggingBuilding.dy}m)`
-                : resizingBuilding
-                  ? `↘ Resizing Building: ${Math.round(resizingBuilding.w)}m × ${Math.round(resizingBuilding.d)}m`
-                  : `👆 Tap anywhere on map to place: ${activeStampLabel}`}
+            {drawingCorridor
+              ? `🛤️ Corridor Pathway: ${Math.hypot(drawingCorridor.endX - drawingCorridor.startX, drawingCorridor.endY - drawingCorridor.startY).toFixed(1)}m — release to place`
+              : draggingNode
+                ? `✋ Moving ${draggingNode.node.name} → (${draggingNode.x}m, ${draggingNode.y}m)`
+                : draggingBuilding
+                  ? `🏢 Moving Building (${draggingBuilding.dx >= 0 ? '+' : ''}${draggingBuilding.dx}m, ${draggingBuilding.dy >= 0 ? '+' : ''}${draggingBuilding.dy}m)`
+                  : resizingBuilding
+                    ? `↘ Resizing Building: ${Math.round(resizingBuilding.w)}m × ${Math.round(resizingBuilding.d)}m`
+                    : editorMode === 'draw_corridor'
+                      ? corridorChainNode
+                        ? `🛤️ Continuing Pathway from ${corridorChainNode.name} — tap next corner or drag`
+                        : '🛤️ Corridor Pathway: Drag across map to draw a hallway (or tap points)'
+                      : `👆 Tap anywhere on map to place: ${activeStampLabel}`}
           </div>
         )}
         <svg
           ref={svgRef}
           viewBox={`${bounds.x} ${bounds.y} ${bounds.w} ${bounds.h}`}
-          className="h-full w-full will-change-transform"
+          onDragStart={(e) => e.preventDefault()}
+          className="h-full w-full will-change-transform select-none"
           style={{
             transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
             transformOrigin: 'center center',
+            transition:
+              draggingPan || draggingNode || draggingBuilding || resizingBuilding || dropHover
+                ? 'none'
+                : 'transform 420ms cubic-bezier(0.22, 1, 0.36, 1)',
           }}
         >
           <defs>
             {/* Google-Maps-Style Facing View Cone Gradient */}
             <radialGradient id="viewConeGrad" cx="50%" cy="100%" r="100%">
-              <stop offset="0%" stopColor="#0ea5e9" stopOpacity="0.45" />
-              <stop offset="65%" stopColor="#38bdf8" stopOpacity="0.16" />
+              <stop offset="0%" stopColor="#0ea5e9" stopOpacity="0.52" />
+              <stop offset="65%" stopColor="#38bdf8" stopOpacity="0.18" />
               <stop offset="100%" stopColor="#38bdf8" stopOpacity="0" />
             </radialGradient>
+            {/* Electric Neon Photon Route Gradient */}
+            <linearGradient id="photonRouteGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="#06b6d4" />
+              <stop offset="50%" stopColor="#3b82f6" />
+              <stop offset="100%" stopColor="#10b981" />
+            </linearGradient>
             {/* Admin Studio Coverage Heatmap Radial Glows */}
             <radialGradient id="covGoodGrad" cx="50%" cy="50%" r="50%">
               <stop offset="0%" stopColor="#10b981" stopOpacity="0.34" />
@@ -781,9 +1181,77 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             </radialGradient>
           </defs>
 
-          {/* Building Footprints (Draggable & Resizable in Edit Mode + Optional Uploaded Floorplan Blueprint Image) */}
+          {/* Precision Architectural Meter Grid Overlay (Editor Tool) */}
+          {showGridOverlay &&
+            (() => {
+              const majorStep = 10;
+              const startX = Math.floor(bounds.x / majorStep) * majorStep;
+              const endX = Math.ceil((bounds.x + bounds.w) / majorStep) * majorStep;
+              const startY = Math.floor(bounds.y / majorStep) * majorStep;
+              const endY = Math.ceil((bounds.y + bounds.h) / majorStep) * majorStep;
+              const vLines: number[] = [];
+              const hLines: number[] = [];
+              for (let gx = startX; gx <= endX; gx += majorStep) vLines.push(gx);
+              for (let gy = startY; gy <= endY; gy += majorStep) hLines.push(gy);
+              return (
+                <g pointerEvents="none">
+                  {vLines.map((gx) => (
+                    <g key={`gx-${gx}`}>
+                      <line
+                        x1={gx}
+                        y1={bounds.y}
+                        x2={gx}
+                        y2={bounds.y + bounds.h}
+                        stroke={dark ? '#38bdf8' : '#6366f1'}
+                        strokeOpacity={gx % 20 === 0 ? 0.22 : 0.11}
+                        strokeWidth={unit * 0.15}
+                        strokeDasharray={gx % 20 === 0 ? undefined : `${unit * 0.6} ${unit * 0.6}`}
+                      />
+                      <text
+                        x={gx + unit * 0.35}
+                        y={bounds.y + unit * 1.6}
+                        fill={dark ? '#7dd3fc' : '#64748b'}
+                        fillOpacity={0.75}
+                        fontSize={unit * 1.05}
+                        fontWeight={700}
+                      >
+                        {gx}m
+                      </text>
+                    </g>
+                  ))}
+                  {hLines.map((gy) => (
+                    <g key={`gy-${gy}`}>
+                      <line
+                        x1={bounds.x}
+                        y1={gy}
+                        x2={bounds.x + bounds.w}
+                        y2={gy}
+                        stroke={dark ? '#38bdf8' : '#6366f1'}
+                        strokeOpacity={gy % 20 === 0 ? 0.22 : 0.11}
+                        strokeWidth={unit * 0.15}
+                        strokeDasharray={gy % 20 === 0 ? undefined : `${unit * 0.6} ${unit * 0.6}`}
+                      />
+                      <text
+                        x={bounds.x + unit * 0.45}
+                        y={gy - unit * 0.35}
+                        fill={dark ? '#7dd3fc' : '#64748b'}
+                        fillOpacity={0.75}
+                        fontSize={unit * 1.05}
+                        fontWeight={700}
+                      >
+                        {gy}m
+                      </text>
+                    </g>
+                  ))}
+                </g>
+              );
+            })()}
+
+          {/* Building Footprints (Draggable & Resizable in Edit Mode + Calibrated Floorplan Blueprint Image) */}
           {floorBuildings.map((b) => {
             const fl = b.floors.find((f) => f.level === selectedLevel);
+            const bpTransform = fl?.blueprint_transform ?? null;
+            const bpLocked = Boolean(bpTransform?.locked);
             const isDraggingThisBldg = draggingBuilding?.buildingId === b.id;
             const isResizingThisBldg = resizingBuilding?.buildingId === b.id;
             const bNodes = floorNodes.filter(
@@ -793,7 +1261,9 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             let by0 = b.y + (isDraggingThisBldg ? draggingBuilding.dy : 0);
             let bx1 = bx0 + (isResizingThisBldg ? resizingBuilding.w : b.w);
             let by1 = by0 + (isResizingThisBldg ? resizingBuilding.d : b.d);
-            if (!isResizingThisBldg && !isDraggingThisBldg) {
+            // CRITICAL FIX: Never auto-inflate building bounds from node coordinates when editing or when a floorplan blueprint is uploaded,
+            // otherwise placing/moving pins shifts and stretches the blueprint underneath already-mapped rooms!
+            if (!isEditing && !fl?.blueprint_url && !isResizingThisBldg && !isDraggingThisBldg) {
               for (const nd of bNodes) {
                 bx0 = Math.min(bx0, nd.x - unit * 6.5);
                 by0 = Math.min(by0, nd.y - unit * 5.5);
@@ -803,7 +1273,27 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             }
             const bw = Math.max(20, bx1 - bx0);
             const bd = Math.max(16, by1 - by0);
-            const canEditBuilding = editorMode === 'select' && (Boolean(onBuildingDragEnd) || Boolean(onBuildingResizeEnd));
+            const canEditBuilding =
+              editorMode === 'select' &&
+              !bpLocked &&
+              (Boolean(onBuildingDragEnd) || Boolean(onBuildingResizeEnd));
+            const bpScale = bpTransform?.scale ?? 1;
+            const bpOffX = bpTransform?.offsetX ?? 0;
+            const bpOffY = bpTransform?.offsetY ?? 0;
+            const bpRot = bpTransform?.rotationDeg ?? 0;
+            const bpOpacity = bpTransform?.opacity ?? (dark ? 0.58 : 0.82);
+            const bpFit =
+              bpTransform?.fitMode === 'stretch'
+                ? 'none'
+                : bpTransform?.fitMode === 'cover'
+                  ? 'xMidYMid slice'
+                  : 'xMidYMid meet';
+            const imgW = bw * bpScale;
+            const imgH = bd * bpScale;
+            const imgX = bx0 + (bw - imgW) / 2 + bpOffX;
+            const imgY = by0 + (bd - imgH) / 2 + bpOffY;
+            const imgCx = imgX + imgW / 2;
+            const imgCy = imgY + imgH / 2;
             return (
               <g key={b.id}>
                 {/* Subtle Architectural Floorplate Drop-Shadow */}
@@ -847,12 +1337,14 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
                 {fl?.blueprint_url && (
                   <image
                     href={mediaUrl(fl.blueprint_url)}
-                    x={bx0}
-                    y={by0}
-                    width={bw}
-                    height={bd}
-                    preserveAspectRatio="xMidYMid slice"
-                    opacity={dark ? 0.56 : 0.78}
+                    x={imgX}
+                    y={imgY}
+                    width={imgW}
+                    height={imgH}
+                    transform={bpRot ? `rotate(${bpRot} ${imgCx} ${imgCy})` : undefined}
+                    preserveAspectRatio={bpFit}
+                    opacity={bpOpacity}
+                    pointerEvents="none"
                   />
                 )}
                 {/* Building Title Bar (Grab to Drag Entire Building on Touch or Mouse!) */}
@@ -982,7 +1474,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             );
           })}
 
-          {/* Architectural Wide Hallway Corridor Strips (Background Layer) */}
+          {/* Architectural Wide Hallway Corridor Strips (Background Layer: Walls + Walkable Pathway + Center Guide) */}
           {floorEdges.map((e) => {
             if (e.closed) return null;
             const sRaw = nodeMap.get(e.source);
@@ -990,18 +1482,52 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             if (!sRaw || !tRaw) return null;
             const sp = getNodeDrawPos(sRaw);
             const tp = getNodeDrawPos(tRaw);
+            const isWalkPath = e.kind === 'walk' || e.kind === 'outdoor' || !sRaw.is_place || !tRaw.is_place;
             return (
-              <line
-                key={`cor-${e.id}`}
-                x1={sp.x}
-                y1={sp.y}
-                x2={tp.x}
-                y2={tp.y}
-                stroke={dark ? '#1e293b' : '#f1f5f9'}
-                strokeWidth={unit * 2.9}
-                strokeLinecap="round"
-                pointerEvents="none"
-              />
+              <g key={`cor-${e.id}`} pointerEvents="none">
+                {/* Outer Corridor Wall Border */}
+                <line
+                  x1={sp.x}
+                  y1={sp.y}
+                  x2={tp.x}
+                  y2={tp.y}
+                  stroke={dark ? '#334155' : '#cbd5e1'}
+                  strokeWidth={isWalkPath ? unit * 3.7 : unit * 2.9}
+                  strokeLinecap="round"
+                />
+                {/* Inner Walkable Pathway Floor */}
+                <line
+                  x1={sp.x}
+                  y1={sp.y}
+                  x2={tp.x}
+                  y2={tp.y}
+                  stroke={
+                    e.kind === 'outdoor'
+                      ? dark
+                        ? '#134e4a'
+                        : '#dcfce7'
+                      : dark
+                        ? '#1e293b'
+                        : '#f1f5f9'
+                  }
+                  strokeWidth={isWalkPath ? unit * 2.95 : unit * 2.3}
+                  strokeLinecap="round"
+                />
+                {/* Crisp Dashed Pathway Centerline */}
+                {isWalkPath && (
+                  <line
+                    x1={sp.x}
+                    y1={sp.y}
+                    x2={tp.x}
+                    y2={tp.y}
+                    stroke={dark ? '#475569' : '#94a3b8'}
+                    strokeOpacity={dark ? 0.55 : 0.45}
+                    strokeWidth={unit * 0.22}
+                    strokeDasharray={`${unit * 0.9} ${unit * 0.9}`}
+                    strokeLinecap="round"
+                  />
+                )}
+              </g>
             );
           })}
 
@@ -1035,8 +1561,9 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
                 onMouseDown={
                   canDragZone
                     ? (ev) => {
+                        ev.preventDefault();
                         ev.stopPropagation();
-                        setDraggingNode({ node: n, x: n.x, y: n.y, moved: false });
+                        beginNodeDrag(n, ev.clientX, ev.clientY);
                       }
                     : undefined
                 }
@@ -1045,7 +1572,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
                     ? (ev) => {
                         if (ev.touches.length !== 1) return;
                         ev.stopPropagation();
-                        setDraggingNode({ node: n, x: n.x, y: n.y, moved: false });
+                        beginNodeDrag(n, ev.touches[0].clientX, ev.touches[0].clientY);
                       }
                     : undefined
                 }
@@ -1053,11 +1580,22 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
                   canDragZone
                     ? (ev) => {
                         ev.stopPropagation();
+                        if (nowMs() < suppressClickUntilRef.current) return;
                         onSelectNode?.(n);
                       }
                     : undefined
                 }
               >
+                {/* 2.5D Extruded Room Wall Base Shadow */}
+                <rect
+                  x={-rw / 2 + unit * 0.28}
+                  y={-rh / 2 + unit * 0.38}
+                  width={rw}
+                  height={rh}
+                  rx={unit * 0.72}
+                  fill={dark ? '#020617' : '#cbd5e1'}
+                  opacity={dark ? 0.65 : 0.45}
+                />
                 <rect
                   x={-rw / 2}
                   y={-rh / 2}
@@ -1066,8 +1604,20 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
                   rx={unit * 0.72}
                   fill={zone.fill}
                   stroke={zone.stroke}
-                  strokeOpacity={isHighlighted ? 0.92 : 0.45}
-                  strokeWidth={isHighlighted ? unit * 0.3 : unit * 0.2}
+                  strokeOpacity={isHighlighted ? 0.96 : 0.52}
+                  strokeWidth={isHighlighted ? unit * 0.34 : unit * 0.22}
+                />
+                {/* Inner Frosted Architectural Bevel Rim */}
+                <rect
+                  x={-rw / 2 + unit * 0.2}
+                  y={-rh / 2 + unit * 0.2}
+                  width={rw - unit * 0.4}
+                  height={rh - unit * 0.4}
+                  rx={unit * 0.54}
+                  fill="none"
+                  stroke={dark ? '#ffffff' : '#ffffff'}
+                  strokeOpacity={dark ? 0.08 : 0.55}
+                  strokeWidth={unit * 0.12}
                 />
                 {/* Top Zone Accent Bar */}
                 <rect
@@ -1077,7 +1627,16 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
                   height={unit * 0.32}
                   rx={unit * 0.16}
                   fill={zone.stroke}
-                  opacity={0.75}
+                  opacity={0.78}
+                />
+                {/* Architectural CAD Doorway Swing Arc on Bottom Threshold */}
+                <path
+                  d={`M ${-unit * 0.75} ${rh / 2} L ${-unit * 0.75} ${rh / 2 - unit * 0.95} A ${unit * 0.95} ${unit * 0.95} 0 0 1 ${unit * 0.2} ${rh / 2}`}
+                  fill="none"
+                  stroke={zone.stroke}
+                  strokeOpacity={0.55}
+                  strokeWidth={unit * 0.14}
+                  strokeDasharray={`${unit * 0.22} ${unit * 0.16}`}
                 />
               </g>
             );
@@ -1112,14 +1671,12 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             const sRaw = nodeMap.get(e.source);
             const tRaw = nodeMap.get(e.target);
             if (!sRaw || !tRaw) return null;
-            const sx =
-              draggingNode && draggingNode.node.id === sRaw.id ? draggingNode.x : sRaw.x;
-            const sy =
-              draggingNode && draggingNode.node.id === sRaw.id ? draggingNode.y : sRaw.y;
-            const tx =
-              draggingNode && draggingNode.node.id === tRaw.id ? draggingNode.x : tRaw.x;
-            const ty =
-              draggingNode && draggingNode.node.id === tRaw.id ? draggingNode.y : tRaw.y;
+            const sp = getNodeDrawPos(sRaw);
+            const tp = getNodeDrawPos(tRaw);
+            const sx = sp.x;
+            const sy = sp.y;
+            const tx = tp.x;
+            const ty = tp.y;
             const isSelectedEdge = selectedEdgeId === e.id;
             const mx = (sx + tx) / 2;
             const my = (sy + ty) / 2;
@@ -1130,6 +1687,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
                 onClick={(ev) => {
                   if (onSelectEdge) {
                     ev.stopPropagation();
+                    if (nowMs() < suppressClickUntilRef.current) return;
                     onSelectEdge(e);
                   }
                 }}
@@ -1157,12 +1715,41 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
                         ? '#f59e0b'
                         : dark
                           ? '#475569'
-                          : '#cbd5e1'
+                          : '#94a3b8'
                   }
-                  strokeWidth={e.closed || isSelectedEdge ? unit * 0.75 : unit * 0.42}
-                  strokeDasharray={e.closed ? `${unit * 1.1} ${unit * 0.8}` : undefined}
+                  strokeWidth={e.closed || isSelectedEdge ? unit * 0.75 : unit * 0.45}
+                  strokeDasharray={
+                    e.closed
+                      ? `${unit * 1.1} ${unit * 0.8}`
+                      : e.kind === 'outdoor'
+                        ? `${unit * 0.9} ${unit * 0.6}`
+                        : undefined
+                  }
                   strokeLinecap="round"
                 />
+                {(showEdgeDistances || isSelectedEdge) && !e.closed && (
+                  <g transform={`translate(${mx}, ${my})`} pointerEvents="none">
+                    <rect
+                      x={-unit * 2.4}
+                      y={-unit * 0.85}
+                      width={unit * 4.8}
+                      height={unit * 1.65}
+                      rx={unit * 0.5}
+                      fill={isSelectedEdge ? '#f59e0b' : dark ? 'rgba(15,23,42,0.88)' : 'rgba(255,255,255,0.92)'}
+                      stroke={isSelectedEdge ? '#ffffff' : '#cbd5e1'}
+                      strokeWidth={unit * 0.14}
+                    />
+                    <text
+                      textAnchor="middle"
+                      dy={unit * 0.35}
+                      fill={isSelectedEdge ? '#0f172a' : dark ? '#e2e8f0' : '#334155'}
+                      fontSize={unit * 0.96}
+                      fontWeight={800}
+                    >
+                      {Math.round(e.distance * 10) / 10}m
+                    </text>
+                  </g>
+                )}
                 {e.closed && (
                   <g transform={`translate(${mx}, ${my})`}>
                     <circle r={unit * 1.15} fill="#ef4444" />
@@ -1181,6 +1768,122 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             );
           })}
 
+          {/* 2-Point Scale Calibration Ruler Line */}
+          {calibrationPair &&
+            (() => {
+              const ca = nodeMap.get(calibrationPair[0]);
+              const cb = nodeMap.get(calibrationPair[1]);
+              if (!ca || !cb || ca.level !== selectedLevel || cb.level !== selectedLevel) {
+                return null;
+              }
+              return (
+                <g pointerEvents="none">
+                  <line
+                    x1={ca.x}
+                    y1={ca.y}
+                    x2={cb.x}
+                    y2={cb.y}
+                    stroke="#06b6d4"
+                    strokeWidth={unit * 0.72}
+                    strokeDasharray={`${unit * 1.2} ${unit * 0.7}`}
+                  />
+                  <circle cx={ca.x} cy={ca.y} r={unit * 1.9} fill="none" stroke="#06b6d4" strokeWidth={unit * 0.35} />
+                  <circle cx={cb.x} cy={cb.y} r={unit * 1.9} fill="none" stroke="#06b6d4" strokeWidth={unit * 0.35} />
+                </g>
+              );
+            })()}
+
+          {/* Live Rubber-Band Corridor Pathway Preview (Drag-to-Draw OR Tap-to-Chain!) */}
+          {(drawingCorridor && drawingCorridor.moved) ||
+          (editorMode === 'draw_corridor' &&
+            corridorChainNode &&
+            corridorChainNode.level === selectedLevel &&
+            cursorWorld)
+            ? (() => {
+                const x1 = drawingCorridor ? drawingCorridor.startX : corridorChainNode!.x;
+                const y1 = drawingCorridor ? drawingCorridor.startY : corridorChainNode!.y;
+                const x2 = drawingCorridor
+                  ? drawingCorridor.endX
+                  : snapCoord(cursorWorld!.x);
+                const y2 = drawingCorridor
+                  ? drawingCorridor.endY
+                  : snapCoord(cursorWorld!.y);
+                const distM = Math.hypot(x2 - x1, y2 - y1);
+                const mx = (x1 + x2) / 2;
+                const my = (y1 + y2) / 2;
+                return (
+                  <g pointerEvents="none">
+                    {/* Hallway Outer Wall Glow */}
+                    <line
+                      x1={x1}
+                      y1={y1}
+                      x2={x2}
+                      y2={y2}
+                      stroke="#06b6d4"
+                      strokeOpacity={0.35}
+                      strokeWidth={unit * 3.8}
+                      strokeLinecap="round"
+                    />
+                    {/* Hallway Inner Pathway Fill */}
+                    <line
+                      x1={x1}
+                      y1={y1}
+                      x2={x2}
+                      y2={y2}
+                      stroke={dark ? '#083344' : '#cffafe'}
+                      strokeOpacity={0.92}
+                      strokeWidth={unit * 2.8}
+                      strokeLinecap="round"
+                    />
+                    {/* Dashed Centerline */}
+                    <line
+                      x1={x1}
+                      y1={y1}
+                      x2={x2}
+                      y2={y2}
+                      stroke="#0891b2"
+                      strokeWidth={unit * 0.45}
+                      strokeDasharray={`${unit * 1.1} ${unit * 0.8}`}
+                      strokeLinecap="round"
+                    />
+                    {/* Start & End Pathway Joint Handles */}
+                    <circle cx={x1} cy={y1} r={unit * 0.9} fill="#06b6d4" stroke="#ffffff" strokeWidth={unit * 0.25} />
+                    <circle
+                      cx={x2}
+                      cy={y2}
+                      r={drawingCorridor?.endSnapNodeId ? unit * 1.55 : unit * 0.9}
+                      fill={drawingCorridor?.endSnapNodeId ? '#10b981' : '#06b6d4'}
+                      stroke="#ffffff"
+                      strokeWidth={unit * 0.28}
+                    />
+                    {distM >= 0.5 && (
+                      <g transform={`translate(${mx}, ${my - unit * 2.3})`}>
+                        <rect
+                          x={-unit * 4.4}
+                          y={-unit * 1.0}
+                          width={unit * 8.8}
+                          height={unit * 1.9}
+                          rx={unit * 0.65}
+                          fill="#0f172a"
+                          stroke="#22d3ee"
+                          strokeWidth={unit * 0.16}
+                        />
+                        <text
+                          y={unit * 0.34}
+                          textAnchor="middle"
+                          fill="#67e8f9"
+                          fontSize={unit * 1.04}
+                          fontWeight={800}
+                        >
+                          {distM.toFixed(1)}m path
+                        </text>
+                      </g>
+                    )}
+                  </g>
+                );
+              })()
+            : null}
+
           {/* Live Rubber-Band Line in Connect Mode */}
           {editorMode === 'connect' &&
             connectSourceNode &&
@@ -1198,45 +1901,61 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
               />
             )}
 
-          {/* Active Route Segments + Animated Directional Flow Chevrons + Gliding Pulse Particle */}
+          {/* Active Route Segments + Multi-Layer Photon Tube + Animated Directional Flow Chevrons */}
           {floorRouteSegments.map((seg, idx) => {
             const dx = seg.x2 - seg.x1;
             const dy = seg.y2 - seg.y1;
             const len = Math.hypot(dx, dy);
             const angDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
-            const midX = (seg.x1 + seg.x2) / 2;
-            const midY = (seg.y1 + seg.y2) / 2;
+            const chevronFracs =
+              len > unit * 14 ? [0.28, 0.55, 0.82] : len > unit * 3.5 ? [0.5] : [];
             return (
-              <g key={idx}>
+              <g key={idx} pointerEvents="none">
+                {/* Wide Outer Ambient Glow */}
                 <line
                   x1={seg.x1}
                   y1={seg.y1}
                   x2={seg.x2}
                   y2={seg.y2}
-                  stroke="#06b6d4"
-                  strokeOpacity={0.28}
-                  strokeWidth={unit * 2.1}
+                  stroke="#22d3ee"
+                  strokeOpacity={dark ? 0.24 : 0.2}
+                  strokeWidth={unit * 2.85}
                   strokeLinecap="round"
                 />
+                {/* Solid Electric Gradient Core Tube */}
                 <line
                   x1={seg.x1}
                   y1={seg.y1}
                   x2={seg.x2}
                   y2={seg.y2}
-                  stroke="#0ea5e9"
-                  strokeWidth={unit * 0.9}
-                  strokeDasharray={`${unit * 1.5} ${unit * 0.95}`}
+                  stroke="url(#photonRouteGrad)"
+                  strokeWidth={unit * 1.05}
                   strokeLinecap="round"
-                  className="route-dash"
                 />
-                {/* Crisp Directional Chevron Indicator at Segment Midpoint */}
-                {len > unit * 3.5 && (
-                  <g transform={`translate(${midX}, ${midY}) rotate(${angDeg})`}>
+                {/* Flowing White-Cyan Photon Stream Overlay */}
+                <line
+                  x1={seg.x1}
+                  y1={seg.y1}
+                  x2={seg.x2}
+                  y2={seg.y2}
+                  stroke="#e0f2fe"
+                  strokeOpacity={0.92}
+                  strokeWidth={unit * 0.44}
+                  strokeDasharray={`${unit * 1.5} ${unit * 2.3}`}
+                  strokeLinecap="round"
+                  className="photon-route-stream"
+                />
+                {/* Crisp Directional Chevron Indicators Along Segment */}
+                {chevronFracs.map((fr) => (
+                  <g
+                    key={fr}
+                    transform={`translate(${seg.x1 + dx * fr}, ${seg.y1 + dy * fr}) rotate(${angDeg})`}
+                  >
                     <path
                       d={`M ${-unit * 0.65} ${-unit * 0.65} L ${unit * 0.55} 0 L ${-unit * 0.65} ${unit * 0.65}`}
                       fill="none"
                       stroke="#ffffff"
-                      strokeWidth={unit * 0.42}
+                      strokeWidth={unit * 0.44}
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     />
@@ -1249,7 +1968,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
                       strokeLinejoin="round"
                     />
                   </g>
-                )}
+                ))}
               </g>
             );
           })}
@@ -1283,23 +2002,82 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
           {floorNodes.map((n) => {
             const isStart = n.id === startNodeId;
             const isEnd = n.id === endNodeId;
-            const isSelected = n.id === selectedNodeId || n.id === connectFromNodeId;
+            const isSelected =
+              n.id === selectedNodeId ||
+              n.id === connectFromNodeId ||
+              n.id === corridorChainNodeId;
             const isWalker = n.id === walkerNodeId;
             const isRadarAnchor = n.id === activeRadarNodeId && !coverageByNode;
-            const inRoute = routeNodeSet.has(n.id);
+            const isCorridorWaypoint = !n.is_place || n.kind.toLowerCase() === 'corridor';
 
             const { x: drawX, y: drawY } = getNodeDrawPos(n);
 
-            if (!n.is_place && !coverageByNode && !inRoute && !isSelected && !isEditing) {
+            // Corridor waypoints blend seamlessly into the hallway pathway (NO dot clutter for visitors!)
+            if (isCorridorWaypoint && !isStart && !isEnd && !isSelected && !isWalker && !coverageByNode) {
+              if (!isEditing) {
+                return null;
+              }
+              const jointSize = unit * 0.92;
               return (
-                <circle
+                <g
                   key={n.id}
-                  cx={drawX}
-                  cy={drawY}
-                  r={unit * 0.42}
-                  fill={dark ? '#475569' : '#94a3b8'}
-                  opacity={0.55}
-                />
+                  transform={`translate(${drawX}, ${drawY})`}
+                  onMouseDown={(ev) => {
+                    if (editorMode === 'select' && onNodeDragEnd) {
+                      ev.preventDefault();
+                      ev.stopPropagation();
+                      beginNodeDrag(n, ev.clientX, ev.clientY);
+                    }
+                  }}
+                  onTouchStart={(ev) => {
+                    if (editorMode === 'select' && onNodeDragEnd && ev.touches.length === 1) {
+                      ev.stopPropagation();
+                      beginNodeDrag(n, ev.touches[0].clientX, ev.touches[0].clientY);
+                    }
+                  }}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    if (nowMs() < suppressClickUntilRef.current) return;
+                    onSelectNode?.(n);
+                  }}
+                  style={{
+                    cursor: editorMode === 'select' && onNodeDragEnd ? 'move' : 'pointer',
+                  }}
+                >
+                  {/* Generous invisible hit area to drag/bend the hallway or link a doorway */}
+                  <circle r={unit * 2.2} fill="transparent" />
+                  {dropHoverNodeId === n.id && (
+                    <circle
+                      r={unit * 2.2}
+                      fill="#10b981"
+                      opacity={0.35}
+                      stroke="#10b981"
+                      strokeWidth={unit * 0.32}
+                    />
+                  )}
+                  <rect
+                    x={-jointSize / 2}
+                    y={-jointSize / 2}
+                    width={jointSize}
+                    height={jointSize}
+                    rx={unit * 0.18}
+                    transform="rotate(45)"
+                    fill={dark ? '#0f172a' : '#ffffff'}
+                    stroke={dark ? '#38bdf8' : '#0284c7'}
+                    strokeWidth={unit * 0.24}
+                  />
+                  {n.photo_count > 0 && (
+                    <circle
+                      cx={jointSize * 0.75}
+                      cy={-jointSize * 0.75}
+                      r={unit * 0.55}
+                      fill="#10b981"
+                      stroke="#ffffff"
+                      strokeWidth={unit * 0.14}
+                      pointerEvents="none"
+                    />
+                  )}
+                </g>
               );
             }
 
@@ -1311,7 +2089,11 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
                 : n.is_place
                   ? unit * 1.08
                   : unit * 0.78;
-            const showText = n.is_place || isStart || isEnd || isSelected || isEditing;
+            const showText =
+              (!isCorridorWaypoint && (n.is_place || isEditing)) ||
+              isStart ||
+              isEnd ||
+              isSelected;
             const labelW = Math.max(unit * 4.5, n.name.length * unit * 0.74 + unit * 1.4);
             const pinGlyph = isEnd
               ? '★'
@@ -1325,28 +2107,20 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
                 transform={`translate(${drawX}, ${drawY})`}
                 onMouseDown={(ev) => {
                   if (editorMode === 'select' && onNodeDragEnd) {
+                    ev.preventDefault();
                     ev.stopPropagation();
-                    setDraggingNode({
-                      node: n,
-                      x: n.x,
-                      y: n.y,
-                      moved: false,
-                    });
+                    beginNodeDrag(n, ev.clientX, ev.clientY);
                   }
                 }}
                 onTouchStart={(ev) => {
                   if (editorMode === 'select' && onNodeDragEnd && ev.touches.length === 1) {
                     ev.stopPropagation();
-                    setDraggingNode({
-                      node: n,
-                      x: n.x,
-                      y: n.y,
-                      moved: false,
-                    });
+                    beginNodeDrag(n, ev.touches[0].clientX, ev.touches[0].clientY);
                   }
                 }}
                 onClick={(ev) => {
                   ev.stopPropagation();
+                  if (nowMs() < suppressClickUntilRef.current) return;
                   onSelectNode?.(n);
                 }}
                 style={{
@@ -1355,18 +2129,36 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
               >
                 {/* Wider invisible touch hit area so tapping/dragging room pins on phones is effortless */}
                 <circle r={isEditing ? r * 2.8 : r * 1.95} fill="transparent" />
-                {/* Google-Maps-Style Directional Facing View Cone + Animated Radar Ripple */}
+                {dropHoverNodeId === n.id && (
+                  <circle
+                    r={r * 2.5}
+                    fill="#10b981"
+                    opacity={0.35}
+                    stroke="#10b981"
+                    strokeWidth={unit * 0.35}
+                  />
+                )}
+                {/* Google-Maps-Style Directional Facing View Cone + Dual Concentric Sonar Ripples */}
                 {isRadarAnchor && (
                   <>
                     <g transform={`rotate(${facingAngleDeg})`} pointerEvents="none">
                       <path
-                        d={`M 0 0 L ${-unit * 3.1} ${-unit * 6.4} A ${unit * 7.1} ${unit * 7.1} 0 0 1 ${unit * 3.1} ${-unit * 6.4} Z`}
+                        d={`M 0 0 L ${-unit * 3.4} ${-unit * 7.2} A ${unit * 8.0} ${unit * 8.0} 0 0 1 ${unit * 3.4} ${-unit * 7.2} Z`}
                         fill="url(#viewConeGrad)"
                       />
                     </g>
                     <circle
                       r={r * 1.45}
                       fill="#0ea5e9"
+                      className="radar-ping-svg"
+                      pointerEvents="none"
+                    />
+                    <circle
+                      r={r * 1.1}
+                      fill="none"
+                      stroke="#22d3ee"
+                      strokeWidth={unit * 0.24}
+                      style={{ animationDelay: '0.95s' }}
                       className="radar-ping-svg"
                       pointerEvents="none"
                     />
@@ -1397,6 +2189,25 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
                   >
                     {pinGlyph}
                   </text>
+                )}
+                {isEditing && n.photo_count > 0 && (
+                  <g transform={`translate(${r * 0.95}, ${-r * 0.95})`} pointerEvents="none">
+                    <circle
+                      r={unit * 0.92}
+                      fill="#10b981"
+                      stroke="#ffffff"
+                      strokeWidth={unit * 0.2}
+                    />
+                    <text
+                      textAnchor="middle"
+                      dy={unit * 0.34}
+                      fill="#ffffff"
+                      fontSize={unit * 0.92}
+                      fontWeight={900}
+                    >
+                      {n.photo_count}
+                    </text>
+                  </g>
                 )}
                 {showText && (
                   <g transform={`translate(0, ${r + unit * 1.35})`} pointerEvents="none">
@@ -1430,6 +2241,96 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
               </g>
             );
           })}
+
+          {/* Live Stamp Drop Target Preview while dragging Room / Entrance / Stairs onto map */}
+          {dropHover && dropPreviewWorld && (
+            <g
+              transform={`translate(${dropPreviewWorld.x}, ${dropPreviewWorld.y})`}
+              pointerEvents="none"
+            >
+              <circle
+                r={unit * 2.8}
+                fill="#06b6d4"
+                opacity={0.22}
+                stroke="#06b6d4"
+                strokeWidth={unit * 0.28}
+                strokeDasharray={`${unit * 0.7} ${unit * 0.5}`}
+              />
+              <circle r={unit * 0.9} fill="#06b6d4" stroke="#ffffff" strokeWidth={unit * 0.25} />
+              <g transform={`translate(0, ${-unit * 2.6})`}>
+                <rect
+                  x={-unit * 6.5}
+                  y={-unit * 1.1}
+                  width={unit * 13}
+                  height={unit * 2}
+                  rx={unit * 0.65}
+                  fill="#0f172a"
+                  stroke="#22d3ee"
+                  strokeWidth={unit * 0.16}
+                />
+                <text
+                  y={unit * 0.34}
+                  textAnchor="middle"
+                  fill="#67e8f9"
+                  fontSize={unit * 1.02}
+                  fontWeight={800}
+                >
+                  Drop ({dropPreviewWorld.x}m, {dropPreviewWorld.y}m)
+                </text>
+              </g>
+            </g>
+          )}
+
+          {/* Live Pending New-Pin Target Marker (Visual Feedback When Clicking Map in Add-Node Mode!) */}
+          {pendingCoords && (
+            <g
+              transform={`translate(${pendingCoords.x}, ${pendingCoords.y})`}
+              pointerEvents="none"
+            >
+              <circle
+                r={unit * 2.7}
+                fill="#10b981"
+                opacity={0.24}
+                className="radar-ping-svg"
+              />
+              <circle
+                r={unit * 1.6}
+                fill="#10b981"
+                stroke="#ffffff"
+                strokeWidth={unit * 0.36}
+              />
+              <text
+                textAnchor="middle"
+                dy={unit * 0.46}
+                fill="#ffffff"
+                fontSize={unit * 1.45}
+                fontWeight={900}
+              >
+                +
+              </text>
+              <g transform={`translate(0, ${-unit * 2.55})`}>
+                <rect
+                  x={-unit * 7.2}
+                  y={-unit * 1.1}
+                  width={unit * 14.4}
+                  height={unit * 2.05}
+                  rx={unit * 0.7}
+                  fill="#064e3b"
+                  stroke="#34d399"
+                  strokeWidth={unit * 0.18}
+                />
+                <text
+                  y={unit * 0.34}
+                  textAnchor="middle"
+                  fill="#ecfdf5"
+                  fontSize={unit * 1.05}
+                  fontWeight={800}
+                >
+                  New Pin ({pendingCoords.x}m, {pendingCoords.y}m)
+                </text>
+              </g>
+            </g>
+          )}
         </svg>
 
         {/* Architectural Compass Rose & Dynamic Scale Bar HUD */}

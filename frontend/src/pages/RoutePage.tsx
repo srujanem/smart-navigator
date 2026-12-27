@@ -35,6 +35,7 @@ import {
   Map as MapIcon,
   MapPin,
   Maximize2,
+  Moon,
   MoveUp,
   Pause,
   Play,
@@ -44,6 +45,7 @@ import {
   Siren,
   SlidersHorizontal,
   Sparkles,
+  Sun,
   Users,
   Volume2,
   VolumeX,
@@ -54,6 +56,12 @@ import {
 import { FloorPlan2D } from '../components/FloorPlan2D';
 import { GoogleStreetViewStage } from '../components/GoogleStreetViewStage';
 import { LiveCameraArModal } from '../components/LiveCameraArModal';
+import { ReportMapIssueModal } from '../components/ReportMapIssueModal';
+import {
+  ArrivalCelebrationBurst,
+  CircularRouteProgressRing,
+} from '../components/GraphicsEnhancements';
+import { buildVenueAccentStyle, useVisualTheme } from '../lib/themeStore';
 import { IsometricVenueArt } from '../components/VenueCard';
 import { PhotoLocateModal, type ConfirmedSpot } from '../components/PhotoLocateModal';
 import { ErrorState, Skeleton3D } from '../components/ErrorState';
@@ -188,6 +196,7 @@ export const RoutePage: React.FC = () => {
   const { slug = '' } = useParams<{ slug: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const { location: visitorLoc, setLocation: setVisitorLoc } = useVisitorLocation(slug);
+  const { isCyber, toggleTheme } = useVisualTheme();
 
   const fromParam = searchParams.get('from') || '';
   const toParam = searchParams.get('to') || '';
@@ -257,6 +266,7 @@ export const RoutePage: React.FC = () => {
   const [storyModeOpen, setStoryModeOpen] = useState(false);
   const [liveArOpen, setLiveArOpen] = useState(false);
   const [helpCardOpen, setHelpCardOpen] = useState(false);
+  const [reportIssueOpen, setReportIssueOpen] = useState(false);
   const [torchActive, setTorchActive] = useState(false);
   const [compassHeading, setCompassHeading] = useState<number | null>(null);
   const compassHeadingRef = React.useRef<number | null>(null);
@@ -988,7 +998,6 @@ export const RoutePage: React.FC = () => {
   }
 
   const activeStep = route?.steps[activeStepIdx] ?? null;
-  const activeStepNode = activeStep ? nodeMap.get(activeStep.node_id) : null;
   const totalWalkSteps = Math.max(0, Math.round(activeDistance / 0.72));
 
   const speakSingleStep = (step: Step) => {
@@ -1020,7 +1029,13 @@ export const RoutePage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen w-full max-w-[100vw] overflow-x-clip bg-slate-50 text-slate-900 flex flex-col">
+    <div
+      style={buildVenueAccentStyle(venue?.accent)}
+      className="visitor-surface venue-aurora-backdrop min-h-screen w-full max-w-[100vw] overflow-x-clip bg-slate-50 text-slate-900 flex flex-col"
+    >
+      {/* Celebratory Canvas Confetti / Sparkle Burst when Visitor Reaches Destination */}
+      <ArrivalCelebrationBurst active={Boolean(route && remainingStats.arrived)} />
+
       {/* =================================================================== */}
       {/* STICKY ROUTE COMMAND HEADER (Compact Mobile-First + Full Desktop)   */}
       {/* =================================================================== */}
@@ -1036,6 +1051,13 @@ export const RoutePage: React.FC = () => {
               >
                 <ArrowLeft className="h-4 w-4" />
               </Link>
+
+              {route && (
+                <CircularRouteProgressRing
+                  pct={remainingStats.walkedPct}
+                  arrived={remainingStats.arrived}
+                />
+              )}
 
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5 text-sm sm:text-base font-display font-extrabold min-w-0">
@@ -1104,26 +1126,13 @@ export const RoutePage: React.FC = () => {
               </div>
             </div>
 
-            {/* Mobile Quick Actions Row (Full-width 3-column thumb bar — zero overlap) */}
-            <div className="grid grid-cols-3 gap-1.5 lg:hidden">
-              {route ? (
-                <button
-                  type="button"
-                  onClick={() => setLiveArOpen(true)}
-                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-2.5 text-xs font-extrabold text-slate-950 shadow active:scale-95 transition"
-                  aria-label="Open Live Camera AR Wayfinding"
-                >
-                  <Camera className="h-4 w-4 shrink-0" />
-                  <span>Live AR</span>
-                </button>
-              ) : (
-                <div />
-              )}
+            {/* Mobile Quick Actions Row (Clean 2-button thumb bar) */}
+            <div className="grid grid-cols-2 gap-2 lg:hidden">
               <button
                 type="button"
                 onClick={handlePlayNarration}
                 disabled={!route}
-                className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-extrabold transition active:scale-95 ${
+                className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-extrabold transition active:scale-95 ${
                   speaking
                     ? 'bg-rose-600 text-white'
                     : 'bg-indigo-600 text-white'
@@ -1131,25 +1140,30 @@ export const RoutePage: React.FC = () => {
                 aria-label="Toggle voice narration"
               >
                 {speaking ? <VolumeX className="h-4 w-4 shrink-0" /> : <Volume2 className="h-4 w-4 shrink-0" />}
-                <span>{speaking ? 'Stop' : 'Voice'}</span>
+                <span>{speaking ? 'Stop Voice' : 'Speak Directions'}</span>
               </button>
               <button
                 type="button"
-                onClick={() => setMobileToolsOpen((v) => !v)}
-                className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-extrabold ring-1 transition active:scale-95 ${
-                  mobileToolsOpen
-                    ? 'bg-cyan-400 text-slate-950 ring-cyan-300'
-                    : 'bg-white/10 text-slate-100 ring-white/15'
-                }`}
-                aria-label="More route tools"
+                onClick={() => setRecheckOpen(true)}
+                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-cyan-500/20 px-3 text-xs font-extrabold text-cyan-200 ring-1 ring-cyan-400/35 active:scale-95 transition"
+                aria-label="Re-check location with photo"
               >
-                <SlidersHorizontal className="h-4 w-4 shrink-0" />
-                <span>{mobileToolsOpen ? 'Hide' : 'Tools'}</span>
+                <Camera className="h-4 w-4 shrink-0" />
+                <span>Re-check Spot</span>
               </button>
             </div>
 
-            {/* Desktop Controls: Emergency Exit + Re-check + Story + Help + Haptics + Share + Voice */}
-            <div className="hidden lg:flex flex-wrap items-center gap-1.5">
+            {/* Desktop Controls: Re-check + Voice + Emergency Exit */}
+            <div className="hidden lg:flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setRecheckOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500/15 px-3 py-2 text-xs font-bold text-cyan-300 ring-1 ring-cyan-400/35 hover:bg-cyan-500/25 transition"
+              >
+                <Camera className="h-3.5 w-3.5" />
+                Re-check Spot
+              </button>
+
               {!isEmergency && (
                 <button
                   type="button"
@@ -1157,86 +1171,9 @@ export const RoutePage: React.FC = () => {
                   className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-2 text-xs font-extrabold text-white shadow-md shadow-rose-600/35 ring-1 ring-rose-400/50 hover:bg-rose-500 transition"
                 >
                   <Siren className="h-3.5 w-3.5" />
-                  🚨 Emergency Exit
+                  Emergency Exit
                 </button>
               )}
-
-              <button
-                type="button"
-                onClick={() => setRecheckOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500/15 px-3 py-2 text-xs font-bold text-cyan-300 ring-1 ring-cyan-400/35 hover:bg-cyan-500/25 transition"
-              >
-                <Camera className="h-3.5 w-3.5" />
-                Re-check spot
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setLiveArOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3 py-2 text-xs font-extrabold text-slate-950 shadow-md hover:bg-emerald-400 transition"
-              >
-                <Camera className="h-3.5 w-3.5" />
-                Live AR View
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setStoryModeOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/20 px-3 py-2 text-xs font-extrabold text-emerald-200 ring-1 ring-emerald-400/40 hover:bg-emerald-500 hover:text-slate-950 transition"
-              >
-                📱 Story Mode
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setHelpCardOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-500/20 px-3 py-2 text-xs font-bold text-indigo-200 ring-1 ring-indigo-400/35 hover:bg-indigo-500 hover:text-white transition"
-              >
-                🙋 Ask Passerby
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setHapticsEnabled((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-bold ring-1 transition ${
-                  hapticsEnabled
-                    ? 'bg-amber-500/15 text-amber-200 ring-amber-400/35 hover:bg-amber-500/25'
-                    : 'bg-white/[0.06] text-slate-400 ring-white/10 hover:text-white'
-                }`}
-              >
-                {hapticsEnabled ? '📳 Haptics' : '📴 Haptics'}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void handleShareRoute(false)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-white/[0.07] px-2.5 py-2 text-xs font-semibold text-slate-200 ring-1 ring-white/10 hover:bg-white/15 transition"
-              >
-                {copiedRouteLink ? (
-                  <>
-                    <Check className="h-3.5 w-3.5 text-emerald-400" /> Copied
-                  </>
-                ) : (
-                  <>
-                    <Share2 className="h-3.5 w-3.5 text-cyan-400" /> Share
-                  </>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void handleShareMeetAtCurrentStep()}
-                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-teal-500/20 px-3 py-2 text-xs font-extrabold text-teal-200 ring-1 ring-teal-400/40"
-              >
-                {copiedMeetHere ? '✓ Meet Link Copied' : '🤝 Meet Me Here'}
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleShareRoute(true)}
-                className="inline-flex items-center gap-1 rounded-xl bg-emerald-600/90 px-2.5 py-2 text-xs font-bold text-white hover:bg-emerald-500 transition"
-              >
-                WhatsApp
-              </button>
 
               <div className="flex items-center rounded-xl bg-white/[0.07] p-1 ring-1 ring-white/10">
                 <Languages className="h-3.5 w-3.5 text-slate-400 ml-2 mr-1" />
@@ -1332,6 +1269,17 @@ export const RoutePage: React.FC = () => {
               </button>
               <button
                 type="button"
+                onClick={() => {
+                  setMobileToolsOpen(false);
+                  setReportIssueOpen(true);
+                }}
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-amber-500/20 px-3 py-2 text-xs font-extrabold text-amber-200 ring-1 ring-amber-400/40"
+              >
+                <Flag className="h-4 w-4 shrink-0" />
+                Report Issue
+              </button>
+              <button
+                type="button"
                 onClick={() => void handleShareMeetAtCurrentStep()}
                 className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-teal-500/20 px-3 py-2 text-xs font-extrabold text-teal-200 ring-1 ring-teal-400/40"
               >
@@ -1345,6 +1293,20 @@ export const RoutePage: React.FC = () => {
                 <Share2 className="h-4 w-4 shrink-0" />
                 WhatsApp Share
               </button>
+              <button
+                type="button"
+                onClick={toggleTheme}
+                className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-bold ring-1 transition ${
+                  isCyber
+                    ? 'bg-cyan-500/20 text-amber-300 ring-cyan-400/40 hover:bg-cyan-500/30'
+                    : 'bg-white/[0.07] text-cyan-300 ring-white/10 hover:bg-white/15'
+                }`}
+                title={isCyber ? 'Switch to Daylight Glass Theme' : 'Switch to Midnight Cyber Glass Theme'}
+              >
+                {isCyber ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+                <span>{isCyber ? 'Day' : 'Cyber'}</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => setHapticsEnabled((v) => !v)}
@@ -1382,106 +1344,33 @@ export const RoutePage: React.FC = () => {
               </div>
             )}
 
-            {/* Mobility Profiles + Avoid Crowds + Alternative Pills (Clean wrapping — zero off-screen clipping!) */}
+            {/* Clean Walk vs Wheelchair Selector */}
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+              <div className="grid grid-cols-2 sm:inline-flex w-full sm:w-auto items-center gap-1 rounded-xl bg-white/[0.06] p-1 ring-1 ring-white/10">
                 <button
                   type="button"
-                  onClick={async () => {
-                    if (!pedometerActive) {
-                      try {
-                        const DME = window.DeviceMotionEvent as unknown as {
-                          requestPermission?: () => Promise<'granted' | 'denied'>;
-                        };
-                        if (DME && typeof DME.requestPermission === 'function') {
-                          await DME.requestPermission();
-                        }
-                      } catch {
-                        // Non-iOS browsers do not require permission
-                      }
-                    }
-                    setPedometerActive((v) => !v);
-                  }}
-                  className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-extrabold ring-1 transition ${
-                    pedometerActive
-                      ? 'bg-emerald-500 text-slate-950 ring-emerald-300 shadow'
-                      : 'bg-white/[0.08] text-cyan-200 ring-white/15 hover:bg-white/15'
+                  onClick={() => updateRouteParams(effectiveFromId, effectiveToId, 'walk')}
+                  className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold whitespace-nowrap transition ${
+                    profileParam === 'walk'
+                      ? 'bg-white text-slate-950 shadow-sm'
+                      : 'text-slate-300 hover:text-white'
                   }`}
-                  title="Hands-free accelerometer step counter — auto-advances turns & speaks directions as you walk!"
                 >
-                  <Footprints className="h-3.5 w-3.5 shrink-0" />
-                  <span>
-                    {pedometerActive
-                      ? `Auto-Walk ON (${stepFootsteps})`
-                      : 'Auto-Walk'}
-                  </span>
+                  <Footprints className="h-3.5 w-3.5 text-cyan-500 shrink-0" />
+                  Walk (Fastest)
                 </button>
-                {pedometerActive && route && activeStepIdx < route.steps.length - 1 && (
-                  <button
-                    type="button"
-                    onClick={advanceOneFootstep}
-                    className="inline-flex min-h-[40px] items-center justify-center rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-emerald-300 ring-1 ring-emerald-400/35 hover:bg-white/20"
-                    title="Simulate 1 walking step"
-                  >
-                    +1 Step
-                  </button>
-                )}
-
                 <button
                   type="button"
-                  onClick={() =>
-                    updateRouteParams(effectiveFromId, effectiveToId, profileParam, {
-                      avoidCrowds: !avoidCrowdsParam,
-                    })
-                  }
-                  className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold ring-1 whitespace-nowrap transition ${
-                    avoidCrowdsParam
-                      ? 'bg-violet-500/25 text-violet-200 ring-violet-400/50'
-                      : 'bg-white/[0.06] text-slate-200 ring-white/15 hover:text-white'
+                  onClick={() => updateRouteParams(effectiveFromId, effectiveToId, 'wheelchair')}
+                  className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold whitespace-nowrap transition ${
+                    profileParam === 'wheelchair'
+                      ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                      : 'text-slate-300 hover:text-white'
                   }`}
                 >
-                  <Users className="h-3.5 w-3.5 text-violet-400 shrink-0" />
-                  {avoidCrowdsParam ? 'Quiet ✓' : 'Avoid Crowds'}
+                  <Accessibility className="h-3.5 w-3.5 shrink-0" />
+                  Wheelchair (Lift Only)
                 </button>
-
-                <div className="grid grid-cols-3 sm:inline-flex w-full sm:w-auto items-center gap-1 rounded-xl bg-white/[0.06] p-1 ring-1 ring-white/10">
-                  <button
-                    type="button"
-                    onClick={() => updateRouteParams(effectiveFromId, effectiveToId, 'walk')}
-                    className={`inline-flex min-h-[40px] items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-bold whitespace-nowrap transition ${
-                      profileParam === 'walk'
-                        ? 'bg-white text-slate-950 shadow-sm'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    <Footprints className="h-3.5 w-3.5 text-cyan-500 shrink-0" />
-                    Walk
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => updateRouteParams(effectiveFromId, effectiveToId, 'wheelchair')}
-                    className={`inline-flex min-h-[40px] items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-bold whitespace-nowrap transition ${
-                      profileParam === 'wheelchair'
-                        ? 'bg-emerald-500 text-slate-950 shadow-sm'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    <Accessibility className="h-3.5 w-3.5 shrink-0" />
-                    Wheelchair
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => updateRouteParams(effectiveFromId, effectiveToId, 'stretcher')}
-                    className={`inline-flex min-h-[40px] items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-bold whitespace-nowrap transition ${
-                      profileParam === 'stretcher'
-                        ? 'bg-amber-400 text-slate-950 shadow-sm'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    <Bed className="h-3.5 w-3.5 shrink-0" />
-                    Stretcher
-                  </button>
-                </div>
               </div>
 
               {route && route.alternatives.length > 0 && (
@@ -1619,7 +1508,7 @@ export const RoutePage: React.FC = () => {
           <div
             className={`${
               multiStops.length > 2 || mobileToolsOpen ? 'flex' : 'hidden lg:flex'
-            } rounded-2xl bg-white p-3.5 ring-1 ring-slate-200/80 shadow-soft flex-wrap items-center justify-between gap-2.5`}
+            } card rounded-2xl bg-white p-3.5 ring-1 ring-slate-200/80 shadow-soft flex-wrap items-center justify-between gap-2.5`}
           >
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
               <span className="inline-flex items-center gap-1 font-extrabold text-slate-800 mr-1">
@@ -1777,7 +1666,7 @@ export const RoutePage: React.FC = () => {
         ) : route ? (
           <div>
             {/* Mobile-First 3-Tab Native Navigation Switcher (Google Street View Default) */}
-            <div className="lg:hidden grid grid-cols-3 gap-1 rounded-2xl bg-white p-1 ring-1 ring-slate-200/90 shadow-soft mb-3">
+            <div className="lg:hidden card grid grid-cols-3 gap-1 rounded-2xl bg-white p-1 ring-1 ring-slate-200/90 shadow-soft mb-3">
               <button
                 type="button"
                 onClick={() => {
@@ -2048,7 +1937,7 @@ export const RoutePage: React.FC = () => {
 
                 {/* Mobile 2D / 3D Sub-Switcher (Only shown when Map tab is active on phones) */}
                 {mobileViewMode === 'map' && !showStreetStage && (
-                  <div className="lg:hidden flex items-center justify-between gap-2 rounded-xl bg-white px-3 py-1.5 ring-1 ring-slate-200/80">
+                  <div className="lg:hidden card flex items-center justify-between gap-2 rounded-xl bg-white px-3 py-1.5 ring-1 ring-slate-200/80">
                     <span className="text-xs font-bold text-slate-700 truncate">
                       Floor Blueprint &amp; 3D
                     </span>
@@ -2257,6 +2146,7 @@ export const RoutePage: React.FC = () => {
                           );
                           if (idx >= 0) handleStepClick(route.steps[idx], idx);
                         }}
+                        dark={isCyber}
                       />
 
                       {/* Floating Step Picture-in-Picture Landmark Card (Desktop only; Mobile uses sticky bottom dock) */}
@@ -2341,7 +2231,7 @@ export const RoutePage: React.FC = () => {
 
                 {/* Leg-by-leg summary for multi-stop trips */}
                 {route.legs && route.legs.length > 1 && (
-                  <div className="rounded-2xl bg-white p-3.5 ring-1 ring-slate-200/80 space-y-2">
+                  <div className="card rounded-2xl bg-white p-3.5 ring-1 ring-slate-200/80 space-y-2">
                     <div className="text-xs font-extrabold uppercase tracking-wider text-slate-600">
                       Multi-Stop Leg Breakdown
                     </div>
@@ -2378,10 +2268,10 @@ export const RoutePage: React.FC = () => {
                 }`}
               >
               <div className="flex items-center justify-between px-1">
-                <h2 className="font-display text-base font-extrabold text-slate-900">
+                <h2 className="visitor-heading font-display text-base font-extrabold text-slate-900">
                   Visual Turn-by-Turn Steps ({route.steps.length})
                 </h2>
-                <span className="text-xs text-slate-500">
+                <span className="visitor-muted text-xs text-slate-500">
                   <span className="hidden lg:inline">⌨️ ←/→ Step · Space Play · </span>
                   Tap step to inspect
                 </span>
@@ -2415,7 +2305,7 @@ export const RoutePage: React.FC = () => {
                   ((activeStepIdx + 1) / Math.max(1, route.steps.length)) * 100,
                 );
                 return (
-                  <div className="rounded-2xl bg-white p-3.5 ring-1 ring-slate-200/80 shadow-soft space-y-2">
+                  <div className="card rounded-2xl bg-white p-3.5 ring-1 ring-slate-200/80 shadow-soft space-y-2">
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="font-extrabold uppercase tracking-wider text-slate-600">
                         Journey Elevation · {route.levels.length} Floor
@@ -2564,7 +2454,7 @@ export const RoutePage: React.FC = () => {
                     <div
                       key={`${step.index}-${step.node_id}`}
                       onClick={() => handleStepClick(step, idx)}
-                      className={`cursor-pointer rounded-2xl p-4 transition-all ${
+                      className={`card cursor-pointer rounded-2xl p-4 transition-all ${
                         isActive
                           ? 'bg-white ring-2 ring-indigo-600 shadow-lift'
                           : 'bg-white/90 ring-1 ring-slate-200/80 hover:bg-white hover:ring-slate-300'
@@ -3195,6 +3085,23 @@ export const RoutePage: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+      {/* Visitor Live Map Issue Reporter Modal (auto-tags current route step!) */}
+      {venue && graph && (
+        <ReportMapIssueModal
+          open={reportIssueOpen}
+          onClose={() => setReportIssueOpen(false)}
+          slug={venue.slug}
+          venueName={venue.name}
+          nodes={graph.nodes}
+          defaultNodeId={
+            route?.steps[activeStepIdx]?.node_id ||
+            fromParam ||
+            graph.nodes[0]?.id ||
+            ''
+          }
+          defaultNextNodeId={route?.steps[activeStepIdx + 1]?.node_id ?? null}
+        />
       )}
     </div>
   );

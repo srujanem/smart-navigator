@@ -1,10 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
+  Check,
   CheckCircle2,
+  ExternalLink,
+  Flag,
+  Inbox,
   Loader2,
+  MapPin,
   Search,
   ShieldAlert,
   Unlock,
+  X,
 } from 'lucide-react';
 import {
   createAdminClosure,
@@ -12,7 +19,18 @@ import {
   getAdminClosures,
   getVenue,
   getVenueGraph,
+  updateAdminNode,
+  uploadAdminPhotos,
 } from '../../lib/api';
+import {
+  CROWD_ISSUE_META,
+  CROWD_REPORTS_CHANGED_EVENT,
+  dataUrlToImageFile,
+  fetchVenueCrowdReports,
+  updateVisitorCrowdReportStatus,
+  type VisitorCrowdReport,
+} from '../../lib/crowdReportsStore';
+import { formatLevel } from '../../lib/locationStore';
 import { FloorPlan2D } from '../../components/FloorPlan2D';
 import { ErrorState } from '../../components/ErrorState';
 import { useAdminVenue } from './adminVenueContext';
@@ -31,6 +49,10 @@ export const AdminClosuresPage: React.FC = () => {
   const [venue, setVenue] = useState<VenueDetail | null>(null);
   const [graph, setGraph] = useState<Graph | null>(null);
   const [closures, setClosures] = useState<Closure[]>([]);
+  const [reports, setReports] = useState<VisitorCrowdReport[]>([]);
+  const [reportTab, setReportTab] = useState<'pending' | 'resolved'>('pending');
+  const [actingReportId, setActingReportId] = useState<string | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -47,14 +69,16 @@ export const AdminClosuresPage: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const [v, g, cList] = await Promise.all([
+      const [v, g, cList, rList] = await Promise.all([
         getVenue(selectedSlug),
         getVenueGraph(selectedSlug),
         getAdminClosures(selectedSlug),
+        fetchVenueCrowdReports(selectedSlug),
       ]);
       setVenue(v);
       setGraph(g);
       setClosures(cList);
+      setReports(rList);
       if (g.nodes.length > 0) {
         setSelectedLevel(g.nodes[0].level);
       }
@@ -70,6 +94,19 @@ export const AdminClosuresPage: React.FC = () => {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (!selectedSlug) return;
+    const syncReports = () => {
+      void fetchVenueCrowdReports(selectedSlug).then(setReports);
+    };
+    window.addEventListener(CROWD_REPORTS_CHANGED_EVENT, syncReports);
+    window.addEventListener('storage', syncReports);
+    return () => {
+      window.removeEventListener(CROWD_REPORTS_CHANGED_EVENT, syncReports);
+      window.removeEventListener('storage', syncReports);
+    };
+  }, [selectedSlug]);
 
   const nodeMap = useMemo(() => {
     const m = new Map<string, GNode>();
@@ -149,6 +186,111 @@ export const AdminClosuresPage: React.FC = () => {
     }
   };
 
+  const handleApproveReport = async (rep: VisitorCrowdReport) => {
+    if (!selectedSlug || !graph) return;
+    setActingReportId(rep.id);
+    try {
+      let summary = 'Approved by Admin';
+      const meta = CROWD_ISSUE_META[rep.issue_type];
+
+      if (rep.issue_type === 'lift_broken' || rep.issue_type === 'corridor_blocked') {
+        const openEdges = enrichedEdges.filter((e) => !e.closed);
+        const targetEdges: typeof openEdges = [];
+
+        if (rep.edge_id) {
+          const exact = openEdges.find((e) => e.id === rep.edge_id);
+          if (exact) targetEdges.push(exact);
+        }
+        if (targetEdges.length === 0 && rep.next_node_id) {
+          const between = openEdges.find(
+            (e) =>
+              (e.source === rep.node_id && e.target === rep.next_node_id) ||
+              (e.source === rep.next_node_id && e.target === rep.node_id),
+          );
+          if (between) targetEdges.push(between);
+        }
+        if (targetEdges.length === 0 && rep.issue_type === 'lift_broken') {
+          const liftEdges = openEdges.filter(
+            (e) =>
+              e.kind === 'lift' &&
+              (e.source === rep.node_id || e.target === rep.node_id),
+          );
+          if (liftEdges.length > 0) {
+            targetEdges.push(...liftEdges);
+          } else {
+            const anyFloorLift = openEdges.find(
+              (e) => e.kind === 'lift' && e.level === rep.level,
+            );
+            if (anyFloorLift) targetEdges.push(anyFloorLift);
+          }
+        }
+        if (targetEdges.length === 0) {
+          const attached = openEdges.find(
+            (e) => e.source === rep.node_id || e.target === rep.node_id,
+          );
+          if (attached) targetEdges.push(attached);
+        }
+
+        const closureReason = rep.note ? `${meta.defaultReason}: ${rep.note}` : meta.defaultReason;
+        for (const te of targetEdges) {
+          await createAdminClosure(selectedSlug, te.id, closureReason);
+        }
+        summary =
+          targetEdges.length > 0
+            ? `Blocked ${targetEdges[0].sourceName} ↔ ${targetEdges[0].targetName} & rerouted visitors`
+            : 'Marked issue approved (no open path attached to block)';
+      } else if (rep.issue_type === 'room_renamed' && rep.suggested_name) {
+        await updateAdminNode(rep.node_id, { name: rep.suggested_name.trim() });
+        summary = `Renamed "${rep.node_name}" → "${rep.suggested_name.trim()}"`;
+      }
+
+      if (rep.photo_data_url && (rep.issue_type === 'missing_photo' || rep.issue_type === 'room_renamed')) {
+        const imgFile = await dataUrlToImageFile(
+          rep.photo_data_url,
+          `visitor-report-${rep.id}.webp`,
+        );
+        await uploadAdminPhotos(selectedSlug, rep.node_id, [imgFile], null, true);
+        summary =
+          rep.issue_type === 'missing_photo'
+            ? `Promoted visitor photo to "${rep.node_name}" AI dataset`
+            : `${summary} + added photo`;
+      }
+
+      await updateVisitorCrowdReportStatus(selectedSlug, rep.id, 'approved', summary);
+      const [g, cList, rList] = await Promise.all([
+        getVenueGraph(selectedSlug),
+        getAdminClosures(selectedSlug),
+        fetchVenueCrowdReports(selectedSlug),
+      ]);
+      setGraph(g);
+      setClosures(cList);
+      setReports(rList);
+      setToastMsg(summary);
+      window.setTimeout(() => setToastMsg(null), 4500);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Failed to apply report.');
+    } finally {
+      setActingReportId(null);
+    }
+  };
+
+  const handleDismissReport = async (rep: VisitorCrowdReport) => {
+    if (!selectedSlug) return;
+    setActingReportId(rep.id);
+    try {
+      await updateVisitorCrowdReportStatus(
+        selectedSlug,
+        rep.id,
+        'dismissed',
+        'Dismissed by Admin',
+      );
+      const rList = await fetchVenueCrowdReports(selectedSlug);
+      setReports(rList);
+    } finally {
+      setActingReportId(null);
+    }
+  };
+
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center py-20">
@@ -170,17 +312,193 @@ export const AdminClosuresPage: React.FC = () => {
   }
 
   const selectedEdgeObj = enrichedEdges.find((e) => e.id === selectedEdgeId);
+  const pendingReports = reports.filter((r) => r.status === 'pending');
+  const resolvedReports = reports.filter((r) => r.status !== 'pending');
+  const shownReports = reportTab === 'pending' ? pendingReports : resolvedReports;
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
+      {toastMsg && (
+        <div className="fixed bottom-20 sm:bottom-5 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 rounded-2xl bg-slate-950 px-4 py-3 text-xs font-extrabold text-emerald-300 shadow-2xl ring-1 ring-emerald-400/50">
+          <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+          <span>{toastMsg}</span>
+        </div>
+      )}
+
       {/* Header */}
       <div>
         <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-950">
-          Real-Time Corridor & Lift Closures
+          Real-Time Closures &amp; Visitor Crowd-Reports
         </h1>
         <p className="text-xs sm:text-sm text-slate-500">
-          {selectedVenue?.name} · Block any hallway, staircase, or elevator in 1 click — visitor A* routing immediately detours around closed links
+          {selectedVenue?.name} · Approve visitor issue reports in 1 click or block any hallway, staircase, or elevator to auto-reroute visitors
         </p>
+      </div>
+
+      {/* VISITOR CROWD-REPORTS 1-CLICK APPROVAL INBOX */}
+      <div className="card p-5 sm:p-6 space-y-4 ring-1 ring-indigo-200/80 bg-gradient-to-br from-white via-white to-indigo-50/40">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2">
+            <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-indigo-600 text-white shadow-sm">
+              <Inbox className="h-4 w-4" />
+            </div>
+            <div>
+              <h2 className="font-display text-base font-extrabold text-slate-900 flex items-center gap-2">
+                <span>Visitor Crowd-Reports Inbox</span>
+                {pendingReports.length > 0 && (
+                  <span className="rounded-full bg-rose-600 px-2.5 py-0.5 text-[11px] font-black text-white">
+                    {pendingReports.length} Pending
+                  </span>
+                )}
+              </h2>
+              <p className="text-xs text-slate-500">
+                Issues reported by visitors while walking routes — 1 click blocks broken lifts/corridors, updates room names, or promotes doorway photos
+              </p>
+            </div>
+          </div>
+
+          <div className="inline-flex rounded-xl bg-slate-100 p-1">
+            <button
+              type="button"
+              onClick={() => setReportTab('pending')}
+              className={`rounded-lg px-3 py-1.5 text-xs font-extrabold transition ${
+                reportTab === 'pending'
+                  ? 'bg-white text-indigo-700 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Pending ({pendingReports.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setReportTab('resolved')}
+              className={`rounded-lg px-3 py-1.5 text-xs font-extrabold transition ${
+                reportTab === 'resolved'
+                  ? 'bg-white text-indigo-700 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              History ({resolvedReports.length})
+            </button>
+          </div>
+        </div>
+
+        {shownReports.length === 0 ? (
+          <div className="flex items-center gap-2.5 rounded-2xl bg-slate-50 p-4 text-xs font-semibold text-slate-600 ring-1 ring-slate-200/80">
+            <Flag className="h-4 w-4 text-indigo-500 shrink-0" />
+            <span>
+              {reportTab === 'pending'
+                ? 'No pending visitor reports right now. Visitors can tap "Report Issue" on any route or venue page.'
+                : 'No resolved crowd-reports yet.'}
+            </span>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            {shownReports.map((rep) => {
+              const meta = CROWD_ISSUE_META[rep.issue_type] ?? CROWD_ISSUE_META.other;
+              const busy = actingReportId === rep.id;
+              return (
+                <div
+                  key={rep.id}
+                  className="flex flex-col justify-between gap-3 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <span
+                        className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ring-1 ${meta.badgeClass}`}
+                      >
+                        {meta.label}
+                      </span>
+                      <span className="text-[10px] font-semibold text-slate-400">
+                        {new Date(rep.created_at).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
+                      <MapPin className="h-4 w-4 text-indigo-600 shrink-0" />
+                      <span className="truncate">{rep.node_name}</span>
+                      <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600 shrink-0">
+                        {formatLevel(rep.level)}
+                      </span>
+                    </div>
+
+                    {rep.suggested_name && (
+                      <div className="rounded-xl bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-900 ring-1 ring-indigo-200">
+                        Suggested New Sign: &ldquo;{rep.suggested_name}&rdquo;
+                      </div>
+                    )}
+
+                    {rep.note && (
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        &ldquo;{rep.note}&rdquo;
+                      </p>
+                    )}
+
+                    {rep.photo_data_url &&
+                      rep.photo_data_url.startsWith('data:image/') && (
+                        <img
+                          src={rep.photo_data_url}
+                          alt="Visitor attached report"
+                          className="h-28 w-full rounded-xl object-cover ring-1 ring-slate-200"
+                        />
+                      )}
+
+                    {rep.status !== 'pending' && (
+                      <div
+                        className={`rounded-xl px-2.5 py-1.5 text-[11px] font-bold ${
+                          rep.status === 'approved'
+                            ? 'bg-emerald-50 text-emerald-800'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {rep.status === 'approved' ? '✓ ' : '✕ '}
+                        {rep.resolution_summary || rep.status.toUpperCase()}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                    <Link
+                      to={`/admin/map-editor?venue=${encodeURIComponent(selectedSlug)}&node=${encodeURIComponent(rep.node_id)}`}
+                      className="inline-flex items-center gap-1 text-[11px] font-extrabold text-indigo-600 hover:underline"
+                    >
+                      <ExternalLink className="h-3 w-3" /> Inspect on Map
+                    </Link>
+
+                    {rep.status === 'pending' && (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleDismissReport(rep)}
+                          className="inline-flex items-center gap-1 rounded-xl bg-slate-100 px-2.5 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-200 disabled:opacity-50"
+                        >
+                          <X className="h-3.5 w-3.5" /> Dismiss
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleApproveReport(rep)}
+                          className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-extrabold text-white shadow-sm hover:bg-emerald-500 disabled:opacity-50"
+                        >
+                          {busy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Check className="h-3.5 w-3.5" />
+                          )}
+                          <span>{meta.shortAction}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Active Closures List */}

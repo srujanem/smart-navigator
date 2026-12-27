@@ -390,6 +390,18 @@ export const SmartBulkOcrSortModal: React.FC<{
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
+            onDragOver={(e) => {
+              if (e.dataTransfer?.types?.includes('Files')) {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'copy';
+              }
+            }}
+            onDrop={(e) => {
+              if (e.dataTransfer?.files?.length) {
+                e.preventDefault();
+                void handleFilesSelected(e.dataTransfer.files);
+              }
+            }}
             className="w-full rounded-2xl border-2 border-dashed border-indigo-300 bg-indigo-50/50 p-8 text-center hover:bg-indigo-50 transition space-y-2"
           >
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-600 text-white shadow">
