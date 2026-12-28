@@ -2760,103 +2760,6 @@ export const AdminMapBuilderPage: React.FC = () => {
 
           <button
             type="button"
-            disabled={preparingPhotoStamps || busyAction}
-            onClick={() => photoStampInputRef.current?.click()}
-            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-indigo-50 px-3 py-2 text-xs font-extrabold text-indigo-800 ring-1 ring-indigo-200 hover:bg-indigo-100 transition"
-            title="Pick multiple room photos and click each room's exact location on the floorplan!"
-          >
-            {preparingPhotoStamps ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
-            ) : (
-              <Wand2 className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
-            )}
-            <span>Photo-Pin Stamper</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSmartSortModalOpen(true)}
-            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-cyan-50 px-3 py-2 text-xs font-extrabold text-cyan-900 ring-1 ring-cyan-200 hover:bg-cyan-100 transition"
-            title="Bulk upload up to 60 door photos — Signboard OCR auto-matches each photo to its room!"
-          >
-            <Sparkles className="h-3.5 w-3.5 text-cyan-600 shrink-0" />
-            <span>OCR Bulk Upload</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setWalkVideoModalOpen(true)}
-            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-2 text-xs font-bold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 transition"
-            title="Auto-map corridor rooms & door numbers from a single walkthrough video!"
-          >
-            <Film className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
-            <span>Walk Video</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowBatchGenerator((v) => !v)}
-            className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold ring-1 transition ${
-              showBatchGenerator
-                ? 'bg-indigo-600 text-white ring-indigo-600 shadow-sm'
-                : 'bg-white text-slate-700 ring-slate-200 hover:bg-slate-50'
-            }`}
-            title="Generate an aligned row or double-sided corridor of rooms (e.g. 101–110) in 1 click!"
-          >
-            <LayoutGrid className="h-3.5 w-3.5 shrink-0" />
-            <span>Batch Wing</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={busyAction}
-            onClick={async () => {
-              setBusyAction(true);
-              try {
-                const res = await autoConnectAdminGraph(venue.slug);
-                await loadMapBundle(true);
-                await refreshVenues();
-                showToast(
-                  `Smart MST connected ${res.total_nodes} spots & ${res.total_edges} paths (+${res.edges_created} new)!`,
-                );
-              } catch (err) {
-                showToast(err instanceof Error ? err.message : 'Auto-connect failed.');
-              } finally {
-                setBusyAction(false);
-              }
-            }}
-            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white shadow-sm hover:bg-emerald-500 transition"
-            title="Connect all disconnected rooms, corridors, and vertical lift/stair shafts intelligently"
-          >
-            <GitCommit className="h-3.5 w-3.5 shrink-0" />
-            <span>Auto-Connect</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowScaleCalibrator((v) => !v)}
-            className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold ring-1 transition ${
-              showScaleCalibrator
-                ? 'bg-cyan-600 text-white ring-cyan-600 shadow-sm'
-                : 'bg-white text-slate-700 ring-slate-200 hover:bg-slate-50'
-            }`}
-            title="Calibrate real-world meters or walking steps between any 2 pins"
-          >
-            <Ruler className="h-3.5 w-3.5 shrink-0" />
-            <span>Scale Ruler</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => coverInputRef.current?.click()}
-            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-2 text-xs font-bold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 transition"
-          >
-            <ImageIcon className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
-            <span>Cover</span>
-          </button>
-
-          <button
-            type="button"
             disabled={busyAction}
             onClick={() => void handleCleanVenueMapData()}
             className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl bg-amber-50 px-2.5 py-2 text-xs font-bold text-amber-800 ring-1 ring-amber-200 hover:bg-amber-500 hover:text-white transition"
@@ -3348,7 +3251,7 @@ export const AdminMapBuilderPage: React.FC = () => {
           )}
         </div>
 
-        {/* Entrance / Emergency Default Selectors */}
+        {/* Main Entrance Default Selector */}
         <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 text-xs w-full lg:w-auto">
           <select
             value={venue.entrance_node_id || ''}
@@ -3362,22 +3265,6 @@ export const AdminMapBuilderPage: React.FC = () => {
             {graph.nodes.map((n) => (
               <option key={n.id} value={n.id}>
                 Entrance: {n.name}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={venue.emergency_node_id || ''}
-            onChange={(e) =>
-              void handleSetSpecialVenueNode('emergency_node_id', e.target.value)
-            }
-            className="min-h-[40px] rounded-xl bg-rose-50/70 px-3 py-2 text-xs font-semibold text-rose-800 ring-1 ring-rose-200"
-            title="Emergency SOS Destination"
-          >
-            <option value="">SOS Target: None</option>
-            {graph.nodes.map((n) => (
-              <option key={n.id} value={n.id}>
-                SOS: {n.name}
               </option>
             ))}
           </select>
