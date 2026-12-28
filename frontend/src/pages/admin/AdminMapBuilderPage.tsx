@@ -3802,7 +3802,6 @@ export const AdminMapBuilderPage: React.FC = () => {
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <span>🛤️</span>
                 <span className="sm:hidden">Corridor Path</span>
                 <span className="hidden sm:inline">3. Corridor Path</span>
               </button>
@@ -3837,7 +3836,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                   }`}
                   title="Magnetically snap pins to grid"
                 >
-                  🧲 {snapToGrid ? 'Snap' : 'Free'}
+                  {snapToGrid ? 'Snap' : 'Free'}
                 </button>
                 {snapToGrid && (
                   <select
@@ -3863,7 +3862,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                 }`}
                 title="Auto-connect newly dropped pins to the nearest corridor/pin on the same floor"
               >
-                <span>🔗 {autoLinkDropped ? 'Auto-Link' : 'Manual'}</span>
+                <span>{autoLinkDropped ? 'Auto-Link' : 'Manual'}</span>
               </button>
 
               <button
@@ -4068,7 +4067,6 @@ export const AdminMapBuilderPage: React.FC = () => {
                 }`}
                 title="Draw a walkable hallway corridor pathway instead of a single dot"
               >
-                <span className="text-sm">🛤️</span>
                 <span>{editorMode === 'draw_corridor' ? 'Drawing Corridor...' : 'Draw Corridor'}</span>
               </button>
 
@@ -4079,7 +4077,6 @@ export const AdminMapBuilderPage: React.FC = () => {
                 className="min-h-[40px] shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-amber-50 px-3.5 py-1.5 text-xs font-extrabold text-amber-950 ring-1 ring-amber-300 hover:bg-amber-100 active:scale-95 transition select-none"
                 title="Auto-trace orthogonal hallways around blueprint walls and split corridors at 90° room doorways"
               >
-                <span className="text-sm">🪄</span>
                 <span>Auto-Trace Routes</span>
               </button>
 
@@ -4142,7 +4139,6 @@ export const AdminMapBuilderPage: React.FC = () => {
                 className="min-h-[40px] shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-extrabold text-cyan-300 ring-1 ring-slate-700 hover:bg-slate-800 active:scale-95 transition"
                 title="Add a new draggable and resizable building block"
               >
-                <span className="text-sm">🏢</span>
                 <span>+ Building</span>
               </button>
             </div>

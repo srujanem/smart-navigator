@@ -90,7 +90,6 @@ const App: React.FC = () => {
             <Route path="/v/:slug/route" element={<RoutePage />} />
             <Route path="/v/:slug/people" element={<PeoplePage />} />
             <Route path="/v/:slug/kiosk" element={<LobbyKioskPage />} />
-            <Route path="/kiosk/:slug" element={<LobbyKioskPage />} />
 
             <Route path="/admin/login" element={<AdminLoginPage />} />
             <Route path="/admin" element={<AdminLayout />}>

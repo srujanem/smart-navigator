@@ -46,7 +46,6 @@ import { FloorPlan2D } from '../components/FloorPlan2D';
 import { IsometricVenueArt } from '../components/VenueCard';
 import { PhotoLocateModal, type ConfirmedSpot } from '../components/PhotoLocateModal';
 import { QrScannerModal } from '../components/QrScannerModal';
-import { AiConciergeModal } from '../components/AiConciergeModal';
 import { ReportMapIssueModal } from '../components/ReportMapIssueModal';
 import { StatusChip, VenueTypeBadge } from '../components/StatusChip';
 import { ErrorState, Skeleton3D, VenueHubSkeleton } from '../components/ErrorState';
@@ -154,7 +153,6 @@ export const VenuePage: React.FC = () => {
   const [listening, setListening] = useState(false);
 
   // Offline Pack State
-  const [conciergeOpen, setConciergeOpen] = useState(false);
   const [reportIssueOpen, setReportIssueOpen] = useState(false);
   const [savingOfflinePct, setSavingOfflinePct] = useState<number | null>(null);
   const [savedOfflineReady, setSavedOfflineReady] = useState<boolean>(() =>
@@ -1691,14 +1689,6 @@ export const VenuePage: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => setConciergeOpen(true)}
-              className="flex min-h-[44px] items-center justify-center gap-1 rounded-xl bg-white/10 px-1.5 text-[11px] font-extrabold text-cyan-200 ring-1 ring-white/15 active:scale-[0.98]"
-            >
-              <Bot className="h-3.5 w-3.5 shrink-0" />
-              <span>Ask AI</span>
-            </button>
-            <button
-              type="button"
               onClick={() => setReportIssueOpen(true)}
               className="flex min-h-[44px] items-center justify-center gap-1 rounded-xl bg-amber-500/20 px-1.5 text-[11px] font-extrabold text-amber-200 ring-1 ring-amber-400/35 active:scale-[0.98]"
             >
@@ -1817,16 +1807,6 @@ export const VenuePage: React.FC = () => {
             );
           }
         }}
-      />
-
-      {/* AI Campus & Hospital Concierge Modal */}
-      <AiConciergeModal
-        open={conciergeOpen}
-        onClose={() => setConciergeOpen(false)}
-        venue={venue}
-        graph={graph}
-        people={people}
-        currentStartNodeId={visitorLoc?.nodeId ?? venue.entrance_node_id ?? null}
       />
 
       {/* Visitor Live Map Issue Reporter Modal */}

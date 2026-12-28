@@ -70,25 +70,6 @@ import { isVideoFile, stitchMultiplePhotosTo360 } from '../../lib/panorama360';
 import { formatLevel } from '../../lib/locationStore';
 import { Camera360CaptureModal } from '../../components/Camera360CaptureModal';
 import { CorridorWalkVideoModal } from '../../components/CorridorWalkVideoModal';
-import {
-  CloudSyncModal,
-  ExamEventManagerModal,
-  HotspotEditorModal,
-} from '../../components/AdminSmartToolsModals';
-import { PrintableQrSheetModal } from '../../components/PrintableQrSheetModal';
-import {
-  DatasetAccuracyAuditModal,
-  SmartBulkOcrSortModal,
-} from '../../components/DatasetSmartModals';
-import {
-  ExifTimeWalkInterpolatorModal,
-  FolderAndZipTreeImportModal,
-} from '../../components/AdminFolderAndTimeWalkModals';
-import {
-  AdminAiMatchSandboxModal,
-  BulkGalleryManagerModal,
-} from '../../components/AdminGalleryAndSandboxModals';
-import { GuidedWalkCaptureModal } from '../../components/GuidedWalkCaptureModal';
 import { PhotoStudioEditorModal } from '../../components/PhotoStudioEditorModal';
 import { ErrorState } from '../../components/ErrorState';
 import { useAdminVenue } from './adminVenueContext';
@@ -121,21 +102,8 @@ export const AdminDatasetPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Smart Admin Power Modals (Cloud Sync, Exam USN Finder, QR Sheet, 360° Door Hotspots, Corridor Video)
-  const [cloudModalOpen, setCloudModalOpen] = useState(false);
-  const [examModalOpen, setExamModalOpen] = useState(false);
-  const [qrModalOpen, setQrModalOpen] = useState(false);
+  // Corridor Video & Photo Studio Modals
   const [walkVideoModalOpen, setWalkVideoModalOpen] = useState(false);
-  const [auditModalOpen, setAuditModalOpen] = useState(false);
-  const [smartSortModalOpen, setSmartSortModalOpen] = useState(false);
-  const [hotspotRoom, setHotspotRoom] = useState<DatasetNode | null>(null);
-
-  // 6 Admin Image & Upload Superpower Modals
-  const [folderTreeModalOpen, setFolderTreeModalOpen] = useState(false);
-  const [guidedWalkModalOpen, setGuidedWalkModalOpen] = useState(false);
-  const [timeWalkModalOpen, setTimeWalkModalOpen] = useState(false);
-  const [bulkGalleryModalOpen, setBulkGalleryModalOpen] = useState(false);
-  const [aiSandboxModalOpen, setAiSandboxModalOpen] = useState(false);
   const [studioPhotoTarget, setStudioPhotoTarget] = useState<{
     photoId: string;
     nodeId: string;
@@ -661,42 +629,6 @@ export const AdminDatasetPage: React.FC = () => {
             />
             <button
               type="button"
-              onClick={() => setCloudModalOpen(true)}
-              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-cyan-500/15 px-3 py-2 text-xs font-bold text-cyan-200 ring-1 ring-cyan-400/35 hover:bg-cyan-500/25 transition"
-              title="Configure Cloud Sync across all devices"
-            >
-              <Cloud className="h-3.5 w-3.5 text-cyan-300 shrink-0" />
-              <span>Cloud Sync</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setExamModalOpen(true)}
-              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-indigo-500/20 px-3 py-2 text-xs font-bold text-indigo-200 ring-1 ring-indigo-400/35 hover:bg-indigo-500/30 transition"
-              title="Upload Exam USN or Event Hall CSV mapping"
-            >
-              <GraduationCap className="h-3.5 w-3.5 text-indigo-300 shrink-0" />
-              <span>Exams / USN</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setAuditModalOpen(true)}
-              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-emerald-500/20 px-3 py-2 text-xs font-bold text-emerald-200 ring-1 ring-emerald-400/35 hover:bg-emerald-500/30 transition"
-              title="Run pre-flight lookalike frame & coverage accuracy audit"
-            >
-              <ShieldCheck className="h-3.5 w-3.5 text-emerald-300 shrink-0" />
-              <span>Accuracy Audit</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setQrModalOpen(true)}
-              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-slate-200 ring-1 ring-white/15 hover:bg-white/15 transition"
-              title="Generate Printable Wall QR Stickers"
-            >
-              <QrCode className="h-3.5 w-3.5 text-emerald-300 shrink-0" />
-              <span>QR Sheet</span>
-            </button>
-            <button
-              type="button"
               onClick={() => void exportVenuePackage(selectedSlug)}
               className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-slate-200 ring-1 ring-white/15 hover:bg-white/15 transition"
               title="Export portable venue file"
@@ -769,124 +701,6 @@ export const AdminDatasetPage: React.FC = () => {
       </div>
 
       {/* ================================================================= */}
-      {/* ADMIN IMAGE & UPLOAD SUPERPOWER STUDIO (ALL 6 PRO TOOLS)          */}
-      {/* ================================================================= */}
-      <div className="rounded-3xl bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 p-4 text-white ring-1 ring-indigo-400/30 shadow-lg space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-cyan-300" />
-            <span className="font-display text-xs sm:text-sm font-extrabold uppercase tracking-wider text-cyan-200">
-              Admin Image &amp; Upload Superpowers
-            </span>
-          </div>
-          <span className="text-[11px] text-slate-300">
-            Import folders/.zip, walk-capture with compass, edit &amp; blur faces, EXIF time-walk,
-            bulk dedup &amp; test AI vision
-          </span>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-          <button
-            type="button"
-            onClick={() => setFolderTreeModalOpen(true)}
-            className="flex flex-col items-start gap-1 rounded-2xl bg-indigo-500/15 hover:bg-indigo-500/25 p-3 text-left ring-1 ring-indigo-400/35 transition"
-          >
-            <div className="flex items-center gap-1.5 text-xs font-extrabold text-indigo-200">
-              <FolderTree className="h-4 w-4 text-indigo-300 shrink-0" />
-              <span>Folder / .ZIP</span>
-            </div>
-            <span className="text-[10px] text-slate-300 leading-tight">
-              Auto-map Building → Floor → Room trees
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setGuidedWalkModalOpen(true)}
-            className="flex flex-col items-start gap-1 rounded-2xl bg-emerald-500/15 hover:bg-emerald-500/25 p-3 text-left ring-1 ring-emerald-400/35 transition"
-          >
-            <div className="flex items-center gap-1.5 text-xs font-extrabold text-emerald-200">
-              <Footprints className="h-4 w-4 text-emerald-300 shrink-0" />
-              <span>Walk Capture</span>
-            </div>
-            <span className="text-[10px] text-slate-300 leading-tight">
-              Rear cam + live compass + auto-advance
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTimeWalkModalOpen(true)}
-            className="flex flex-col items-start gap-1 rounded-2xl bg-cyan-500/15 hover:bg-cyan-500/25 p-3 text-left ring-1 ring-cyan-400/35 transition"
-          >
-            <div className="flex items-center gap-1.5 text-xs font-extrabold text-cyan-200">
-              <Clock className="h-4 w-4 text-cyan-300 shrink-0" />
-              <span>EXIF Time-Walk</span>
-            </div>
-            <span className="text-[10px] text-slate-300 leading-tight">
-              Interpolate corridor shots by timestamp
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              const firstWithPhoto = dataset.nodes.find((n) => n.photos.length > 0);
-              if (firstWithPhoto) {
-                const ph = firstWithPhoto.photos[0];
-                setStudioPhotoTarget({
-                  photoId: ph.id,
-                  nodeId: firstWithPhoto.node_id,
-                  roomName: firstWithPhoto.name,
-                  photoUrl: ph.url,
-                  ocrText: ph.ocr_text,
-                });
-              } else {
-                showToast('Upload at least one photo first, or tap "Studio" on any room photo!');
-              }
-            }}
-            className="flex flex-col items-start gap-1 rounded-2xl bg-violet-500/15 hover:bg-violet-500/25 p-3 text-left ring-1 ring-violet-400/35 transition"
-          >
-            <div className="flex items-center gap-1.5 text-xs font-extrabold text-violet-200">
-              <Sliders className="h-4 w-4 text-violet-300 shrink-0" />
-              <span>Photo Studio</span>
-            </div>
-            <span className="text-[10px] text-slate-300 leading-tight">
-              Privacy blur, straighten &amp; box Sign OCR
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setBulkGalleryModalOpen(true)}
-            className="flex flex-col items-start gap-1 rounded-2xl bg-amber-500/15 hover:bg-amber-500/25 p-3 text-left ring-1 ring-amber-400/35 transition"
-          >
-            <div className="flex items-center gap-1.5 text-xs font-extrabold text-amber-200">
-              <Grid className="h-4 w-4 text-amber-300 shrink-0" />
-              <span>Bulk &amp; Dedup</span>
-            </div>
-            <span className="text-[10px] text-slate-300 leading-tight">
-              Contact sheet + 1-click burst cleaner
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setAiSandboxModalOpen(true)}
-            className="flex flex-col items-start gap-1 rounded-2xl bg-fuchsia-500/15 hover:bg-fuchsia-500/25 p-3 text-left ring-1 ring-fuchsia-400/35 transition"
-          >
-            <div className="flex items-center gap-1.5 text-xs font-extrabold text-fuchsia-200">
-              <FlaskConical className="h-4 w-4 text-fuchsia-300 shrink-0" />
-              <span>AI Sandbox</span>
-            </div>
-            <span className="text-[10px] text-slate-300 leading-tight">
-              Test Top-5 vision match &amp; 1-tap train
-            </span>
-          </button>
-        </div>
-      </div>
-
-      {/* ================================================================= */}
       {/* STEP 1: UNIFIED ADD ROOM + FLOOR + DIRECT PHOTO/360° INPUT        */}
       {/* ================================================================= */}
       <div className="rounded-3xl bg-white p-4 ring-1 ring-slate-200 shadow-sm space-y-3">
@@ -922,16 +736,6 @@ export const AdminDatasetPage: React.FC = () => {
             >
               <Film className="h-4 w-4 text-indigo-600 shrink-0" />
               <span>1-Walk Video Auto-Map</span>
-            </button>
-            <button
-              type="button"
-              disabled={Boolean(busyBulk)}
-              onClick={() => setSmartSortModalOpen(true)}
-              className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-cyan-50 px-3.5 py-2 text-xs font-extrabold text-cyan-900 ring-1 ring-cyan-200 hover:bg-cyan-100 transition"
-              title="Drop multiple door photos — AI Signboard OCR auto-matches each photo to its exact room!"
-            >
-              <Sparkles className="h-4 w-4 text-cyan-600 shrink-0" />
-              <span>Smart OCR Auto-Sort</span>
             </button>
             <button
               type="button"
@@ -1468,19 +1272,10 @@ export const AdminDatasetPage: React.FC = () => {
                   </label>
                 </div>
 
-                {/* Expandable Saved Photos Manager + 360° Door Hotspot Linker */}
+                {/* Expandable Saved Photos Manager */}
                 {rm.photos.length > 0 && (
                   <div className="pt-1 border-t border-slate-100">
-                    <div className="flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setHotspotRoom(rm)}
-                        className="min-h-[40px] inline-flex items-center gap-1 rounded-xl bg-emerald-50 px-2.5 py-1.5 text-[11px] font-extrabold text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100 transition"
-                        title="Tap doors inside this photo to create clickable Street View portals"
-                      >
-                        <MousePointerClick className="h-3.5 w-3.5 text-emerald-600" />
-                        <span>Door Hotspots</span>
-                      </button>
+                    <div className="flex items-center justify-end gap-2">
                       <button
                         type="button"
                         onClick={() => setExpandedRoomId(isExpanded ? null : rm.node_id)}
@@ -1781,46 +1576,6 @@ export const AdminDatasetPage: React.FC = () => {
         }}
       />
 
-      {/* CLOUD SYNC, EXAM USN FINDER, PRINTABLE QR SHEET & 360° DOOR HOTSPOT MODALS */}
-      <CloudSyncModal
-        open={cloudModalOpen}
-        onClose={() => setCloudModalOpen(false)}
-        venueName={venue.name}
-        onTriggerCloudSync={async () => {
-          const res = await syncVenueToCloudNow(selectedSlug);
-          showToast(
-            res.synced
-              ? `Synced "${venue.name}" to ${res.target === 'supabase' ? 'Supabase Cloud' : 'Cloud API Relay'}!`
-              : 'Saved to local vault (configure Supabase URL & Key for global sync).',
-          );
-          return res;
-        }}
-      />
-
-      <ExamEventManagerModal
-        open={examModalOpen}
-        onClose={() => setExamModalOpen(false)}
-        slug={selectedSlug}
-        venueName={venue.name}
-        nodes={graphNodes}
-        onUpdated={() => showToast('Updated Exam / Event allocations!')}
-      />
-
-      <PrintableQrSheetModal
-        open={qrModalOpen}
-        onClose={() => setQrModalOpen(false)}
-        venue={venue}
-        nodes={graphNodes}
-      />
-
-      <HotspotEditorModal
-        open={hotspotRoom !== null}
-        onClose={() => setHotspotRoom(null)}
-        slug={selectedSlug}
-        room={hotspotRoom}
-        allNodes={graphNodes}
-      />
-
       <CorridorWalkVideoModal
         open={walkVideoModalOpen}
         onClose={() => setWalkVideoModalOpen(false)}
@@ -1844,97 +1599,6 @@ export const AdminDatasetPage: React.FC = () => {
             `Mapped ${rep.keyframesSaved} keyframes (${(rep.blueprintRoomsPlotted ?? 0) + rep.roomsCreated + rep.roomsMatched} rooms mapped, ${rep.ocrNumbersRead} door signs read)!`,
           );
           return rep;
-        }}
-      />
-
-      <DatasetAccuracyAuditModal
-        open={auditModalOpen}
-        onClose={() => setAuditModalOpen(false)}
-        slug={selectedSlug}
-        venueName={venue.name}
-        rooms={dataset.nodes}
-        onOpenQrSheet={() => setQrModalOpen(true)}
-      />
-
-      <SmartBulkOcrSortModal
-        open={smartSortModalOpen}
-        onClose={() => setSmartSortModalOpen(false)}
-        slug={selectedSlug}
-        venueName={venue.name}
-        rooms={dataset.nodes}
-        defaultBuildingId={
-          allFloors.find((f) => f.floorId === selectedFloorId)?.buildingId ||
-          venue.buildings[0]?.id ||
-          ''
-        }
-        defaultFloorId={selectedFloorId || venue.buildings[0]?.floors[0]?.id || ''}
-        onSaved={async (summaryMsg) => {
-          await loadData(true);
-          await refreshVenues();
-          showToast(summaryMsg);
-        }}
-      />
-
-      {/* ================================================================= */}
-      {/* ALL 6 ADMIN IMAGE & UPLOAD SUPERPOWER MODALS                      */}
-      {/* ================================================================= */}
-      <FolderAndZipTreeImportModal
-        open={folderTreeModalOpen}
-        onClose={() => setFolderTreeModalOpen(false)}
-        slug={selectedSlug}
-        venue={venue}
-        existingRooms={dataset.nodes}
-        onImported={async () => {
-          await loadData(true);
-          await refreshVenues();
-        }}
-      />
-
-      <GuidedWalkCaptureModal
-        open={guidedWalkModalOpen}
-        onClose={() => setGuidedWalkModalOpen(false)}
-        slug={selectedSlug}
-        rooms={dataset.nodes}
-        onCaptured={async () => {
-          await loadData(true);
-          await refreshVenues();
-        }}
-      />
-
-      <ExifTimeWalkInterpolatorModal
-        open={timeWalkModalOpen}
-        onClose={() => setTimeWalkModalOpen(false)}
-        slug={selectedSlug}
-        graph={graphData}
-        onUploaded={async () => {
-          await loadData(true);
-          await refreshVenues();
-        }}
-      />
-
-      <BulkGalleryManagerModal
-        open={bulkGalleryModalOpen}
-        onClose={() => setBulkGalleryModalOpen(false)}
-        slug={selectedSlug}
-        rooms={dataset.nodes}
-        onChanged={async () => {
-          await loadData(true);
-          await refreshVenues();
-        }}
-        onEditPhotoInStudio={(target) => {
-          setStudioPhotoTarget(target);
-        }}
-      />
-
-      <AdminAiMatchSandboxModal
-        open={aiSandboxModalOpen}
-        onClose={() => setAiSandboxModalOpen(false)}
-        slug={selectedSlug}
-        venueName={venue.name}
-        rooms={dataset.nodes}
-        onAddedTrainingPhoto={async () => {
-          await loadData(true);
-          await refreshVenues();
         }}
       />
 
