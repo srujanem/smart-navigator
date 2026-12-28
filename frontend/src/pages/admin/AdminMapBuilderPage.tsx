@@ -23,6 +23,7 @@ import {
   Navigation,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   RotateCw,
   Ruler,
@@ -65,6 +66,7 @@ import {
   mediaUrl,
   promoteAdminPhotoCover,
   removeFloorBlueprint,
+  replaceAdminPhotoFile,
   rotateAdminPhoto90,
   updateAdminBuilding,
   updateAdminEdge,
@@ -190,8 +192,10 @@ export const AdminMapBuilderPage: React.FC = () => {
   const inspectorPhotoRef = useRef<HTMLInputElement>(null);
   const inspectorCameraRef = useRef<HTMLInputElement>(null);
   const inspectorStitchRef = useRef<HTMLInputElement>(null);
+  const quickReplacePhotoRef = useRef<HTMLInputElement>(null);
   const photoStampInputRef = useRef<HTMLInputElement>(null);
   const newPinFormRef = useRef<HTMLDivElement>(null);
+  const [replaceTargetPhotoId, setReplaceTargetPhotoId] = useState<string | null>(null);
 
   const [venue, setVenue] = useState<VenueDetail | null>(null);
   const [graph, setGraph] = useState<Graph | null>(null);
@@ -692,6 +696,43 @@ export const AdminMapBuilderPage: React.FC = () => {
     [selectedSlug, inspectorHeading, prepareFilesForUpload, loadMapBundle, refreshVenues, showToast],
   );
 
+  // Replace a specific room photo in-place (instantly updates blueprint thumbnail, OCR & visual descriptor!)
+  const replacePhotoWithFile = useCallback(
+    async (photoId: string, targetNode: GNode, rawFile: File) => {
+      if (!selectedSlug) return;
+      if (!isImageFile(rawFile) && !isVideoFile(rawFile)) {
+        showToast('Please choose a valid image file to replace this room photo.');
+        return;
+      }
+      setUploadingPhotos(true);
+      setUploadProgressText(`Replacing image for ${targetNode.name}...`);
+      try {
+        let readyFile = rawFile;
+        if (isImageFile(rawFile)) {
+          const { files } = await prepareFilesForUpload(
+            [rawFile],
+            targetNode.name,
+            false,
+            (st) => setUploadProgressText(st),
+          );
+          if (files[0]) readyFile = files[0];
+        }
+        await replaceAdminPhotoFile(selectedSlug, photoId, targetNode.id, readyFile);
+        await loadMapBundle(true);
+        await refreshVenues();
+        setSelectedNodeId(targetNode.id);
+        showToast(`Replaced image & re-indexed visual AI for "${targetNode.name}"!`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not replace photo.');
+      } finally {
+        setUploadingPhotos(false);
+        setUploadProgressText(null);
+        setReplaceTargetPhotoId(null);
+      }
+    },
+    [selectedSlug, prepareFilesForUpload, loadMapBundle, refreshVenues, showToast],
+  );
+
   // Global Clipboard Image Paste (`Ctrl+V` / `Cmd+V`) right inside Map Builder!
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
@@ -737,7 +778,7 @@ export const AdminMapBuilderPage: React.FC = () => {
     return () => window.removeEventListener('paste', onPaste);
   }, [editorMode, pendingCoords, selectedNode, uploadFilesToTargetNode, showToast]);
 
-  // Helper: Connect a newly dropped pin to the nearest existing pin on the same floor
+  // Helper: Connect a newly dropped pin via 90° perpendicular corridor T-junctions (or nearest hub fallback)
   const autoConnectPinToNearestOnFloor = useCallback(
     async (created: GNode, currentNodes: GNode[]): Promise<GEdge | null> => {
       if (!selectedSlug) return null;
@@ -748,6 +789,14 @@ export const AdminMapBuilderPage: React.FC = () => {
           (!n.building_id || n.building_id === created.building_id),
       );
       if (sameFloorOthers.length === 0) return null;
+      try {
+        const res = await autoConnectAdminGraph(selectedSlug);
+        if (res.edges_created > 0) {
+          return null;
+        }
+      } catch {
+        // Fall back to direct nearest hub edge below
+      }
       const hubs = sameFloorOthers.filter(
         (n) => !n.is_place || ['corridor', 'entrance', 'lift', 'stairs'].includes(n.kind.toLowerCase()),
       );
@@ -771,6 +820,26 @@ export const AdminMapBuilderPage: React.FC = () => {
     },
     [selectedSlug],
   );
+
+  // 1-Click Wall-Aware Blueprint Corridor Tracer & 90° Doorway T-Junction Builder
+  const handleAutoTraceBlueprintCorridors = async () => {
+    if (!selectedSlug) return;
+    setBusyAction(true);
+    try {
+      const res = await autoConnectAdminGraph(selectedSlug, { retraceFromBlueprint: true });
+      await loadMapBundle(true);
+      await refreshVenues();
+      showToast(
+        activeFloor?.blueprint_url
+          ? `🪄 Traced wall-avoiding hallways & 90° room doorways from blueprint (${res.edges_created} paths updated)!`
+          : `🪄 Built orthogonal hallway corridors & 90° room doorways (${res.edges_created} paths updated)!`,
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not auto-trace blueprint corridors.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
 
   // Default calibration anchor pins for current floor
   const floorNodesForCalibration = useMemo(
@@ -2556,6 +2625,23 @@ export const AdminMapBuilderPage: React.FC = () => {
           e.target.value = '';
         }}
       />
+      <input
+        ref={quickReplacePhotoRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          if (!f || !selectedNode) return;
+          const pid = replaceTargetPhotoId || selectedNodePhotos[0]?.id;
+          if (pid) {
+            void replacePhotoWithFile(pid, selectedNode, f);
+          } else {
+            void uploadFilesToTargetNode(selectedNode, [f], false);
+          }
+        }}
+      />
 
       {/* TOP STUDIO HEADER + POWER ACTION BAR */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
@@ -3227,6 +3313,16 @@ export const AdminMapBuilderPage: React.FC = () => {
               >
                 <ScanText className="h-3.5 w-3.5" />
                 <span>Scan Rooms (OCR)</span>
+              </button>
+              <button
+                type="button"
+                disabled={busyAction || graph.nodes.length < 2}
+                onClick={() => void handleAutoTraceBlueprintCorridors()}
+                className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 shadow-sm hover:bg-amber-400 disabled:opacity-50 transition"
+                title="Auto-trace wall-avoiding hallway corridors from the blueprint and snap every room doorway at clean 90° T-junctions!"
+              >
+                <Wand2 className="h-3.5 w-3.5" />
+                <span>Trace Corridors</span>
               </button>
               {activeFloor?.blueprint_url && (
                 <button
@@ -3971,6 +4067,17 @@ export const AdminMapBuilderPage: React.FC = () => {
                 <span>{editorMode === 'draw_corridor' ? 'Drawing Corridor...' : 'Draw Corridor'}</span>
               </button>
 
+              <button
+                type="button"
+                disabled={busyAction || graph.nodes.length < 2}
+                onClick={() => void handleAutoTraceBlueprintCorridors()}
+                className="min-h-[40px] shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-amber-50 px-3.5 py-1.5 text-xs font-extrabold text-amber-950 ring-1 ring-amber-300 hover:bg-amber-100 active:scale-95 transition select-none"
+                title="Auto-trace orthogonal hallways around blueprint walls and split corridors at 90° room doorways"
+              >
+                <span className="text-sm">🪄</span>
+                <span>Auto-Trace Routes</span>
+              </button>
+
               {QUICK_STAMP_PALETTE.map((st) => {
                 const isSelected = activeStampKind === st.kind;
                 return (
@@ -4107,13 +4214,35 @@ export const AdminMapBuilderPage: React.FC = () => {
           {/* Instant Phone-Friendly Quick-Action Bar right under canvas when a room is selected */}
           {selectedNode && editorMode === 'select' && (
             <div className="rounded-2xl bg-[#070B18] p-3 text-white shadow-lg ring-1 ring-white/10 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-300 truncate">
-                    Selected Pin · ({selectedNode.x}m, {selectedNode.y}m) · {selectedNodePhotos.length} photo(s)
-                  </div>
-                  <div className="font-display text-sm font-extrabold truncate">
-                    {selectedNode.name}
+              <div className="flex items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {selectedNodePhotos[0] ? (
+                    <img
+                      src={mediaUrl(selectedNodePhotos[0].thumbnail_url || selectedNodePhotos[0].url)}
+                      alt={selectedNode.name}
+                      className="h-11 w-12 shrink-0 rounded-xl object-cover ring-2 ring-emerald-400"
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => inspectorPhotoRef.current?.click()}
+                      className="flex h-11 w-12 shrink-0 flex-col items-center justify-center rounded-xl bg-amber-500/20 text-[9px] font-extrabold text-amber-300 ring-1 ring-amber-400/50 hover:bg-amber-500/30"
+                      title="No photo linked to this blueprint pin yet — click to upload"
+                    >
+                      <Camera className="h-3.5 w-3.5" />
+                      <span>+Img</span>
+                    </button>
+                  )}
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-300 truncate">
+                      Blueprint Pin ({selectedNode.x}m, {selectedNode.y}m) ·{' '}
+                      {selectedNodePhotos.length > 0
+                        ? `${selectedNodePhotos.length} linked photo(s)`
+                        : 'No photo linked yet'}
+                    </div>
+                    <div className="font-display text-sm font-extrabold truncate">
+                      {selectedNode.name}
+                    </div>
                   </div>
                 </div>
                 <button
@@ -4152,7 +4281,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                 </form>
               )}
 
-              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+              <div className={`grid grid-cols-3 ${selectedNodePhotos.length > 0 ? 'sm:grid-cols-7' : 'sm:grid-cols-6'} gap-1.5`}>
                 <button
                   type="button"
                   onClick={() => {
@@ -4164,14 +4293,29 @@ export const AdminMapBuilderPage: React.FC = () => {
                   <span>✏️</span>
                   <span>Rename</span>
                 </button>
+                {selectedNodePhotos.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={uploadingPhotos}
+                    onClick={() => {
+                      setReplaceTargetPhotoId(selectedNodePhotos[0].id);
+                      quickReplacePhotoRef.current?.click();
+                    }}
+                    className="min-h-[42px] flex flex-col items-center justify-center rounded-xl bg-amber-500/30 px-1 py-1.5 text-[10px] font-extrabold text-amber-200 ring-1 ring-amber-400/50 hover:bg-amber-500/45 transition"
+                    title="Replace the primary photo linked to this blueprint pin"
+                  >
+                    <span>🔄</span>
+                    <span>Replace Img</span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  disabled={busyAction}
-                  onClick={() => void handleDuplicateSelectedNode()}
-                  className="min-h-[42px] flex flex-col items-center justify-center rounded-xl bg-white/10 px-1 py-1.5 text-[10px] font-bold text-cyan-200 hover:bg-white/20 transition"
+                  disabled={uploadingPhotos}
+                  onClick={() => inspectorPhotoRef.current?.click()}
+                  className="min-h-[42px] flex flex-col items-center justify-center rounded-xl bg-emerald-500/25 px-1 py-1.5 text-[10px] font-bold text-emerald-200 ring-1 ring-emerald-400/40 hover:bg-emerald-500/40 transition"
                 >
-                  <span>📋</span>
-                  <span>Clone</span>
+                  <span>🖼️</span>
+                  <span>{selectedNodePhotos.length > 0 ? '+ Angle' : 'Add Image'}</span>
                 </button>
                 <button
                   type="button"
@@ -4187,11 +4331,12 @@ export const AdminMapBuilderPage: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => inspectorPhotoRef.current?.click()}
-                  className="min-h-[42px] flex flex-col items-center justify-center rounded-xl bg-emerald-500/25 px-1 py-1.5 text-[10px] font-bold text-emerald-200 ring-1 ring-emerald-400/40 hover:bg-emerald-500/40 transition"
+                  disabled={busyAction}
+                  onClick={() => void handleDuplicateSelectedNode()}
+                  className="min-h-[42px] flex flex-col items-center justify-center rounded-xl bg-white/10 px-1 py-1.5 text-[10px] font-bold text-cyan-200 hover:bg-white/20 transition"
                 >
-                  <span>🖼️</span>
-                  <span>Upload</span>
+                  <span>📋</span>
+                  <span>Clone</span>
                 </button>
                 <button
                   type="button"
@@ -4986,6 +5131,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                         />
                         <div className="min-w-0 flex-1 space-y-1">
                           <input
+                            key={`${ph.id}-${ph.ocr_text || ''}`}
                             type="text"
                             defaultValue={ph.ocr_text || ''}
                             placeholder="Signboard OCR / Label..."
@@ -5007,6 +5153,18 @@ export const AdminMapBuilderPage: React.FC = () => {
                                 <Star className="h-2.5 w-2.5" /> Primary
                               </button>
                             )}
+                            <button
+                              type="button"
+                              disabled={uploadingPhotos}
+                              onClick={() => {
+                                setReplaceTargetPhotoId(ph.id);
+                                quickReplacePhotoRef.current?.click();
+                              }}
+                              className="inline-flex items-center gap-0.5 rounded bg-cyan-100 px-1.5 py-0.5 text-[10px] font-bold text-cyan-950 hover:bg-cyan-200"
+                              title="Replace this image file in-place & update its visual AI descriptor"
+                            >
+                              <RefreshCw className="h-2.5 w-2.5" /> Replace
+                            </button>
                             <button
                               type="button"
                               onClick={() =>

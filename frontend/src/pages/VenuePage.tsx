@@ -473,17 +473,18 @@ export const VenuePage: React.FC = () => {
       source: spot.source,
       updatedAt: Date.now(),
     });
+    setSelectedLevel(spot.level);
     if (spot.activeLearningPromoted) {
       setActiveLearningToast(
         '🧠 Active Learning: Your sharp photo was auto-indexed into this venue’s reference dataset!',
       );
       window.setTimeout(() => setActiveLearningToast(null), 6500);
     }
-    if (queuedDest) {
-      const destId = queuedDest.nodeId;
+    const targetDestId = queuedDest?.nodeId || spot.navigateToNodeId || null;
+    if (targetDestId && targetDestId !== spot.nodeId) {
       setQueuedDest(null);
       navigate(
-        `/v/${slug}/route?from=${encodeURIComponent(spot.nodeId)}&to=${encodeURIComponent(destId)}`,
+        `/v/${slug}/route?from=${encodeURIComponent(spot.nodeId)}&to=${encodeURIComponent(targetDestId)}`,
       );
     }
   };

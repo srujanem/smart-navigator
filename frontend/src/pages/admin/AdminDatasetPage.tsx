@@ -26,6 +26,7 @@ import {
   MousePointerClick,
   Plus,
   QrCode,
+  RefreshCw,
   Rocket,
   RotateCw,
   Search,
@@ -58,6 +59,7 @@ import {
   mediaUrl,
   promoteAdminPhotoCover,
   publishAdminVenue,
+  replaceAdminPhotoFile,
   rotateAdminPhoto90,
   syncVenueToCloudNow,
   updateAdminPhoto,
@@ -432,8 +434,37 @@ export const AdminDatasetPage: React.FC = () => {
   };
 
   // =========================================================================
-  // INSTANT PHOTO ACTIONS (ROTATE 90°, SET COVER, MOVE, DELETE)
+  // INSTANT PHOTO ACTIONS (REPLACE, ROTATE 90°, SET COVER, MOVE, DELETE)
   // =========================================================================
+  const handleReplacePhoto = async (room: DatasetNode, photoId: string, rawFile: File) => {
+    if (!selectedSlug) return;
+    setRoomUploadState((prev) => ({
+      ...prev,
+      [room.node_id]: { pct: 25, text: 'Replacing image & re-indexing AI...' },
+    }));
+    try {
+      let readyFile = rawFile;
+      if (rawFile.type.startsWith('image/')) {
+        const q = await analyzeImageQualityGate(rawFile);
+        if (!q.passed && q.canAutoFix) {
+          readyFile = await applySmartHdrRescue(rawFile);
+        }
+      }
+      await replaceAdminPhotoFile(selectedSlug, photoId, room.node_id, readyFile);
+      await loadData(true);
+      await refreshVenues();
+      showToast(`Updated image for "${room.name}"!`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to replace photo.');
+    } finally {
+      setRoomUploadState((prev) => {
+        const copy = { ...prev };
+        delete copy[room.node_id];
+        return copy;
+      });
+    }
+  };
+
   const handleRotatePhoto = async (photoId: string) => {
     try {
       await rotateAdminPhoto90(photoId);
@@ -1294,6 +1325,23 @@ export const AdminDatasetPage: React.FC = () => {
                           }`}
                         />
                         <div className="absolute top-2 right-2 z-[2] flex items-center gap-1">
+                          <label
+                            className="cursor-pointer inline-flex items-center gap-1 rounded-lg bg-slate-950/80 px-2 py-1.5 text-[10px] font-extrabold text-cyan-300 hover:bg-slate-900 backdrop-blur-md shadow ring-1 ring-white/15"
+                            title="Replace this room's image file immediately"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            <span>Replace</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                e.target.value = '';
+                                if (f) void handleReplacePhoto(rm, latestSaved.id, f);
+                              }}
+                            />
+                          </label>
                           {(latestSaved.id.startsWith('local-') ||
                             latestSaved.id.startsWith('visitor-') ||
                             latestSaved.url.startsWith('blob:') ||
@@ -1472,6 +1520,22 @@ export const AdminDatasetPage: React.FC = () => {
                                 ))}
                               </select>
                               <div className="flex flex-wrap items-center gap-1">
+                                <label
+                                  className="cursor-pointer inline-flex items-center gap-0.5 rounded bg-cyan-100 px-1.5 py-0.5 text-[10px] font-bold text-cyan-950 hover:bg-cyan-200"
+                                  title="Replace this specific photo file in-place"
+                                >
+                                  <RefreshCw className="h-2.5 w-2.5" /> Replace
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    className="hidden"
+                                    onChange={(e) => {
+                                      const f = e.target.files?.[0];
+                                      e.target.value = '';
+                                      if (f) void handleReplacePhoto(rm, ph.id, f);
+                                    }}
+                                  />
+                                </label>
                                 {idx > 0 && (
                                   <button
                                     type="button"

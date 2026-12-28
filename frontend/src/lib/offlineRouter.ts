@@ -1270,18 +1270,23 @@ function scoreShiftTolerant48D(q: number[], r: number[]): number {
 
 const refDescCache = new Map<
   string,
-  { hog: Float32Array; luma: Float32Array; corners: Float32Array }
+  { hog: Float32Array; luma: Float32Array; corners: Float32Array; chroma: Float32Array }
 >();
+
+export function clearRefDescriptorCache(): void {
+  refDescCache.clear();
+}
 
 /**
  * Computes a lighting-invariant 64-D Oriented Edge Structure (HOG 4x4x4) +
- * 16-D Shi-Tomasi Corner Keypoint Density Grid (4x4) + locally contrast-normalized
- * luminance grid (48x32) for surgical Stage-2 exact frame matching.
+ * 16-D Shi-Tomasi Corner Keypoint Density Grid (4x4) + 48-D Color-Opponent Chromaticity Grid (4x4x3) +
+ * locally contrast-normalized luminance grid (48x32) for surgical Stage-2 exact frame matching.
  */
 function extractEdgeAndLumaDescriptor(srcUrl: string): Promise<{
   hog: Float32Array;
   luma: Float32Array;
   corners: Float32Array;
+  chroma: Float32Array;
 } | null> {
   const canCache = Boolean(srcUrl) && !srcUrl.startsWith('blob:');
   if (canCache && refDescCache.has(srcUrl)) {
@@ -1307,9 +1312,36 @@ function extractEdgeAndLumaDescriptor(srcUrl: string): Promise<{
         ctx.drawImage(img, 0, 0, W, H);
         const px = ctx.getImageData(0, 0, W, H).data;
         const rawLuma = new Float32Array(W * H);
+        const chroma = new Float32Array(48); // 4x4 spatial cells x (L, R-G, Y-B)
+        const chromaCounts = new Float32Array(16);
         for (let i = 0; i < W * H; i++) {
           const p = i * 4;
-          rawLuma[i] = (0.299 * px[p] + 0.587 * px[p + 1] + 0.114 * px[p + 2]) / 255;
+          const r = px[p] / 255;
+          const g = px[p + 1] / 255;
+          const b = px[p + 2] / 255;
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          rawLuma[i] = lum;
+          const y = Math.floor(i / W);
+          const x = i - y * W;
+          const cellIdx = Math.min(3, Math.floor(y / (H / 4))) * 4 + Math.min(3, Math.floor(x / (W / 4)));
+          const tot = r + g + b + 0.03;
+          // Illumination-normalized red-green & yellow-blue opponent chromaticity
+          chroma[cellIdx * 3] += lum;
+          chroma[cellIdx * 3 + 1] += (r - g) / tot + 0.5;
+          chroma[cellIdx * 3 + 2] += (0.5 * (r + g) - b) / tot + 0.5;
+          chromaCounts[cellIdx] += 1;
+        }
+        let chNorm = 0;
+        for (let ci = 0; ci < 16; ci++) {
+          const inv = 1 / Math.max(1, chromaCounts[ci]);
+          chroma[ci * 3] *= inv * 0.55;
+          chroma[ci * 3 + 1] *= inv * 1.15;
+          chroma[ci * 3 + 2] *= inv * 1.15;
+        }
+        for (let i = 0; i < 48; i++) chNorm += chroma[i] * chroma[i];
+        chNorm = Math.sqrt(chNorm);
+        if (chNorm > 1e-6) {
+          for (let i = 0; i < 48; i++) chroma[i] /= chNorm;
         }
 
         // Local 8x8 patch Z-score normalization so harsh sunlight vs dim night lighting match identically!
@@ -1378,7 +1410,7 @@ function extractEdgeAndLumaDescriptor(srcUrl: string): Promise<{
         if (cNorm > 1e-6) {
           for (let i = 0; i < 16; i++) corners[i] /= cNorm;
         }
-        const desc = { hog, luma, corners };
+        const desc = { hog, luma, corners, chroma };
         if (canCache) {
           if (refDescCache.size > 250) {
             const firstKey = refDescCache.keys().next().value;
@@ -1400,11 +1432,12 @@ function extractEdgeAndLumaDescriptor(srcUrl: string): Promise<{
 }
 
 /**
- * Multi-cue geometric match: Lighting-invariant HOG + Corner Keypoint Grid + Shift-invariant ZNCC!
+ * Multi-cue geometric match: Lighting-invariant HOG + Corner Keypoint Grid +
+ * Color-Opponent Chromaticity + 2D Shift & Zoom-Invariant ZNCC!
  */
 function scoreGeometricPatchMatch(
-  q: { hog: Float32Array; luma: Float32Array; corners: Float32Array },
-  r: { hog: Float32Array; luma: Float32Array; corners: Float32Array },
+  q: { hog: Float32Array; luma: Float32Array; corners: Float32Array; chroma: Float32Array },
+  r: { hog: Float32Array; luma: Float32Array; corners: Float32Array; chroma: Float32Array },
 ): number {
   let hogDot = 0;
   for (let i = 0; i < 64; i++) hogDot += q.hog[i] * r.hog[i];
@@ -1412,44 +1445,94 @@ function scoreGeometricPatchMatch(
   let cornerDot = 0;
   for (let i = 0; i < 16; i++) cornerDot += q.corners[i] * r.corners[i];
 
+  let chromaDot = 0;
+  for (let i = 0; i < 48; i++) chromaDot += q.chroma[i] * r.chroma[i];
+
   const W = 48;
   const H = 32;
   let bestZncc = 0;
-  for (let dx = -8; dx <= 8; dx += 2) {
-    const xStart = dx >= 0 ? dx : 0;
-    const xEnd = dx >= 0 ? W : W + dx;
+
+  // 2D translation search (dx in [-8..8], dy in [-4..4]) so handheld camera tilt/offset matches cleanly
+  for (let dy = -4; dy <= 4; dy += 2) {
+    const yStart = dy >= 0 ? Math.max(2, dy) : 2;
+    const yEnd = dy >= 0 ? H - 2 : Math.min(H - 2, H + dy);
+    for (let dx = -8; dx <= 8; dx += 2) {
+      const xStart = dx >= 0 ? dx : 0;
+      const xEnd = dx >= 0 ? W : W + dx;
+      let sumQ = 0;
+      let sumR = 0;
+      let cnt = 0;
+      for (let y = yStart; y < yEnd; y += 2) {
+        const rowQ = y * W;
+        const rowR = (y - dy) * W;
+        for (let x = xStart; x < xEnd; x += 2) {
+          sumQ += q.luma[rowQ + x];
+          sumR += r.luma[rowR + (x - dx)];
+          cnt++;
+        }
+      }
+      if (cnt < 20) continue;
+      const mQ = sumQ / cnt;
+      const mR = sumR / cnt;
+      let num = 0;
+      let dQ = 0;
+      let dR = 0;
+      for (let y = yStart; y < yEnd; y += 2) {
+        const rowQ = y * W;
+        const rowR = (y - dy) * W;
+        for (let x = xStart; x < xEnd; x += 2) {
+          const a = q.luma[rowQ + x] - mQ;
+          const b = r.luma[rowR + (x - dx)] - mR;
+          num += a * b;
+          dQ += a * a;
+          dR += b * b;
+        }
+      }
+      const zncc = dQ > 1e-6 && dR > 1e-6 ? Math.max(0, num / Math.sqrt(dQ * dR)) : 0;
+      if (zncc > bestZncc) bestZncc = zncc;
+    }
+  }
+
+  // Zoom-in / Zoom-out scale probe (0.80x <-> 1.25x camera distance invariance)
+  for (const zoomQ of [true, false]) {
     let sumQ = 0;
     let sumR = 0;
     let cnt = 0;
-    for (let y = 2; y < H - 2; y += 2) {
-      const row = y * W;
-      for (let x = xStart; x < xEnd; x += 2) {
-        sumQ += q.luma[row + x];
-        sumR += r.luma[row + (x - dx)];
+    const pairs: [number, number][] = [];
+    for (let y = 4; y < H - 4; y += 2) {
+      for (let x = 6; x < W - 6; x += 2) {
+        const zx = Math.min(W - 1, Math.max(0, Math.round(W * 0.5 + (x - W * 0.5) * 0.8)));
+        const zy = Math.min(H - 1, Math.max(0, Math.round(H * 0.5 + (y - H * 0.5) * 0.8)));
+        const qVal = zoomQ ? q.luma[zy * W + zx] : q.luma[y * W + x];
+        const rVal = zoomQ ? r.luma[y * W + x] : r.luma[zy * W + zx];
+        sumQ += qVal;
+        sumR += rVal;
         cnt++;
+        pairs.push([qVal, rVal]);
       }
     }
-    if (cnt < 20) continue;
-    const mQ = sumQ / cnt;
-    const mR = sumR / cnt;
-    let num = 0;
-    let dQ = 0;
-    let dR = 0;
-    for (let y = 2; y < H - 2; y += 2) {
-      const row = y * W;
-      for (let x = xStart; x < xEnd; x += 2) {
-        const a = q.luma[row + x] - mQ;
-        const b = r.luma[row + (x - dx)] - mR;
+    if (cnt >= 20) {
+      const mQ = sumQ / cnt;
+      const mR = sumR / cnt;
+      let num = 0;
+      let dQ = 0;
+      let dR = 0;
+      for (const [qv, rv] of pairs) {
+        const a = qv - mQ;
+        const b = rv - mR;
         num += a * b;
         dQ += a * a;
         dR += b * b;
       }
+      const zncc = dQ > 1e-6 && dR > 1e-6 ? Math.max(0, num / Math.sqrt(dQ * dR)) : 0;
+      if (zncc > bestZncc) bestZncc = zncc;
     }
-    const zncc = dQ > 1e-6 && dR > 1e-6 ? Math.max(0, num / Math.sqrt(dQ * dR)) : 0;
-    if (zncc > bestZncc) bestZncc = zncc;
   }
 
-  return Math.max(0, Math.min(1, hogDot * 0.44 + cornerDot * 0.21 + bestZncc * 0.35));
+  return Math.max(
+    0,
+    Math.min(1, hogDot * 0.36 + cornerDot * 0.16 + chromaDot * 0.20 + bestZncc * 0.28),
+  );
 }
 
 export async function computeOfflineLocalize(

@@ -59,6 +59,7 @@ export interface ConfirmedSpot {
   source: 'photo' | 'manual';
   activeLearningPromoted?: boolean;
   activeLearningNote?: string;
+  navigateToNodeId?: string | null;
 }
 
 interface PhotoLocateModalProps {
@@ -115,6 +116,7 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
 
   const [showManualPicker, setShowManualPicker] = useState(false);
   const [manualSearch, setManualSearch] = useState('');
+  const [selectedDestId, setSelectedDestId] = useState<string>('');
   const [qrOpen, setQrOpen] = useState(false);
   const [lastFile, setLastFile] = useState<File | null>(null);
   const [qualityWarning, setQualityWarning] = useState<ImageQualityReport | null>(null);
@@ -150,6 +152,15 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
   const priorNode = useMemo(
     () => (priorNodeId ? nodes.find((n) => n.id === priorNodeId) ?? null : null),
     [nodes, priorNodeId],
+  );
+
+  const destinationChoices = useMemo(
+    () =>
+      nodes
+        .filter((n) => n.is_place)
+        .slice()
+        .sort((a, b) => a.level - b.level || a.name.localeCompare(b.name)),
+    [nodes],
   );
 
   const filteredManualNodes = useMemo(() => {
@@ -308,6 +319,7 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
       resetToUpload();
       setShowManualPicker(false);
       setManualSearch('');
+      setSelectedDestId('');
     }
   }, [open, initialFile, runLocalization, resetToUpload]);
 
@@ -326,7 +338,7 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
     }
   };
 
-  const handleConfirmCandidate = async (cand: Candidate) => {
+  const handleConfirmCandidate = async (cand: Candidate, explicitDestId?: string) => {
     if (!result) return;
     setConfirmingNodeId(cand.node_id);
     let promoted = false;
@@ -346,6 +358,7 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
       setConfirmingNodeId(null);
     }
 
+    const targetDest = explicitDestId ?? (selectedDestId || null);
     onConfirmedLocation({
       nodeId: cand.node_id,
       name: cand.name,
@@ -356,11 +369,13 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
       source: 'photo',
       activeLearningPromoted: promoted,
       activeLearningNote: promoNote,
+      navigateToNodeId: targetDest && targetDest !== cand.node_id ? targetDest : null,
     });
     onClose();
   };
 
-  const handleManualSelect = (node: GNode) => {
+  const handleManualSelect = (node: GNode, explicitDestId?: string) => {
+    const targetDest = explicitDestId ?? (selectedDestId || null);
     onConfirmedLocation({
       nodeId: node.id,
       name: node.name,
@@ -369,6 +384,7 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
       floorName: node.floor_name,
       headingDeg: null,
       source: 'manual',
+      navigateToNodeId: targetDest && targetDest !== node.id ? targetDest : null,
     });
     onClose();
   };
@@ -1293,6 +1309,46 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
                   </div>
                 </label>
 
+                {/* Instant Destination Picker -> Get Exact Way Right From Photo Result! */}
+                {!queuedDestination && result.best && destinationChoices.length > 1 && (
+                  <div className="rounded-2xl bg-gradient-to-r from-slate-950 via-[#0B1736] to-indigo-950 p-3.5 text-white ring-1 ring-cyan-400/40 space-y-2">
+                    <div className="text-xs font-extrabold text-cyan-300 flex items-center gap-1.5">
+                      <Compass className="h-4 w-4 text-cyan-400 shrink-0" />
+                      <span>Where do you want to go from {result.best.name}?</span>
+                    </div>
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                      <select
+                        value={selectedDestId}
+                        onChange={(e) => setSelectedDestId(e.target.value)}
+                        aria-label="Choose destination room"
+                        className="min-h-[42px] flex-1 rounded-xl bg-white px-3 py-2 text-xs font-bold text-slate-900 ring-1 ring-cyan-300 focus:outline-none"
+                      >
+                        <option value="">Choose destination room for instant turn-by-turn way...</option>
+                        {destinationChoices
+                          .filter((d) => d.id !== result.best?.node_id)
+                          .map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.name} ({formatLevel(d.level, d.floor_name)})
+                            </option>
+                          ))}
+                      </select>
+                      {selectedDestId && (
+                        <button
+                          type="button"
+                          disabled={confirmingNodeId !== null}
+                          onClick={() =>
+                            result.best && void handleConfirmCandidate(result.best, selectedDestId)
+                          }
+                          className="min-h-[42px] shrink-0 inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-400 to-cyan-400 px-4 py-2 text-xs font-black text-slate-950 shadow-lg hover:brightness-105 transition"
+                        >
+                          <span>🧭 Show Exact Way</span>
+                          <ChevronRight className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {/* Primary & Secondary Actions */}
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 pt-1">
                   <div className="flex items-center gap-2">
@@ -1324,7 +1380,11 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
                     ) : (
                       <CheckCircle2 className="h-4 w-4" />
                     )}
-                    Yes, I'm standing here
+                    {queuedDestination
+                      ? `Show Way to ${queuedDestination.name}`
+                      : selectedDestId
+                        ? 'Confirm & Show Exact Way'
+                        : "Yes, I'm standing here"}
                   </button>
                 </div>
               </div>
@@ -1365,6 +1425,27 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
                     <span>Snap 2nd Angle</span>
                   </button>
                 </div>
+
+                {!queuedDestination && destinationChoices.length > 1 && (
+                  <div className="rounded-2xl bg-slate-900 p-3 text-white flex flex-col sm:flex-row sm:items-center gap-2">
+                    <span className="text-xs font-extrabold text-cyan-300 shrink-0">
+                      🧭 Going to:
+                    </span>
+                    <select
+                      value={selectedDestId}
+                      onChange={(e) => setSelectedDestId(e.target.value)}
+                      aria-label="Destination room"
+                      className="min-h-[38px] flex-1 rounded-xl bg-white px-3 py-1.5 text-xs font-bold text-slate-900"
+                    >
+                      <option value="">(Optional) Pick destination to launch exact route immediately...</option>
+                      {destinationChoices.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name} ({formatLevel(d.level, d.floor_name)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
                 <div className="flex items-center justify-between gap-2">
                   <div>
@@ -1435,7 +1516,7 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
                           ) : (
                             <CheckCircle2 className="h-3.5 w-3.5" />
                           )}
-                          I'm Here
+                          {queuedDestination || selectedDestId ? "I'm Here → Show Way" : "I'm Here"}
                         </button>
                       </div>
                     </div>
@@ -1481,6 +1562,26 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
 
                 {/* Manual Selector right inline */}
                 <div className="rounded-2xl bg-slate-50 p-4 ring-1 ring-slate-200 space-y-2.5">
+                  {!queuedDestination && destinationChoices.length > 1 && (
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2 pb-2 border-b border-slate-200">
+                      <span className="text-xs font-extrabold text-indigo-900 shrink-0">
+                        🧭 Destination:
+                      </span>
+                      <select
+                        value={selectedDestId}
+                        onChange={(e) => setSelectedDestId(e.target.value)}
+                        aria-label="Destination room"
+                        className="min-h-[38px] flex-1 rounded-xl bg-white px-3 py-1.5 text-xs font-bold text-slate-900 ring-1 ring-slate-300"
+                      >
+                        <option value="">(Optional) Pick where you want to go...</option>
+                        {destinationChoices.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.name} ({formatLevel(d.level, d.floor_name)})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                   <div className="text-xs font-bold uppercase tracking-wider text-slate-600">
                     Or Select Starting Spot Manually
                   </div>

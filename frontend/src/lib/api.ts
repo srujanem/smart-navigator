@@ -1289,11 +1289,14 @@ export async function deleteAdminClosure(closureId: string): Promise<{ ok: boole
   return vaultDeleteClosure(closureId);
 }
 
-export async function autoConnectAdminGraph(slug: string): Promise<{
+export async function autoConnectAdminGraph(
+  slug: string,
+  options?: { retraceFromBlueprint?: boolean },
+): Promise<{
   ok: boolean;
   edges_created: number;
   total_nodes: number;
   total_edges: number;
 }> {
-  return vaultAutoConnectGraph(slug);
+  return vaultAutoConnectGraph(slug, options);
 }

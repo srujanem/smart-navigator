@@ -28,7 +28,13 @@ export interface ImageQualityReport {
 export interface PixelOcrResult {
   tokens: string[];
   boxes: OCRBox[];
-  method: 'rapidocr' | 'hardware-text-detector' | 'plaque-digit-ocr' | 'filename-hint' | 'none';
+  method:
+    | 'rapidocr'
+    | 'tesseract-wasm'
+    | 'hardware-text-detector'
+    | 'plaque-digit-ocr'
+    | 'filename-hint'
+    | 'none';
 }
 
 const FACILITY_ALIASES: Record<string, string[]> = {
@@ -775,6 +781,156 @@ function detectPlaqueDigitsFromCanvas(
   return { tokens: tokens.slice(0, maxOut), boxes: boxes.slice(0, maxOut) };
 }
 
+// Persistent lazy-loaded Tesseract.js v7 LSTM WebWorker (works 100% on Vercel & offline!)
+interface TesseractWorkerLike {
+  setParameters: (params: Record<string, string>) => Promise<unknown>;
+  recognize: (
+    image: HTMLCanvasElement,
+    options?: Record<string, unknown>,
+    output?: { text?: boolean; blocks?: boolean },
+  ) => Promise<{
+    data: {
+      text?: string;
+      blocks?: {
+        paragraphs?: {
+          lines?: {
+            text?: string;
+            confidence?: number;
+            bbox?: { x0: number; y0: number; x1: number; y1: number };
+            words?: {
+              text?: string;
+              confidence?: number;
+              bbox?: { x0: number; y0: number; x1: number; y1: number };
+            }[];
+          }[];
+        }[];
+      }[] | null;
+    };
+  }>;
+}
+
+let tesseractWorkerPromise: Promise<TesseractWorkerLike | null> | null = null;
+let tesseractQueue: Promise<unknown> = Promise.resolve();
+
+async function getTesseractWorker(): Promise<TesseractWorkerLike | null> {
+  if (typeof window === 'undefined') return null;
+  if (!tesseractWorkerPromise) {
+    tesseractWorkerPromise = (async () => {
+      try {
+        const mod = await import('tesseract.js');
+        const createWorkerFn =
+          mod.createWorker ??
+          (mod as unknown as { default?: { createWorker?: typeof mod.createWorker } }).default
+            ?.createWorker;
+        if (typeof createWorkerFn !== 'function') return null;
+        const worker = (await createWorkerFn('eng')) as unknown as TesseractWorkerLike;
+        await worker.setParameters({
+          tessedit_pageseg_mode: '11', // PSM.SPARSE_TEXT: ideal for floorplans & door signs
+        });
+        return worker;
+      } catch {
+        tesseractWorkerPromise = null;
+        return null;
+      }
+    })();
+  }
+  return tesseractWorkerPromise;
+}
+
+async function runTesseractNeuralOcr(
+  el: CanvasImageSource,
+  srcW: number,
+  srcH: number,
+  maxSide = 1280,
+): Promise<{
+  items: { text: string; nx: number; ny: number; w: number; h: number; confidence: number }[];
+  rawText: string;
+} | null> {
+  const worker = await getTesseractWorker();
+  if (!worker) return null;
+
+  const scale = Math.min(1.5, maxSide / Math.max(srcW, srcH, 1));
+  const cw = Math.max(96, Math.round(srcW * scale));
+  const ch = Math.max(72, Math.round(srcH * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+  ctx.drawImage(el, 0, 0, cw, ch);
+
+  try {
+    const imgData = ctx.getImageData(0, 0, cw, ch);
+    const d = imgData.data;
+    let lo = 255;
+    let hi = 0;
+    for (let i = 0; i < d.length; i += 16) {
+      const g = (77 * d[i] + 150 * d[i + 1] + 29 * d[i + 2]) >> 8;
+      if (g < lo) lo = g;
+      if (g > hi) hi = g;
+    }
+    const span = Math.max(40, hi - lo);
+    if (span < 220) {
+      for (let i = 0; i < d.length; i += 4) {
+        const g = (77 * d[i] + 150 * d[i + 1] + 29 * d[i + 2]) >> 8;
+        const v = Math.max(0, Math.min(255, Math.round(((g - lo) / span) * 255)));
+        d[i] = v;
+        d[i + 1] = v;
+        d[i + 2] = v;
+      }
+      ctx.putImageData(imgData, 0, 0);
+    }
+  } catch {
+    // Keep raw canvas
+  }
+
+  const runJob = async () => {
+    const res = await worker.recognize(canvas, {}, { text: true, blocks: true });
+    const items: { text: string; nx: number; ny: number; w: number; h: number; confidence: number }[] = [];
+    for (const blk of res.data.blocks ?? []) {
+      for (const par of blk.paragraphs ?? []) {
+        for (const ln of par.lines ?? []) {
+          const lineTxt = (ln.text || '').replace(/\s+/g, ' ').trim();
+          const lineConf = (ln.confidence ?? 70) / 100;
+          if (lineTxt && ln.bbox && lineTxt.length <= 28 && lineConf >= 0.38) {
+            const bw = Math.max(2, ln.bbox.x1 - ln.bbox.x0);
+            const bh = Math.max(2, ln.bbox.y1 - ln.bbox.y0);
+            items.push({
+              text: lineTxt,
+              nx: (ln.bbox.x0 + bw * 0.5) / cw,
+              ny: (ln.bbox.y0 + bh * 0.5) / ch,
+              w: bw / cw,
+              h: bh / ch,
+              confidence: lineConf,
+            });
+          }
+          for (const wd of ln.words ?? []) {
+            const wTxt = (wd.text || '').trim();
+            const wConf = (wd.confidence ?? 70) / 100;
+            if (wTxt && wd.bbox && wConf >= 0.42) {
+              const bw = Math.max(2, wd.bbox.x1 - wd.bbox.x0);
+              const bh = Math.max(2, wd.bbox.y1 - wd.bbox.y0);
+              items.push({
+                text: wTxt,
+                nx: (wd.bbox.x0 + bw * 0.5) / cw,
+                ny: (wd.bbox.y0 + bh * 0.5) / ch,
+                w: bw / cw,
+                h: bh / ch,
+                confidence: wConf,
+              });
+            }
+          }
+        }
+      }
+    }
+    return { items, rawText: res.data.text || '' };
+  };
+
+  const next = tesseractQueue.then(runJob, runJob);
+  tesseractQueue = next.catch(() => null);
+  return next;
+}
+
 export async function extractSignboardTextFromImage(
   source: File | string,
 ): Promise<PixelOcrResult> {
@@ -820,7 +976,8 @@ export async function extractSignboardTextFromImage(
       (apiBase.length > 0 ||
         (typeof window !== 'undefined' &&
           (window.location.hostname === 'localhost' ||
-            window.location.hostname === '127.0.0.1')));
+            window.location.hostname === '127.0.0.1' ||
+            window.location.hostname.endsWith('.vercel.app'))));
 
     if (canTryBackend) {
       try {
@@ -931,6 +1088,42 @@ export async function extractSignboardTextFromImage(
       } catch {
         // Fall through to universal canvas plaque recognizer
       }
+    }
+
+    // Tier 1.5: In-Browser Tesseract.js v7 LSTM Neural WebWorker OCR (Works on Vercel & Offline!)
+    try {
+      const tess = await runTesseractNeuralOcr(decoded.el, decoded.width, decoded.height, 1080);
+      if (tess) {
+        const tokens: string[] = [...filenameTokens];
+        const boxes: OCRBox[] = [];
+        for (const it of tess.items) {
+          for (const t of extractCleanTokensFromText(it.text)) {
+            if (!tokens.includes(t)) tokens.push(t);
+          }
+          if (boxes.length < 8 && it.text.trim().length >= 2) {
+            boxes.push({
+              x: Math.max(0, Math.min(0.98, it.nx - it.w * 0.5)),
+              y: Math.max(0, Math.min(0.98, it.ny - it.h * 0.5)),
+              w: Math.max(0.02, Math.min(1, it.w)),
+              h: Math.max(0.02, Math.min(1, it.h)),
+              text: it.text.slice(0, 24),
+              confidence: Math.round(it.confidence * 100) / 100,
+            });
+          }
+        }
+        for (const t of extractCleanTokensFromText(tess.rawText)) {
+          if (!tokens.includes(t)) tokens.push(t);
+        }
+        if (tokens.length > 0) {
+          return {
+            tokens: tokens.slice(0, 10),
+            boxes,
+            method: 'tesseract-wasm',
+          };
+        }
+      }
+    } catch {
+      // Fall through to canvas digit detector
     }
 
     // Tier 2: Universal On-Device Adaptive Plaque Digit Recognizer
@@ -1548,7 +1741,8 @@ export async function detectBlueprintRoomLabels(
       (apiBase.length > 0 ||
         (typeof window !== 'undefined' &&
           (window.location.hostname === 'localhost' ||
-            window.location.hostname === '127.0.0.1')));
+            window.location.hostname === '127.0.0.1' ||
+            window.location.hostname.endsWith('.vercel.app'))));
 
     if (canTryBackend) {
       let uploadBlob: Blob | null = null;
@@ -1701,6 +1895,21 @@ export async function detectBlueprintRoomLabels(
           );
         }
         if (foundRaw.length > 0) engineName = 'hardware-text-detector';
+      } catch {
+        // Fall back to canvas adaptive digit scanner
+      }
+    }
+
+    // Tier 2A.5: In-Browser Tesseract.js v7 LSTM Neural Blueprint Room Scanner (Works on Vercel & Offline!)
+    if (foundRaw.length === 0) {
+      try {
+        const tess = await runTesseractNeuralOcr(decoded.el, decoded.width, decoded.height, 1500);
+        if (tess && tess.items.length > 0) {
+          for (const it of tess.items) {
+            addCandidate(it.text, it.nx, it.ny, it.w, it.h, it.confidence);
+          }
+          if (foundRaw.length > 0) engineName = 'tesseract-wasm';
+        }
       } catch {
         // Fall back to canvas adaptive digit scanner
       }

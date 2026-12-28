@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Crosshair, Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
 import type { CoverageLevel, GEdge, GNode, Graph, VenueDetail } from '../lib/types';
 import { mediaUrl } from '../lib/api';
@@ -341,6 +341,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
   }, [venue.buildings, graph.nodes]);
 
   const unit = useMemo(() => Math.max(bounds.w, bounds.h) / 100, [bounds]);
+  const svgUid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
 
   const nodeMap = useMemo(() => {
     const m = new Map<string, GNode>();
@@ -1999,7 +2000,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
           })()}
 
           {/* Floor Nodes + Google-Maps Radar Pulse & Facing View Cone */}
-          {floorNodes.map((n) => {
+          {floorNodes.map((n, idx) => {
             const isStart = n.id === startNodeId;
             const isEnd = n.id === endNodeId;
             const isSelected =
@@ -2083,11 +2084,12 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
 
             const fill = fillForNode(n);
             const zone = getRoomZoneTheme(n, dark);
+            const hasPhotoThumb = Boolean(n.photo_url);
             const r =
               isStart || isEnd || isSelected || isWalker
-                ? unit * 1.48
+                ? unit * (hasPhotoThumb ? 1.82 : 1.48)
                 : n.is_place
-                  ? unit * 1.08
+                  ? unit * (hasPhotoThumb ? 1.44 : 1.08)
                   : unit * 0.78;
             const showText =
               (!isCorridorWaypoint && (n.is_place || isEditing)) ||
@@ -2100,6 +2102,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
               : isStart || isWalker
                 ? '●'
                 : zone.glyph;
+            const clipId = `pin-img-${svgUid}-${idx}`;
 
             return (
               <g
@@ -2167,31 +2170,85 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
 
                 {(isStart || isEnd || isSelected || isWalker) && (
                   <circle
-                    r={r * 1.85}
+                    r={r * 1.75}
                     fill={isWalker ? '#22d3ee' : fill}
                     opacity={0.22}
                   />
                 )}
-                <circle
-                  r={r}
-                  fill={fill}
-                  stroke={dark ? '#0f172a' : '#ffffff'}
-                  strokeWidth={unit * 0.34}
-                />
-                {pinGlyph && (
-                  <text
-                    textAnchor="middle"
-                    dy={unit * 0.38}
-                    fill="#ffffff"
-                    fontSize={r * 0.92}
-                    fontWeight={800}
-                    pointerEvents="none"
-                  >
-                    {pinGlyph}
-                  </text>
+                {hasPhotoThumb && n.photo_url ? (
+                  <>
+                    <defs>
+                      <clipPath id={clipId}>
+                        <circle cx={0} cy={0} r={r * 0.84} />
+                      </clipPath>
+                    </defs>
+                    <circle
+                      r={r}
+                      fill={dark ? '#0f172a' : '#ffffff'}
+                      stroke={isStart || isEnd || isSelected ? fill : '#10b981'}
+                      strokeWidth={unit * 0.36}
+                    />
+                    <image
+                      href={mediaUrl(n.photo_url)}
+                      x={-r * 0.84}
+                      y={-r * 0.84}
+                      width={r * 1.68}
+                      height={r * 1.68}
+                      preserveAspectRatio="xMidYMid slice"
+                      clipPath={`url(#${clipId})`}
+                      pointerEvents="none"
+                    />
+                    <circle
+                      r={r * 0.84}
+                      fill="none"
+                      stroke="#ffffff"
+                      strokeWidth={unit * 0.14}
+                      pointerEvents="none"
+                    />
+                    {(isStart || isEnd || isWalker) && pinGlyph && (
+                      <g transform={`translate(${-r * 0.82}, ${-r * 0.82})`} pointerEvents="none">
+                        <circle
+                          r={unit * 0.82}
+                          fill={fill}
+                          stroke="#ffffff"
+                          strokeWidth={unit * 0.18}
+                        />
+                        <text
+                          textAnchor="middle"
+                          dy={unit * 0.3}
+                          fill="#ffffff"
+                          fontSize={unit * 0.85}
+                          fontWeight={900}
+                        >
+                          {pinGlyph}
+                        </text>
+                      </g>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <circle
+                      r={r}
+                      fill={fill}
+                      stroke={dark ? '#0f172a' : '#ffffff'}
+                      strokeWidth={unit * 0.34}
+                    />
+                    {pinGlyph && (
+                      <text
+                        textAnchor="middle"
+                        dy={unit * 0.38}
+                        fill="#ffffff"
+                        fontSize={r * 0.92}
+                        fontWeight={800}
+                        pointerEvents="none"
+                      >
+                        {pinGlyph}
+                      </text>
+                    )}
+                  </>
                 )}
                 {isEditing && n.photo_count > 0 && (
-                  <g transform={`translate(${r * 0.95}, ${-r * 0.95})`} pointerEvents="none">
+                  <g transform={`translate(${r * 0.9}, ${-r * 0.9})`} pointerEvents="none">
                     <circle
                       r={unit * 0.92}
                       fill="#10b981"
@@ -2206,6 +2263,25 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
                       fontWeight={900}
                     >
                       {n.photo_count}
+                    </text>
+                  </g>
+                )}
+                {isEditing && n.photo_count === 0 && n.is_place && (
+                  <g transform={`translate(${r * 0.92}, ${-r * 0.92})`} pointerEvents="none">
+                    <circle
+                      r={unit * 0.88}
+                      fill="#f59e0b"
+                      stroke="#ffffff"
+                      strokeWidth={unit * 0.18}
+                    />
+                    <text
+                      textAnchor="middle"
+                      dy={unit * 0.33}
+                      fill="#ffffff"
+                      fontSize={unit * 0.95}
+                      fontWeight={900}
+                    >
+                      +
                     </text>
                   </g>
                 )}

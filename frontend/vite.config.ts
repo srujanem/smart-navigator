@@ -45,6 +45,9 @@ export default defineConfig({
           if (norm.includes('/node_modules/lucide-react/')) {
             return 'icons';
           }
+          if (norm.includes('/node_modules/tesseract.js')) {
+            return 'ocr';
+          }
           if (
             norm.includes('/node_modules/react/') ||
             norm.includes('/node_modules/react-dom/') ||

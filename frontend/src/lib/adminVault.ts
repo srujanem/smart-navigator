@@ -30,9 +30,15 @@ import type {
 import {
   type BundledOfflineSnapshot,
   type BundledPhotoSig,
+  clearRefDescriptorCache,
   computeBrowserImageSignature,
   loadBundledOfflineSnapshot,
 } from './offlineRouter';
+import {
+  computePerpendicularCorridorSplits,
+  synthesizeOrthogonalHallwaySpine,
+  traceBlueprintWallAwareCorridors,
+} from './blueprintPathfinder';
 import { optimizePhotoOrPanorama, rotateDataUrl90 } from './panorama360';
 import {
   analyzeImageQualityGate,
@@ -497,10 +503,17 @@ async function saveVaultState(state: VaultState): Promise<void> {
   memoryVault = state;
   const db = await openVaultDb();
   if (!db) return;
+  // Never persist ephemeral session-only blob: URLs into IndexedDB!
+  const persistSafe: VaultState = {
+    ...state,
+    addedPhotos: state.addedPhotos.map((p) =>
+      p.has_blob && p.url.startsWith('blob:') ? { ...p, url: '' } : p,
+    ),
+  };
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).put(state, VAULT_STATE_KEY);
+      tx.objectStore(IDB_STORE).put(persistSafe, VAULT_STATE_KEY);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     } catch {
@@ -554,19 +567,18 @@ export async function syncVaultIntoBundle(): Promise<BundledOfflineSnapshot | nu
     }
   }
 
-  // Merge custom venues created by admins
+  // Merge custom venues created by admins (rebuild detail & graph cleanly on every sync so edge/photo/node edits never leave stale ghost mutations!)
   for (const cv of vault.createdVenues ?? []) {
     const sl = cv.summary.slug;
     if (deletedVenues.has(sl)) continue;
-    if (!bundle.venues.some((v) => v.slug === sl)) {
+    const existingIdx = bundle.venues.findIndex((v) => v.slug === sl);
+    if (existingIdx === -1) {
       bundle.venues.unshift({ ...cv.summary, stats: { ...cv.summary.stats } });
+    } else {
+      bundle.venues[existingIdx] = { ...cv.summary, stats: { ...cv.summary.stats } };
     }
-    if (!bundle.details[sl]) {
-      bundle.details[sl] = JSON.parse(JSON.stringify(cv.detail)) as VenueDetail;
-    }
-    if (!bundle.graphs[sl]) {
-      bundle.graphs[sl] = JSON.parse(JSON.stringify(cv.graph)) as Graph;
-    }
+    bundle.details[sl] = JSON.parse(JSON.stringify(cv.detail)) as VenueDetail;
+    bundle.graphs[sl] = JSON.parse(JSON.stringify(cv.graph)) as Graph;
     if (!bundle.people[sl]) bundle.people[sl] = [];
     if (!bundle.photo_index[sl]) bundle.photo_index[sl] = [];
   }
@@ -1286,7 +1298,7 @@ export async function vaultAutoPlotBlueprintRooms(
   }
 
   if (autoConnect && plotted > 0) {
-    await vaultAutoConnectGraph(slug);
+    await vaultAutoConnectGraph(slug, { retraceFromBlueprint: true });
   }
   return { plotted, engine: scan.engine, roomNames };
 }
@@ -1802,6 +1814,7 @@ export async function vaultRotatePhoto90(photoId: string): Promise<{ ok: boolean
   target.sig = newSig;
   target.is_360 = imgProbe.w / Math.max(1, imgProbe.h) >= 1.65;
   target.ocr_text = target.is_360 ? '360° Panorama' : target.ocr_text === '360° Panorama' ? '' : target.ocr_text;
+  clearRefDescriptorCache();
   await saveVaultState(vault);
   await syncVaultIntoBundle();
   return { ok: true, url: blobUrl };
@@ -1851,6 +1864,7 @@ export async function vaultReplacePhotoFile(
     if (resolvedOcr || ocrOverride !== undefined) {
       existing.ocr_text = resolvedOcr;
     }
+    clearRefDescriptorCache();
     await saveVaultState(vault);
     await syncVaultIntoBundle();
     return { ok: true, photoId: existing.id, url: blobUrl, ocr_text: existing.ocr_text || '' };
@@ -2155,6 +2169,7 @@ export async function vaultDeletePhoto(photoId: string): Promise<{ ok: boolean }
   }
   vault.addedPhotos = vault.addedPhotos.filter((p) => p.id !== photoId);
   await deleteBinaryPhotoBlob(photoId);
+  clearRefDescriptorCache();
   await saveVaultState(vault);
   await syncVaultIntoBundle();
   return { ok: true };
@@ -3812,15 +3827,44 @@ export async function vaultCalibrateVenueScale(
   return { ok: true, updatedEdges, scaleMultiplier };
 }
 
-export async function vaultAutoConnectGraph(slug: string): Promise<{
+export async function vaultAutoConnectGraph(
+  slug: string,
+  options?: { retraceFromBlueprint?: boolean },
+): Promise<{
   ok: boolean;
   edges_created: number;
   total_nodes: number;
   total_edges: number;
 }> {
-  const bundle = await syncVaultIntoBundle();
-  const vault = await getVaultState();
-  const graph = bundle?.graphs?.[slug];
+  let vault = await getVaultState();
+
+  // When retracing from blueprint, purge previous auto-generated edges & auto-traced corridor joints
+  // so diagonal or outdated auto-routes are replaced cleanly without touching manual pins/corridors!
+  if (options?.retraceFromBlueprint) {
+    const autoNodeIds = new Set(
+      (vault.addedNodes ?? [])
+        .filter((item) => item.slug === slug && item.node.id.includes(':autocor-'))
+        .map((item) => item.node.id),
+    );
+    vault.addedNodes = (vault.addedNodes ?? []).filter(
+      (item) => !(item.slug === slug && autoNodeIds.has(item.node.id)),
+    );
+    vault.addedEdges = (vault.addedEdges ?? []).filter(
+      (item) =>
+        !(
+          item.slug === slug &&
+          (item.edge.id.startsWith('edge-auto-') ||
+            autoNodeIds.has(item.edge.source) ||
+            autoNodeIds.has(item.edge.target))
+        ),
+    );
+    await saveVaultState(vault);
+  }
+
+  let bundle = await syncVaultIntoBundle();
+  vault = await getVaultState();
+  let graph = bundle?.graphs?.[slug];
+  const detail = bundle?.details?.[slug];
   if (!graph || graph.nodes.length < 2) {
     return {
       ok: true,
@@ -3828,6 +3872,92 @@ export async function vaultAutoConnectGraph(slug: string): Promise<{
       total_nodes: graph?.nodes.length ?? 0,
       total_edges: graph?.edges.length ?? 0,
     };
+  }
+
+  if (!vault.addedNodes) vault.addedNodes = [];
+  if (!vault.addedEdges) vault.addedEdges = [];
+  if (!vault.deletedEdgeIds) vault.deletedEdgeIds = [];
+
+  let created = 0;
+  const stamp = Date.now().toString(36);
+
+  // Step 0: For any floor that has 2+ places and ZERO corridor waypoints (`kind === 'corridor'`),
+  // trace a real wall-avoiding orthogonal corridor network from the floor blueprint (or orthogonal spine)!
+  if (detail) {
+    let synthesizedAnyFloor = false;
+    for (const bldg of detail.buildings) {
+      for (const flr of bldg.floors) {
+        const fNodes = graph.nodes.filter(
+          (n) => (n.building_id || bldg.id) === bldg.id && n.level === flr.level,
+        );
+        const places = fNodes.filter((n) => n.is_place && n.kind.toLowerCase() !== 'corridor');
+        const manualCorridors = fNodes.filter(
+          (n) => !n.is_place || n.kind.toLowerCase() === 'corridor',
+        );
+        if (places.length >= 2 && manualCorridors.length === 0) {
+          const plan = flr.blueprint_url
+            ? await traceBlueprintWallAwareCorridors(
+                flr.blueprint_url,
+                bldg,
+                flr.blueprint_transform,
+                fNodes,
+              )
+            : synthesizeOrthogonalHallwaySpine(bldg, fNodes);
+          if (plan.junctions.length > 0) {
+            const keyToNode = new Map<string, GNode>();
+            plan.junctions.forEach((jn, jIdx) => {
+              const jNode: GNode = {
+                id: `${slug}:autocor-${flr.level}-${stamp}-${jIdx + 1}`,
+                name: `Hallway ${jIdx + 1}`,
+                kind: 'corridor',
+                category: 'transit',
+                building_id: bldg.id,
+                building_name: bldg.name,
+                floor_id: flr.id,
+                floor_name: flr.name,
+                level: flr.level,
+                x: jn.x,
+                y: jn.y,
+                keywords: '',
+                is_place: false,
+                photo_url: null,
+                photo_count: 0,
+              };
+              vault.addedNodes!.push({ slug, node: jNode });
+              keyToNode.set(jn.key, jNode);
+            });
+            plan.walkEdges.forEach((we, eIdx) => {
+              const na = keyToNode.get(we.fromKey);
+              const nb = keyToNode.get(we.toKey);
+              if (!na || !nb || na.id === nb.id) return;
+              vault.addedEdges!.push({
+                slug,
+                edge: {
+                  id: `edge-auto-${stamp}-tr-${eIdx}`,
+                  source: na.id,
+                  target: nb.id,
+                  distance: Math.max(1.2, Math.round(Math.hypot(na.x - nb.x, na.y - nb.y) * 10) / 10),
+                  kind: 'walk',
+                  accessible: true,
+                  stretcher_ok: true,
+                  closed: false,
+                },
+              });
+              created++;
+            });
+            synthesizedAnyFloor = true;
+          }
+        }
+      }
+    }
+    if (synthesizedAnyFloor) {
+      await saveVaultState(vault);
+      bundle = await syncVaultIntoBundle();
+      graph = bundle?.graphs?.[slug];
+      if (!graph) {
+        return { ok: true, edges_created: created, total_nodes: 0, total_edges: 0 };
+      }
+    }
   }
 
   const existingPairs = new Set<string>();
@@ -3854,9 +3984,6 @@ export async function vaultAutoConnectGraph(slug: string): Promise<{
     }
   }
 
-  if (!vault.addedEdges) vault.addedEdges = [];
-  let created = 0;
-
   const addSmartEdge = (
     a: GNode,
     b: GNode,
@@ -3867,10 +3994,10 @@ export async function vaultAutoConnectGraph(slug: string): Promise<{
   ) => {
     if (a.id === b.id || existingPairs.has(`${a.id}::${b.id}`)) return;
     const newEdge: GEdge = {
-      id: `edge-auto-${Date.now().toString(36)}-${created}-${Math.random().toString(36).slice(2, 5)}`,
+      id: `edge-auto-${stamp}-${created}-${Math.random().toString(36).slice(2, 5)}`,
       source: a.id,
       target: b.id,
-      distance: Math.max(1.5, Math.round(distance * 10) / 10),
+      distance: Math.max(1.2, Math.round(distance * 10) / 10),
       kind,
       accessible,
       stretcher_ok: stretcherOk,
@@ -3883,11 +4010,10 @@ export async function vaultAutoConnectGraph(slug: string): Promise<{
     created++;
   };
 
-  const isBackboneHub = (n: GNode) =>
-    !n.is_place ||
-    ['corridor', 'entrance', 'lift', 'stairs', 'reception'].includes(n.kind.toLowerCase());
+  const isCorridorWaypointNode = (n: GNode) =>
+    !n.is_place || n.kind.toLowerCase() === 'corridor';
 
-  // 1. Connect each floor cleanly via spatial Minimum Spanning Tree (preferring corridor/hub spines!)
+  const nodeById = new Map<string, GNode>(graph.nodes.map((n) => [n.id, n]));
   const floorsMap = new Map<string, GNode[]>();
   for (const n of graph.nodes) {
     const key = `${n.building_id || 'main'}::${n.level}`;
@@ -3895,65 +4021,136 @@ export async function vaultAutoConnectGraph(slug: string): Promise<{
     floorsMap.get(key)!.push(n);
   }
 
+  // Step 1: Connect corridor segments + snap every room/entrance/stair perpendicularly (90° T-junction) onto the corridor!
   for (const fNodes of floorsMap.values()) {
     if (fNodes.length < 2) continue;
-    const hubs = fNodes.filter(isBackboneHub);
-    const rooms = fNodes.filter((n) => !isBackboneHub(n));
+    const fNodeIds = new Set(fNodes.map((n) => n.id));
+    const corridors = fNodes.filter(isCorridorWaypointNode);
+    const places = fNodes.filter((n) => !isCorridorWaypointNode(n));
 
-    if (hubs.length >= 1 && rooms.length >= 1) {
-      // 1A. Chain all corridor / entrance / stair / lift hubs into a clean hallway backbone first
-      if (hubs.length >= 2) {
-        const hubPairs: { a: GNode; b: GNode; dist: number }[] = [];
-        for (let i = 0; i < hubs.length; i++) {
-          for (let j = i + 1; j < hubs.length; j++) {
-            hubPairs.push({
-              a: hubs[i],
-              b: hubs[j],
-              dist: Math.hypot(hubs[i].x - hubs[j].x, hubs[i].y - hubs[j].y),
+    if (corridors.length >= 1 && places.length >= 1) {
+      // 1A. Ensure all corridor waypoints on this floor form a single connected hallway tree
+      if (corridors.length >= 2) {
+        const cPairs: { a: GNode; b: GNode; dist: number }[] = [];
+        for (let i = 0; i < corridors.length; i++) {
+          for (let j = i + 1; j < corridors.length; j++) {
+            cPairs.push({
+              a: corridors[i],
+              b: corridors[j],
+              dist: Math.hypot(corridors[i].x - corridors[j].x, corridors[i].y - corridors[j].y),
             });
           }
         }
-        hubPairs.sort((x, y) => x.dist - y.dist);
-        for (const hp of hubPairs) {
-          if (findRoot(hp.a.id) !== findRoot(hp.b.id)) {
-            addSmartEdge(hp.a, hp.b, 'walk', hp.dist, true, true);
+        cPairs.sort((x, y) => x.dist - y.dist);
+        for (const cp of cPairs) {
+          if (findRoot(cp.a.id) !== findRoot(cp.b.id)) {
+            addSmartEdge(cp.a, cp.b, 'walk', cp.dist, true, true);
           }
         }
       }
 
-      // 1B. Connect each room directly to its nearest corridor/hub (never cutting through walls room-to-room!)
-      for (const rm of rooms) {
-        const alreadyLinked = graph.edges.some(
-          (e) => e.source === rm.id || e.target === rm.id,
+      // Collect active walk edges on this floor (both user-drawn and auto-traced)
+      const activeFloorWalkEdges: GEdge[] = [
+        ...graph.edges.filter(
+          (e) => !e.closed && fNodeIds.has(e.source) && fNodeIds.has(e.target) && e.kind === 'walk',
+        ),
+        ...vault.addedEdges
+          .filter((ae) => ae.slug === slug && ae.edge.kind === 'walk')
+          .map((ae) => ae.edge)
+          .filter((e) => fNodeIds.has(e.source) && fNodeIds.has(e.target)),
+      ];
+      const dedupWalkMap = new Map<string, GEdge>();
+      for (const we of activeFloorWalkEdges) dedupWalkMap.set(we.id, we);
+
+      const unlinkedPlaces = places.filter((pl) => findRoot(pl.id) !== findRoot(corridors[0].id));
+      const splitPlan = computePerpendicularCorridorSplits(
+        unlinkedPlaces,
+        corridors,
+        Array.from(dedupWalkMap.values()),
+        nodeById,
+      );
+
+      // Remove split parent walk edges and insert perpendicular T-junction nodes
+      if (splitPlan.removeEdgeIds.length > 0) {
+        const rmSet = new Set(splitPlan.removeEdgeIds);
+        vault.addedEdges = vault.addedEdges.filter(
+          (ae) => !(ae.slug === slug && rmSet.has(ae.edge.id)),
         );
-        if (alreadyLinked) continue;
-        let bestHub = hubs[0];
-        let bestDist = Math.hypot(rm.x - bestHub.x, rm.y - bestHub.y);
-        for (const h of hubs.slice(1)) {
-          const d = Math.hypot(rm.x - h.x, rm.y - h.y);
-          if (d < bestDist) {
-            bestDist = d;
-            bestHub = h;
+        for (const eid of rmSet) {
+          if (!vault.deletedEdgeIds.includes(eid)) {
+            vault.deletedEdgeIds.push(eid);
           }
         }
-        addSmartEdge(rm, bestHub, 'door', bestDist, true, true);
       }
 
-      // Ensure full floor connectivity if pre-existing room-only subgraphs were isolated
-      const anyPairs: { a: GNode; b: GNode; dist: number }[] = [];
-      for (const rm of rooms) {
-        for (const h of hubs) {
-          anyPairs.push({ a: rm, b: h, dist: Math.hypot(rm.x - h.x, rm.y - h.y) });
+      const tempToNode = new Map<string, GNode>();
+      const refNode = corridors[0];
+      splitPlan.newJunctions.forEach((nj, idx) => {
+        const jNode: GNode = {
+          id: `${slug}:autocor-tj-${refNode.level}-${stamp}-${idx + 1}`,
+          name: `Junction ${idx + 1}`,
+          kind: 'corridor',
+          category: 'transit',
+          building_id: refNode.building_id,
+          building_name: refNode.building_name,
+          floor_id: refNode.floor_id,
+          floor_name: refNode.floor_name,
+          level: refNode.level,
+          x: nj.x,
+          y: nj.y,
+          keywords: '',
+          is_place: false,
+          photo_url: null,
+          photo_count: 0,
+        };
+        vault.addedNodes!.push({ slug, node: jNode });
+        nodeById.set(jNode.id, jNode);
+        parent.set(jNode.id, jNode.id);
+        tempToNode.set(nj.tempId, jNode);
+      });
+
+      const resolveNode = (idOrTemp: string): GNode | undefined =>
+        tempToNode.get(idOrTemp) ?? nodeById.get(idOrTemp);
+
+      for (const rw of splitPlan.replacementWalkEdges) {
+        const na = resolveNode(rw.sourceIdOrTemp);
+        const nb = resolveNode(rw.targetIdOrTemp);
+        if (na && nb) {
+          addSmartEdge(
+            na,
+            nb,
+            'walk',
+            Math.hypot(na.x - nb.x, na.y - nb.y),
+            rw.accessible,
+            rw.stretcherOk,
+          );
         }
       }
-      anyPairs.sort((x, y) => x.dist - y.dist);
-      for (const ap of anyPairs) {
-        if (findRoot(ap.a.id) !== findRoot(ap.b.id)) {
-          addSmartEdge(ap.a, ap.b, 'door', ap.dist, true, true);
+
+      for (const de of splitPlan.doorEdges) {
+        const rm = nodeById.get(de.roomId);
+        const hb = resolveNode(de.hubIdOrTemp);
+        if (rm && hb) {
+          addSmartEdge(rm, hb, 'door', Math.hypot(rm.x - hb.x, rm.y - hb.y), true, true);
         }
+      }
+
+      // Final safety pass so no place remains disconnected
+      const allCorridorsNow = [...corridors, ...Array.from(tempToNode.values())];
+      for (const pl of places) {
+        if (findRoot(pl.id) === findRoot(allCorridorsNow[0].id)) continue;
+        let bestH = allCorridorsNow[0];
+        let bestD = Math.hypot(pl.x - bestH.x, pl.y - bestH.y);
+        for (const h of allCorridorsNow.slice(1)) {
+          const d = Math.hypot(pl.x - h.x, pl.y - h.y);
+          if (d < bestD) {
+            bestD = d;
+            bestH = h;
+          }
+        }
+        addSmartEdge(pl, bestH, 'door', bestD, true, true);
       }
     } else {
-      // Fallback MST when floor has only rooms or only hubs
       const candPairs: { a: GNode; b: GNode; rawDist: number }[] = [];
       for (let i = 0; i < fNodes.length; i++) {
         for (let j = i + 1; j < fNodes.length; j++) {
@@ -3968,7 +4165,7 @@ export async function vaultAutoConnectGraph(slug: string): Promise<{
       for (const pair of candPairs) {
         if (findRoot(pair.a.id) !== findRoot(pair.b.id)) {
           const edgeKind: EdgeKind =
-            isBackboneHub(pair.a) && isBackboneHub(pair.b) ? 'walk' : 'door';
+            isCorridorWaypointNode(pair.a) && isCorridorWaypointNode(pair.b) ? 'walk' : 'door';
           addSmartEdge(pair.a, pair.b, edgeKind, pair.rawDist, true, true);
         }
       }
@@ -4029,10 +4226,15 @@ export async function vaultAutoConnectGraph(slug: string): Promise<{
         curLvlNodes.some((b) => findRoot(a.id) === findRoot(b.id)),
       );
       if (!alreadyLinked && prevLvlNodes.length > 0 && curLvlNodes.length > 0) {
+        const isTransitAnchor = (n: GNode) =>
+          !n.is_place ||
+          ['corridor', 'entrance', 'lift', 'stairs', 'lobby'].includes(
+            n.kind.toLowerCase(),
+          );
         const anchorA =
-          prevLvlNodes.find((n) => isBackboneHub(n)) ?? prevLvlNodes[0];
+          prevLvlNodes.find(isTransitAnchor) ?? prevLvlNodes[0];
         const anchorB =
-          curLvlNodes.find((n) => isBackboneHub(n)) ?? curLvlNodes[0];
+          curLvlNodes.find(isTransitAnchor) ?? curLvlNodes[0];
         addSmartEdge(
           anchorA,
           anchorB,
