@@ -1268,7 +1268,7 @@ export async function vaultAutoPlotBlueprintRooms(
     const tooClose = existingCoords.some(
       (ex) =>
         ex.name === cleanName.toLowerCase() ||
-        Math.hypot(ex.x - lbl.x, ex.y - lbl.y) < 2.2,
+        Math.hypot(ex.x - lbl.x, ex.y - lbl.y) < 4.5,
     );
     if (tooClose) continue;
 
@@ -3961,34 +3961,114 @@ export async function vaultCalibrateVenueScale(
 
 export async function vaultAutoConnectGraph(
   slug: string,
-  options?: { retraceFromBlueprint?: boolean },
+  options?: { retraceFromBlueprint?: boolean; cleanGhostRooms?: boolean },
 ): Promise<{
   ok: boolean;
   edges_created: number;
+  ghosts_removed?: number;
   total_nodes: number;
   total_edges: number;
 }> {
   let vault = await getVaultState();
+  let ghostsRemoved = 0;
 
-  // When retracing from blueprint, purge previous auto-generated edges & auto-traced corridor joints
-  // so diagonal or outdated auto-routes are replaced cleanly without touching manual pins/corridors!
-  if (options?.retraceFromBlueprint) {
-    const autoNodeIds = new Set(
+  // When retracing from blueprint, purge previous auto-generated edges, auto-traced corridor joints,
+  // AND any stray spider-web corridor hubs or OCR ghost rooms (like "301 A", "303 A", "Bb ROOM")!
+  if (options?.retraceFromBlueprint || options?.cleanGhostRooms) {
+    const preBundle = await syncVaultIntoBundle();
+    const preGraph = preBundle?.graphs?.[slug];
+    const purgeNodeIds = new Set<string>(
       (vault.addedNodes ?? [])
         .filter((item) => item.slug === slug && item.node.id.includes(':autocor-'))
         .map((item) => item.node.id),
     );
+
+    if (preGraph) {
+      const knownFacRe =
+        /\b(stair|stairs|staircase|lift|elevator|entrance|entry|exit|washroom|toilet|restroom|wc|reception|office|warden|lab|laboratory|library|mess|canteen|cafeteria|dining|ward|icu|opd|pharmacy|auditorium|seminar|conference|lobby|parking|gym|store|pantry)\b/i;
+
+      // Group nodes by floor to spot OCR ghost duplicates ("301 A" beside "ROOM 301", "Bb ROOM", stray "CORRIDOR" dots)
+      const byFloor = new Map<number, GNode[]>();
+      for (const n of preGraph.nodes) {
+        if (!byFloor.has(n.level)) byFloor.set(n.level, []);
+        byFloor.get(n.level)!.push(n);
+      }
+
+      for (const fNodes of byFloor.values()) {
+        const cleanRoomNums = new Set<string>();
+        for (const n of fNodes) {
+          const m = n.name.trim().match(/^(?:ROOM\s+)?(\d{2,4})$/i);
+          if (m) cleanRoomNums.add(m[1]);
+        }
+        const floorWalkEdges = preGraph.edges.filter(
+          (e) =>
+            e.kind === 'walk' &&
+            fNodes.some((x) => x.id === e.source) &&
+            fNodes.some((x) => x.id === e.target),
+        );
+
+        for (const n of fNodes) {
+          const nm = n.name.trim();
+          const hasPhoto = (n.photo_count ?? 0) > 0 || Boolean(n.photo_url);
+          if (hasPhoto) continue;
+
+          // 1. OCR ghost like "Bb ROOM", "A ROOM", "CORRIDOR" (non-facility, no digit)
+          const isDigitlessGarbage =
+            n.is_place && !/\d/.test(nm) && !knownFacRe.test(nm);
+
+          // 2. OCR door-arc suffix duplicate like "301 A" or "303 A" when "ROOM 301"/"ROOM 303" exists
+          const suffixMatch = nm.match(/^(?:ROOM\s+)?(\d{2,4})\s+[A-Z]$/i);
+          const isSuffixGhost = Boolean(suffixMatch && cleanRoomNums.has(suffixMatch[1]));
+
+          // 3. Isolated single corridor dot with ZERO walk edges (causes diagonal spider-web starbursts!)
+          const isOrphanCorridorDot =
+            (!n.is_place || n.kind.toLowerCase() === 'corridor' || /^corridor(\s+start)?$/i.test(nm)) &&
+            floorWalkEdges.length === 0;
+
+          if (isDigitlessGarbage || isSuffixGhost || isOrphanCorridorDot) {
+            purgeNodeIds.add(n.id);
+            ghostsRemoved++;
+          }
+        }
+      }
+    }
+
+    if (!vault.deletedNodeIds) vault.deletedNodeIds = [];
+    if (!vault.deletedEdgeIds) vault.deletedEdgeIds = [];
+    for (const nid of purgeNodeIds) {
+      if (!vault.deletedNodeIds.includes(nid)) vault.deletedNodeIds.push(nid);
+    }
+
     vault.addedNodes = (vault.addedNodes ?? []).filter(
-      (item) => !(item.slug === slug && autoNodeIds.has(item.node.id)),
+      (item) => !(item.slug === slug && purgeNodeIds.has(item.node.id)),
     );
+
+    // Purge ALL auto edges + any edges touching purged ghost/hub nodes + any diagonal starburst edges on retraced floors
+    const purgeEdgeIds = new Set<string>();
+    if (preGraph) {
+      for (const e of preGraph.edges) {
+        if (
+          e.id.startsWith('edge-auto-') ||
+          purgeNodeIds.has(e.source) ||
+          purgeNodeIds.has(e.target) ||
+          options?.retraceFromBlueprint
+        ) {
+          // Preserve cross-floor lift/stair shafts and outdoor bridges between buildings
+          const sn = preGraph.nodes.find((n) => n.id === e.source);
+          const tn = preGraph.nodes.find((n) => n.id === e.target);
+          const isCrossFloorOrBuilding =
+            sn && tn && (sn.level !== tn.level || sn.building_id !== tn.building_id);
+          if (!isCrossFloorOrBuilding || purgeNodeIds.has(e.source) || purgeNodeIds.has(e.target)) {
+            purgeEdgeIds.add(e.id);
+          }
+        }
+      }
+    }
+    for (const eid of purgeEdgeIds) {
+      if (!vault.deletedEdgeIds.includes(eid)) vault.deletedEdgeIds.push(eid);
+    }
     vault.addedEdges = (vault.addedEdges ?? []).filter(
-      (item) =>
-        !(
-          item.slug === slug &&
-          (item.edge.id.startsWith('edge-auto-') ||
-            autoNodeIds.has(item.edge.source) ||
-            autoNodeIds.has(item.edge.target))
-        ),
+      (item) => !(item.slug === slug && purgeEdgeIds.has(item.edge.id)),
     );
     await saveVaultState(vault);
   }
@@ -4013,8 +4093,9 @@ export async function vaultAutoConnectGraph(
   let created = 0;
   const stamp = Date.now().toString(36);
 
-  // Step 0: For any floor that has 2+ places and ZERO corridor waypoints (`kind === 'corridor'`),
-  // trace a real wall-avoiding orthogonal corridor network from the floor blueprint (or orthogonal spine)!
+  // Step 0: For any floor that has 2+ places and ZERO corridor walk segments,
+  // synthesize a clean orthogonal hallway spine (or blueprint wall-aware corridor network) so rooms
+  // NEVER connect in diagonal spider-web lines to a single point!
   if (detail) {
     let synthesizedAnyFloor = false;
     for (const bldg of detail.buildings) {
@@ -4022,22 +4103,33 @@ export async function vaultAutoConnectGraph(
         const fNodes = graph.nodes.filter(
           (n) => (n.building_id || bldg.id) === bldg.id && n.level === flr.level,
         );
+        const fNodeIds = new Set(fNodes.map((n) => n.id));
         const places = fNodes.filter((n) => n.is_place && n.kind.toLowerCase() !== 'corridor');
-        const manualCorridors = fNodes.filter(
-          (n) => !n.is_place || n.kind.toLowerCase() === 'corridor',
+        const existingWalkEdges = graph.edges.filter(
+          (e) =>
+            !e.closed &&
+            e.kind === 'walk' &&
+            fNodeIds.has(e.source) &&
+            fNodeIds.has(e.target),
         );
-        if (places.length >= 2 && manualCorridors.length === 0) {
-          const plan = flr.blueprint_url
-            ? await traceBlueprintWallAwareCorridors(
-                flr.blueprint_url,
-                bldg,
-                flr.blueprint_transform,
-                fNodes,
-              )
-            : synthesizeOrthogonalHallwaySpine(bldg, fNodes);
-          if (plan.junctions.length > 0) {
+        if (places.length >= 2 && existingWalkEdges.length === 0) {
+          // Prefer clean straight orthogonal central hallway spine when rooms sit in clean rows/columns;
+          // use pixel wall-aware A* only for irregular multi-wing blueprints!
+          const plan = synthesizeOrthogonalHallwaySpine(bldg, fNodes);
+          const finalPlan =
+            plan.junctions.length >= 2
+              ? plan
+              : flr.blueprint_url
+                ? await traceBlueprintWallAwareCorridors(
+                    flr.blueprint_url,
+                    bldg,
+                    flr.blueprint_transform,
+                    fNodes,
+                  )
+                : plan;
+          if (finalPlan.junctions.length > 0) {
             const keyToNode = new Map<string, GNode>();
-            plan.junctions.forEach((jn, jIdx) => {
+            finalPlan.junctions.forEach((jn, jIdx) => {
               const jNode: GNode = {
                 id: `${slug}:autocor-${flr.level}-${stamp}-${jIdx + 1}`,
                 name: `Hallway ${jIdx + 1}`,
@@ -4058,7 +4150,7 @@ export async function vaultAutoConnectGraph(
               vault.addedNodes!.push({ slug, node: jNode });
               keyToNode.set(jn.key, jNode);
             });
-            plan.walkEdges.forEach((we, eIdx) => {
+            finalPlan.walkEdges.forEach((we, eIdx) => {
               const na = keyToNode.get(we.fromKey);
               const nb = keyToNode.get(we.toKey);
               if (!na || !nb || na.id === nb.id) return;
@@ -4422,6 +4514,7 @@ export async function vaultAutoConnectGraph(
   return {
     ok: true,
     edges_created: created,
+    ghosts_removed: ghostsRemoved,
     total_nodes: g2?.nodes.length ?? 0,
     total_edges: g2?.edges.length ?? 0,
   };

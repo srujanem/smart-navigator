@@ -923,7 +923,7 @@ async function runTesseractNeuralOcr(
         for (const ln of par.lines ?? []) {
           const lineTxt = (ln.text || '').replace(/\s+/g, ' ').trim();
           const lineConf = (ln.confidence ?? 70) / 100;
-          if (lineTxt && ln.bbox && lineTxt.length <= 28 && lineConf >= 0.38) {
+          if (lineTxt && ln.bbox && lineTxt.length <= 28 && lineConf >= 0.54) {
             const bw = Math.max(2, ln.bbox.x1 - ln.bbox.x0);
             const bh = Math.max(2, ln.bbox.y1 - ln.bbox.y0);
             items.push({
@@ -938,7 +938,7 @@ async function runTesseractNeuralOcr(
           for (const wd of ln.words ?? []) {
             const wTxt = (wd.text || '').trim();
             const wConf = (wd.confidence ?? 70) / 100;
-            if (wTxt && wd.bbox && wConf >= 0.42) {
+            if (wTxt && wd.bbox && wConf >= 0.56) {
               const bw = Math.max(2, wd.bbox.x1 - wd.bbox.x0);
               const bh = Math.max(2, wd.bbox.y1 - wd.bbox.y0);
               items.push({
@@ -1626,6 +1626,15 @@ function isBlueprintNoiseClient(text: string): boolean {
     return true;
   }
   if (/^[1-9]\d00$/.test(t) && Number(t) >= 1500) return true;
+  // Reject CAD door-arc OCR garbage that has NO digit (e.g. "Bb ROOM", "A ROOM", "Bb", "Ia")
+  // unless it matches a real named indoor facility!
+  if (!/\d/.test(t)) {
+    const knownFacilityRe =
+      /\b(stair|stairs|staircase|lift|elevator|entrance|entry|exit|washroom|toilet|restroom|wc|reception|office|warden|lab|laboratory|library|mess|canteen|cafeteria|dining|ward|icu|opd|pharmacy|auditorium|seminar|conference|lobby|parking|gym|store|pantry)\b/i;
+    if (!knownFacilityRe.test(t)) {
+      return true;
+    }
+  }
   return false;
 }
 
@@ -1872,16 +1881,21 @@ export async function detectBlueprintRoomLabels(
     ) => {
       const cleaned = rawText.replace(/\s+/g, ' ').trim();
       if (!cleaned || isBlueprintNoiseClient(cleaned)) return;
-      const newHasDigit = /\d/.test(cleaned);
+      // Strip stray trailing single-letter CAD door-arc artifacts like "301 A" -> "301"
+      const normalized = cleaned.replace(/^((?:ROOM\s+)?\d{2,4})\s+[A-Z]$/i, '$1');
+      const newHasDigit = /\d/.test(normalized);
+      const newBaseDigits = normalized.match(/\b(\d{2,4})\b/)?.[1] ?? null;
+
       for (const ex of foundRaw) {
         const dist = Math.hypot(nx - ex.nx, ny - ex.ny);
-        if (dist < 0.036) {
+        const exBaseDigits = ex.raw_text.match(/\b(\d{2,4})\b/)?.[1] ?? null;
+        if (dist < 0.065 || (newBaseDigits && exBaseDigits && newBaseDigits === exBaseDigits)) {
           const exHasDigit = /\d/.test(ex.raw_text);
           if (
             (newHasDigit && !exHasDigit) ||
-            (newHasDigit === exHasDigit && cleaned.length > ex.raw_text.length)
+            (newHasDigit === exHasDigit && normalized.length > ex.raw_text.length)
           ) {
-            ex.raw_text = cleaned;
+            ex.raw_text = normalized;
             ex.nx = Math.max(0.01, Math.min(0.99, nx));
             ex.ny = Math.max(0.01, Math.min(0.99, ny));
             ex.confidence = Math.max(ex.confidence, confidence);
@@ -1894,7 +1908,7 @@ export async function detectBlueprintRoomLabels(
         ny: Math.max(0.01, Math.min(0.99, ny)),
         w: Math.max(0.02, Math.min(0.5, w)),
         h: Math.max(0.015, Math.min(0.3, h)),
-        raw_text: cleaned,
+        raw_text: normalized,
         confidence,
       });
     };

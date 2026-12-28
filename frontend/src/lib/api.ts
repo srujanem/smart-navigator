@@ -1329,10 +1329,11 @@ export async function saveFloorWalkVideo(
 
 export async function autoConnectAdminGraph(
   slug: string,
-  options?: { retraceFromBlueprint?: boolean },
+  options?: { retraceFromBlueprint?: boolean; cleanGhostRooms?: boolean },
 ): Promise<{
   ok: boolean;
   edges_created: number;
+  ghosts_removed?: number;
   total_nodes: number;
   total_edges: number;
 }> {

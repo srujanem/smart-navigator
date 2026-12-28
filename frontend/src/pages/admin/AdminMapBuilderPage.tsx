@@ -821,21 +821,26 @@ export const AdminMapBuilderPage: React.FC = () => {
     [selectedSlug],
   );
 
-  // 1-Click Wall-Aware Blueprint Corridor Tracer & 90° Doorway T-Junction Builder
+  // 1-Click Clean Unwanted Ghost Rooms + Rebuild Straight 90° Corridor Spine (No Spider-Web!)
   const handleAutoTraceBlueprintCorridors = async () => {
     if (!selectedSlug) return;
     setBusyAction(true);
     try {
-      const res = await autoConnectAdminGraph(selectedSlug, { retraceFromBlueprint: true });
+      const res = await autoConnectAdminGraph(selectedSlug, {
+        retraceFromBlueprint: true,
+        cleanGhostRooms: true,
+      });
       await loadMapBundle(true);
       await refreshVenues();
+      const ghostMsg =
+        res.ghosts_removed && res.ghosts_removed > 0
+          ? `Removed ${res.ghosts_removed} unwanted ghost pin(s) & `
+          : '';
       showToast(
-        activeFloor?.blueprint_url
-          ? `🪄 Traced wall-avoiding hallways & 90° room doorways from blueprint (${res.edges_created} paths updated)!`
-          : `🪄 Built orthogonal hallway corridors & 90° room doorways (${res.edges_created} paths updated)!`,
+        `🪄 ${ghostMsg}rebuilt clean straight corridor + 90° room doorways (${res.edges_created} links)!`,
       );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Could not auto-trace blueprint corridors.');
+      showToast(err instanceof Error ? err.message : 'Could not clean & trace corridors.');
     } finally {
       setBusyAction(false);
     }
