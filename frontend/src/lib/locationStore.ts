@@ -14,6 +14,53 @@ export interface SavedVisitorLocation {
 const EVENT_NAME = 'navigator:location-changed';
 const SENIOR_EVENT = 'navigator:senior-mode-changed';
 const SENIOR_KEY = 'navigator_senior_mode';
+const UNIT_EVENT = 'navigator:distance-unit-changed';
+const UNIT_KEY = 'navigator_distance_unit';
+
+export type DistanceUnit = 'm' | 'ft';
+
+export function getSavedDistanceUnit(): DistanceUnit {
+  try {
+    return localStorage.getItem(UNIT_KEY) === 'ft' ? 'ft' : 'm';
+  } catch {
+    return 'm';
+  }
+}
+
+export function formatDistanceUnit(meters: number, unit: DistanceUnit = getSavedDistanceUnit()): string {
+  const safeM = Number.isFinite(meters) && meters > 0 ? meters : 0;
+  if (unit === 'ft') {
+    return `${Math.round(safeM * 3.28084)} ft`;
+  }
+  return `${Math.round(safeM)} m`;
+}
+
+export function useDistanceUnit() {
+  const [unit, setUnitState] = useState<DistanceUnit>(() => getSavedDistanceUnit());
+
+  useEffect(() => {
+    const sync = () => setUnitState(getSavedDistanceUnit());
+    window.addEventListener(UNIT_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(UNIT_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
+
+  const toggleUnit = useCallback(() => {
+    try {
+      const next: DistanceUnit = getSavedDistanceUnit() === 'm' ? 'ft' : 'm';
+      localStorage.setItem(UNIT_KEY, next);
+      setUnitState(next);
+      window.dispatchEvent(new CustomEvent(UNIT_EVENT));
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  return { unit, toggleUnit };
+}
 
 function storageKey(slug: string): string {
   return `navigator_visitor_loc_${slug}`;

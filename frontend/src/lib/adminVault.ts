@@ -48,7 +48,12 @@ import {
   extractSignboardTextFromImage,
   matchTokensToFloorNode,
 } from './visionEngine';
-import { pullCloudVenueList, pullVenueFromCloud, pushVenueToCloud } from './cloudSync';
+import {
+  pullCloudVenueList,
+  pullVenueFromCloud,
+  pushVenueToCloud,
+  uploadMediaToSupabaseCdn,
+} from './cloudSync';
 import {
   type DoorHotspot,
   type ExamAllocationRule,
@@ -86,6 +91,7 @@ export interface FloorWalkVideoRecord {
   floorId: string;
   level: number;
   durationSec: number;
+  cdnUrl?: string;
   stops: { nodeId: string; name: string; timeSec: number }[];
   updatedAt: string;
 }
@@ -1836,6 +1842,12 @@ export async function vaultSaveFloorWalkVideo(
 ): Promise<FloorWalkVideoRecord> {
   const key = `walkvid:${slug}:${floorId}`;
   await storeBinaryPhotoBlob(key, videoFile);
+  // Mirror corridor video to Supabase Storage global CDN when signed in
+  const ext = videoFile.type.includes('webm') ? 'webm' : 'mp4';
+  const cdnUrl = await uploadMediaToSupabaseCdn(
+    videoFile,
+    `videos/${slug}/${floorId}.${ext}`,
+  );
   const vault = await getVaultState();
   if (!vault.floorWalkVideos) vault.floorWalkVideos = {};
   const rec: FloorWalkVideoRecord = {
@@ -1844,6 +1856,7 @@ export async function vaultSaveFloorWalkVideo(
     floorId,
     level,
     durationSec: Math.max(0.5, durationSec),
+    cdnUrl: cdnUrl || undefined,
     stops,
     updatedAt: new Date().toISOString(),
   };
@@ -1869,6 +1882,14 @@ export async function vaultGetFloorWalkVideo(
   if (pool.length > 0) {
     pool.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
     const rec = pool[0];
+    if (rec.cdnUrl) {
+      return {
+        videoUrl: rec.cdnUrl,
+        durationSec: rec.durationSec,
+        level: rec.level,
+        stops: rec.stops || [],
+      };
+    }
     let cachedUrl = blobObjectUrlCache.get(rec.id);
     if (!cachedUrl) {
       const db = await openVaultDb();
@@ -2769,10 +2790,14 @@ export async function vaultUploadBlueprint(
   file: File,
 ): Promise<{ ok: boolean; blueprint_url: string; width: number; height: number }> {
   const processed = await optimizePhotoOrPanorama(file);
-  const dataUrl = await fileToDataUrl(processed.file);
+  const cdnUrl = await uploadMediaToSupabaseCdn(
+    processed.file,
+    `blueprints/${floorId}.webp`,
+  );
+  const blueprintUrl = cdnUrl || (await fileToDataUrl(processed.file));
   const vault = await getVaultState();
   if (!vault.blueprints) vault.blueprints = {};
-  vault.blueprints[floorId] = dataUrl;
+  vault.blueprints[floorId] = blueprintUrl;
   if (!vault.blueprintTransforms) vault.blueprintTransforms = {};
   if (!vault.blueprintTransforms[floorId]) {
     vault.blueprintTransforms[floorId] = {
@@ -2789,7 +2814,7 @@ export async function vaultUploadBlueprint(
   await syncVaultIntoBundle();
   return {
     ok: true,
-    blueprint_url: dataUrl,
+    blueprint_url: blueprintUrl,
     width: processed.width,
     height: processed.height,
   };

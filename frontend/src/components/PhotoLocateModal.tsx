@@ -1303,9 +1303,9 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
                   />
                   <div className="text-xs text-slate-700">
                     <span className="font-bold text-indigo-950">
-                      🧠 Active Learning Self-Growing Dataset:
+                      Help Improve This Map (Admin Moderated):
                     </span>{' '}
-                    Auto-promote this face-blurred photo if it adds a new sharp angle (auto-deduplicated at 92% similarity & capped at 8 photos/node).
+                    Submit this face-blurred angle to the venue admin's moderation queue. Photos are only published after admin approval.
                   </div>
                 </label>
 

@@ -51,8 +51,12 @@ import {
 } from './offlineRouter';
 import {
   clearRelayBackendDown,
+  getSupabaseConfig,
   isRelayBackendDown,
   markRelayBackendDown,
+  supabaseSignIn,
+  supabaseSignOut,
+  supabaseSignUp,
 } from './cloudSync';
 import {
   computeRenumberedRoomName,
@@ -205,6 +209,7 @@ export function clearAdminSession(): void {
   } catch {
     // Ignore
   }
+  void supabaseSignOut();
 }
 
 export const API_BASE = (
@@ -882,13 +887,32 @@ export async function adminLogin(
   email: string,
   password: string,
 ): Promise<AuthResponse> {
+  const cleanEmail = email.trim().toLowerCase();
+  // 1. Primary: Real Supabase Auth (global JWT enforced by Postgres RLS)
+  if (getSupabaseConfig()) {
+    try {
+      const sbRes = await supabaseSignIn(cleanEmail, password);
+      if (sbRes.session) {
+        const user: AdminUser = {
+          email: sbRes.session.user.email,
+          name: sbRes.session.user.name || cleanEmail.split('@')[0],
+          role: 'admin',
+        };
+        setAdminSession(sbRes.session.access_token, user);
+        return { token: sbRes.session.access_token, user };
+      }
+    } catch {
+      // Fall through to backend/local vault if offline
+    }
+  }
+
   if (hasConfiguredBackendServer() && !isRelayBackendDown()) {
     try {
       const data = await request<AuthResponse>(
         '/api/auth/login',
         {
           method: 'POST',
-          body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
+          body: JSON.stringify({ email: cleanEmail, password }),
         },
         false,
         4500,
@@ -921,6 +945,38 @@ export async function registerUploader(payload: {
   organization?: string;
   bio?: string;
 }): Promise<AuthResponse> {
+  // 1. Primary: Real Supabase Auth (creates verified global owner account)
+  if (getSupabaseConfig()) {
+    try {
+      const sbRes = await supabaseSignUp({
+        email: payload.email,
+        password: payload.password,
+        name: payload.name,
+        organization: payload.organization,
+      });
+      if (sbRes.session) {
+        const user: AdminUser = {
+          email: sbRes.session.user.email,
+          name: payload.name || sbRes.session.user.email.split('@')[0],
+          role: 'admin',
+          organization: payload.organization,
+          bio: payload.bio,
+        };
+        setAdminSession(sbRes.session.access_token, user);
+        return { token: sbRes.session.access_token, user };
+      }
+      if (sbRes.needsEmailConfirm) {
+        throw new ApiError(
+          'Account created! Please check your email inbox to confirm your address, then sign in.',
+          202,
+        );
+      }
+    } catch (err) {
+      if (err instanceof ApiError) throw err;
+      // Fall through to local vault if offline
+    }
+  }
+
   if (hasConfiguredBackendServer() && !isRelayBackendDown()) {
     try {
       const data = await request<AuthResponse>(

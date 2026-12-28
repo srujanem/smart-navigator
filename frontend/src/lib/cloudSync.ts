@@ -1,24 +1,27 @@
 /**
- * Dual-Layer Cloud Sync + Offline Campus Pack Manager.
+ * Global Supabase Cloud Engine + Offline Campus Pack Manager.
  *
- * Layer 1 (Zero-Config Built-in API Relay):
- *   Automatically syncs published venues with `/api/cloud-venues` whenever the backend
- *   serverless/FastAPI endpoint is reachable.
- *
- * Layer 2 (Persistent Supabase Cloud Sync — Zero NPM Bloat):
- *   Supports `VITE_SUPABASE_URL` + `VITE_SUPABASE_ANON_KEY` (or keys saved in Admin Studio)
- *   via direct Supabase PostgREST (`navigator_venues` table) so published venues & photos
- *   persist permanently across all phones and laptops worldwide!
+ * Connects Smart Navigator to Supabase Postgres (RLS-enforced), Supabase Auth (JWT),
+ * and Supabase Storage CDN (`navigator-media` bucket) with zero extra npm dependencies,
+ * so blueprints, room photos, and corridor walkthrough videos persist permanently
+ * and stream globally across every phone and laptop.
  */
 
 import type { PortableVenuePackage } from './adminVault';
 
 const SUPABASE_CFG_KEY = 'navigator_supabase_cloud_cfg_v1';
+const SUPABASE_SESSION_KEY = 'navigator_sb_session_v1';
 const CLOUD_OWNER_KEY_STORAGE = 'navigator_cloud_owner_key_v1';
 const OFFLINE_VENUES_META_KEY = 'navigator_offline_saved_venues_v1';
 const OFFLINE_MEDIA_CACHE = 'navigator-offline-venues-v1';
+
+// Public project URL & publishable key (safe for frontend bundles — protected by Postgres RLS)
+const DEFAULT_SUPABASE_URL = 'https://zlvrlcfxpfbvuuhwegmd.supabase.co';
+const DEFAULT_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_Ziag_CQ0rQJQri04ePKKTQ__DN6yJZP';
+const STORAGE_BUCKET = 'navigator-media';
+
 const EXPLICIT_API_BASE = (
-  (import.meta.env.VITE_API_URL as string | undefined)?.trim() || ''
+  (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_URL?.trim() || ''
 ).replace(/\/+$/, '');
 
 type RelayDownGlobal = typeof globalThis & { __navRelayDownUntil?: number };
@@ -78,25 +81,56 @@ export interface SupabaseCloudConfig {
   anonKey: string;
 }
 
+export interface SupabaseSession {
+  access_token: string;
+  refresh_token: string;
+  expires_at: number; // unix seconds
+  user: {
+    id: string;
+    email: string;
+    name?: string;
+  };
+}
+
+export interface PendingVisitorPhoto {
+  id: string;
+  venue_slug: string;
+  node_id: string;
+  node_name: string;
+  photo_url: string;
+  ocr_text: string;
+  status: 'pending' | 'approved' | 'rejected';
+  created_at: string;
+}
+
 export function getSupabaseConfig(): SupabaseCloudConfig | null {
-  const envUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
-  const envKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
+  const env = (import.meta as unknown as { env?: Record<string, string> }).env;
+  const envUrl = (env?.VITE_SUPABASE_URL || '').trim();
+  const envKey = (env?.VITE_SUPABASE_PUBLISHABLE_KEY || env?.VITE_SUPABASE_ANON_KEY || '').trim();
   if (envUrl && envKey) {
     return { url: envUrl.replace(/\/+$/, ''), anonKey: envKey };
   }
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = localStorage.getItem(SUPABASE_CFG_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<SupabaseCloudConfig>;
-    if (parsed.url?.trim() && parsed.anonKey?.trim()) {
-      return {
-        url: parsed.url.trim().replace(/\/+$/, ''),
-        anonKey: parsed.anonKey.trim(),
-      };
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(SUPABASE_CFG_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<SupabaseCloudConfig>;
+        if (parsed.url?.trim() && parsed.anonKey?.trim()) {
+          return {
+            url: parsed.url.trim().replace(/\/+$/, ''),
+            anonKey: parsed.anonKey.trim(),
+          };
+        }
+      }
+    } catch {
+      // Ignore
     }
-  } catch {
-    // Ignore
+  }
+  if (DEFAULT_SUPABASE_URL && DEFAULT_SUPABASE_PUBLISHABLE_KEY) {
+    return {
+      url: DEFAULT_SUPABASE_URL,
+      anonKey: DEFAULT_SUPABASE_PUBLISHABLE_KEY,
+    };
   }
   return null;
 }
@@ -120,20 +154,326 @@ export function saveSupabaseConfig(cfg: SupabaseCloudConfig | null): void {
   }
 }
 
-export const SUPABASE_SQL_SETUP = `create table if not exists public.navigator_venues (
-  slug text primary key,
-  name text not null,
-  owner_email text,
-  updated_at timestamptz default now(),
-  payload jsonb not null
-);
-alter table public.navigator_venues enable row level security;
-create policy "Public read venues" on public.navigator_venues for select using (true);
-create policy "Creators upsert venues" on public.navigator_venues for insert with check (true);
-create policy "Creators update venues" on public.navigator_venues for update using (true);`;
+// ---------------------------------------------------------------------------
+// Supabase Auth (Email/Password JWT Sessions for Verified Venue Owners)
+// ---------------------------------------------------------------------------
+
+export function getStoredSupabaseSession(): SupabaseSession | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(SUPABASE_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SupabaseSession;
+    if (parsed?.access_token && parsed?.user?.id) return parsed;
+  } catch {
+    // Ignore
+  }
+  return null;
+}
+
+function saveSupabaseSession(session: SupabaseSession | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!session) {
+      localStorage.removeItem(SUPABASE_SESSION_KEY);
+    } else {
+      localStorage.setItem(SUPABASE_SESSION_KEY, JSON.stringify(session));
+    }
+  } catch {
+    // Ignore
+  }
+}
+
+export async function getValidSupabaseSession(): Promise<SupabaseSession | null> {
+  const cur = getStoredSupabaseSession();
+  if (!cur) return null;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (cur.expires_at > nowSec + 45) return cur;
+
+  const sb = getSupabaseConfig();
+  if (!sb || !cur.refresh_token) return cur;
+  try {
+    const res = await fetch(`${sb.url}/auth/v1/token?grant_type=refresh_token`, {
+      method: 'POST',
+      headers: {
+        apikey: sb.anonKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ refresh_token: cur.refresh_token }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      user?: { id: string; email?: string; user_metadata?: { name?: string } };
+    };
+    if (!data.access_token || !data.user?.id) return null;
+    const refreshed: SupabaseSession = {
+      access_token: data.access_token,
+      refresh_token: data.refresh_token || cur.refresh_token,
+      expires_at: Math.floor(Date.now() / 1000) + (data.expires_in || 3600),
+      user: {
+        id: data.user.id,
+        email: data.user.email || cur.user.email,
+        name: data.user.user_metadata?.name || cur.user.name,
+      },
+    };
+    saveSupabaseSession(refreshed);
+    return refreshed;
+  } catch {
+    return cur;
+  }
+}
+
+export async function supabaseSignUp(payload: {
+  email: string;
+  password: string;
+  name?: string;
+  organization?: string;
+}): Promise<{ session: SupabaseSession | null; needsEmailConfirm: boolean; error?: string }> {
+  const sb = getSupabaseConfig();
+  if (!sb) return { session: null, needsEmailConfirm: false, error: 'Supabase not configured' };
+  const res = await fetch(`${sb.url}/auth/v1/signup`, {
+    method: 'POST',
+    headers: {
+      apikey: sb.anonKey,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      email: payload.email.trim().toLowerCase(),
+      password: payload.password,
+      data: {
+        name: payload.name || '',
+        organization: payload.organization || '',
+      },
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    access_token?: string;
+    refresh_token?: string;
+    expires_in?: number;
+    user?: { id: string; email?: string };
+    msg?: string;
+    error_description?: string;
+  };
+  if (!res.ok) {
+    return {
+      session: null,
+      needsEmailConfirm: false,
+      error: data.msg || data.error_description || 'Sign up failed.',
+    };
+  }
+  if (data.access_token && data.user?.id) {
+    const sess: SupabaseSession = {
+      access_token: data.access_token,
+      refresh_token: data.refresh_token || '',
+      expires_at: Math.floor(Date.now() / 1000) + (data.expires_in || 3600),
+      user: {
+        id: data.user.id,
+        email: data.user.email || payload.email.trim().toLowerCase(),
+        name: payload.name,
+      },
+    };
+    saveSupabaseSession(sess);
+    return { session: sess, needsEmailConfirm: false };
+  }
+  return { session: null, needsEmailConfirm: true };
+}
+
+export async function supabaseSignIn(
+  email: string,
+  password: string,
+): Promise<{ session: SupabaseSession | null; error?: string }> {
+  const sb = getSupabaseConfig();
+  if (!sb) return { session: null, error: 'Supabase not configured' };
+  const res = await fetch(`${sb.url}/auth/v1/token?grant_type=password`, {
+    method: 'POST',
+    headers: {
+      apikey: sb.anonKey,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      email: email.trim().toLowerCase(),
+      password,
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    access_token?: string;
+    refresh_token?: string;
+    expires_in?: number;
+    user?: { id: string; email?: string; user_metadata?: { name?: string } };
+    msg?: string;
+    error_description?: string;
+  };
+  if (!res.ok || !data.access_token || !data.user?.id) {
+    return {
+      session: null,
+      error: data.error_description || data.msg || 'Invalid email or password.',
+    };
+  }
+  const sess: SupabaseSession = {
+    access_token: data.access_token,
+    refresh_token: data.refresh_token || '',
+    expires_at: Math.floor(Date.now() / 1000) + (data.expires_in || 3600),
+    user: {
+      id: data.user.id,
+      email: data.user.email || email.trim().toLowerCase(),
+      name: data.user.user_metadata?.name,
+    },
+  };
+  saveSupabaseSession(sess);
+  return { session: sess };
+}
+
+export async function supabaseSignOut(): Promise<void> {
+  const sb = getSupabaseConfig();
+  const sess = getStoredSupabaseSession();
+  saveSupabaseSession(null);
+  if (sb && sess?.access_token) {
+    try {
+      await fetch(`${sb.url}/auth/v1/logout`, {
+        method: 'POST',
+        headers: {
+          apikey: sb.anonKey,
+          Authorization: `Bearer ${sess.access_token}`,
+        },
+      });
+    } catch {
+      // Ignore network errors on sign out
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Supabase Storage Global CDN Upload (Blueprints, Room Photos, Walkthrough MP4)
+// ---------------------------------------------------------------------------
+
+export async function uploadMediaToSupabaseCdn(
+  blob: Blob,
+  subPath: string,
+): Promise<string | null> {
+  const sb = getSupabaseConfig();
+  const sess = await getValidSupabaseSession();
+  if (!sb || !sess?.access_token || !sess.user?.id) return null;
+
+  const cleanSub = subPath.replace(/^\/+/, '').replace(/[^a-zA-Z0-9._/-]/g, '_');
+  const objectPath = `${sess.user.id}/${cleanSub}`;
+
+  try {
+    const res = await fetch(
+      `${sb.url}/storage/v1/object/${STORAGE_BUCKET}/${objectPath}`,
+      {
+        method: 'POST',
+        headers: {
+          apikey: sb.anonKey,
+          Authorization: `Bearer ${sess.access_token}`,
+          'Content-Type': blob.type || 'application/octet-stream',
+          'x-upsert': 'true',
+          'cache-control': '3600',
+        },
+        body: blob,
+      },
+    );
+    if (!res.ok) return null;
+    return `${sb.url}/storage/v1/object/public/${STORAGE_BUCKET}/${objectPath}`;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Visitor Photo Moderation Queue (Admin Approval Before Public Indexing)
+// ---------------------------------------------------------------------------
+
+export async function submitPendingVisitorPhoto(payload: {
+  venue_slug: string;
+  node_id: string;
+  node_name: string;
+  photo_url: string;
+  ocr_text?: string;
+}): Promise<boolean> {
+  const sb = getSupabaseConfig();
+  if (!sb) return false;
+  try {
+    const res = await fetch(`${sb.url}/rest/v1/pending_visitor_photos`, {
+      method: 'POST',
+      headers: {
+        apikey: sb.anonKey,
+        'Content-Type': 'application/json',
+        Prefer: 'return=minimal',
+      },
+      body: JSON.stringify({
+        venue_slug: payload.venue_slug,
+        node_id: payload.node_id,
+        node_name: payload.node_name,
+        photo_url: payload.photo_url,
+        ocr_text: payload.ocr_text || '',
+        status: 'pending',
+      }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function getPendingVisitorPhotos(venueSlug: string): Promise<PendingVisitorPhoto[]> {
+  const sb = getSupabaseConfig();
+  const sess = await getValidSupabaseSession();
+  if (!sb || !sess?.access_token) return [];
+  try {
+    const res = await fetch(
+      `${sb.url}/rest/v1/pending_visitor_photos?venue_slug=eq.${encodeURIComponent(venueSlug)}&status=eq.pending&order=created_at.desc&limit=50`,
+      {
+        headers: {
+          apikey: sb.anonKey,
+          Authorization: `Bearer ${sess.access_token}`,
+        },
+      },
+    );
+    if (!res.ok) return [];
+    const rows = (await res.json()) as PendingVisitorPhoto[];
+    return Array.isArray(rows) ? rows : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function moderatePendingVisitorPhoto(
+  id: string,
+  status: 'approved' | 'rejected',
+): Promise<boolean> {
+  const sb = getSupabaseConfig();
+  const sess = await getValidSupabaseSession();
+  if (!sb || !sess?.access_token) return false;
+  try {
+    const res = await fetch(
+      `${sb.url}/rest/v1/pending_visitor_photos?id=eq.${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        headers: {
+          apikey: sb.anonKey,
+          Authorization: `Bearer ${sess.access_token}`,
+          'Content-Type': 'application/json',
+          Prefer: 'return=minimal',
+        },
+        body: JSON.stringify({ status }),
+      },
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export const SUPABASE_SQL_SETUP = `-- Managed via Supabase project smart-navigator (zlvrlcfxpfbvuuhwegmd)
+-- Tables: public.navigator_venues, public.pending_visitor_photos
+-- Storage Bucket: navigator-media (public CDN read, per-owner authenticated write)`;
 
 /**
- * Pushes a published venue package to Supabase (if configured) AND `/api/cloud-venues/{slug}`!
+ * Pushes a published venue package to Supabase Postgres (RLS-enforced owner JWT)
+ * AND `/api/cloud-venues/{slug}` when backend relay is reachable.
  */
 export async function pushVenueToCloud(
   pkg: PortableVenuePackage,
@@ -141,25 +481,28 @@ export async function pushVenueToCloud(
 ): Promise<{ synced: boolean; target: 'supabase' | 'api' | 'local' }> {
   let syncedTarget: 'supabase' | 'api' | 'local' = 'local';
 
-  // 1. Try persistent Supabase PostgREST if configured
+  // 1. Persistent Supabase PostgREST with verified user JWT (RLS enforced!)
   const sb = getSupabaseConfig();
-  if (sb) {
+  const sess = await getValidSupabaseSession();
+  if (sb && sess?.access_token && sess.user?.id) {
     try {
       const sbCtrl = new AbortController();
-      const sbTimer = window.setTimeout(() => sbCtrl.abort(), 4500);
+      const sbTimer = window.setTimeout(() => sbCtrl.abort(), 6500);
       try {
         const res = await fetch(`${sb.url}/rest/v1/navigator_venues?on_conflict=slug`, {
           method: 'POST',
           headers: {
             apikey: sb.anonKey,
-            Authorization: `Bearer ${sb.anonKey}`,
+            Authorization: `Bearer ${sess.access_token}`,
             'Content-Type': 'application/json',
             Prefer: 'resolution=merge-duplicates',
           },
           body: JSON.stringify({
             slug: pkg.slug,
             name: pkg.summary.name,
-            owner_email: ownerEmail,
+            owner_id: sess.user.id,
+            owner_email: ownerEmail || sess.user.email,
+            is_published: true,
             updated_at: new Date().toISOString(),
             payload: pkg,
           }),
@@ -220,21 +563,21 @@ export async function pushVenueToCloud(
 
 /**
  * Fetches a single venue package from Cloud Sync (Supabase first, then `/api/cloud-venues/{slug}`)
- * whenever a visitor opens `/v/{slug}` on a fresh phone or browser!
+ * whenever a visitor opens `/v/{slug}` on a fresh phone or browser worldwide!
  */
 export async function pullVenueFromCloud(slug: string): Promise<PortableVenuePackage | null> {
   const sb = getSupabaseConfig();
   if (sb) {
     try {
       const ctrl = new AbortController();
-      const timer = window.setTimeout(() => ctrl.abort(), 3500);
+      const timer = window.setTimeout(() => ctrl.abort(), 4000);
+      const sess = getStoredSupabaseSession();
+      const headers: Record<string, string> = { apikey: sb.anonKey };
+      if (sess?.access_token) headers.Authorization = `Bearer ${sess.access_token}`;
       const res = await fetch(
         `${sb.url}/rest/v1/navigator_venues?slug=eq.${encodeURIComponent(slug)}&select=payload&limit=1`,
         {
-          headers: {
-            apikey: sb.anonKey,
-            Authorization: `Bearer ${sb.anonKey}`,
-          },
+          headers,
           signal: ctrl.signal,
         },
       );
@@ -287,14 +630,14 @@ export async function pullCloudVenueList(): Promise<PortableVenuePackage[]> {
   if (sb) {
     try {
       const ctrl = new AbortController();
-      const timer = window.setTimeout(() => ctrl.abort(), 3000);
+      const timer = window.setTimeout(() => ctrl.abort(), 3500);
+      const sess = getStoredSupabaseSession();
+      const headers: Record<string, string> = { apikey: sb.anonKey };
+      if (sess?.access_token) headers.Authorization = `Bearer ${sess.access_token}`;
       const res = await fetch(
-        `${sb.url}/rest/v1/navigator_venues?select=payload&order=updated_at.desc&limit=25`,
+        `${sb.url}/rest/v1/navigator_venues?select=payload&order=updated_at.desc&limit=30`,
         {
-          headers: {
-            apikey: sb.anonKey,
-            Authorization: `Bearer ${sb.anonKey}`,
-          },
+          headers,
           signal: ctrl.signal,
         },
       );
