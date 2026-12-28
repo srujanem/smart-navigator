@@ -92,6 +92,7 @@ import {
   vaultGetFloorWalkVideo,
   vaultGetAdminOverview,
   vaultSaveFloorWalkVideo,
+  vaultUpdateFloorWalkVideoStops,
   vaultGetAdminVenues,
   vaultGetClosures,
   vaultGetIndexReport,
@@ -1381,6 +1382,20 @@ export async function saveFloorWalkVideo(
       stops: [],
     }
   );
+}
+
+export async function updateFloorWalkVideoStops(
+  slug: string,
+  level: number,
+  stops: { nodeId: string; name: string; timeSec: number }[],
+): Promise<{
+  videoUrl: string;
+  durationSec: number;
+  level: number;
+  stops: { nodeId: string; name: string; timeSec: number }[];
+} | null> {
+  await vaultUpdateFloorWalkVideoStops(slug, level, stops);
+  return vaultGetFloorWalkVideo(slug, level);
 }
 
 export async function autoConnectAdminGraph(

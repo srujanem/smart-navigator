@@ -15,7 +15,12 @@ export default defineConfig({
     chunkSizeWarningLimit: 1500,
     modulePreload: {
       resolveDependencies: (_filename, deps) =>
-        deps.filter((d) => !d.includes('three-') && !d.includes('motion-')),
+        deps.filter(
+          (d) =>
+            !d.includes('three-') &&
+            !d.includes('motion-') &&
+            !d.includes('privacy-blur-'),
+        ),
     },
     rollupOptions: {
       output: {
@@ -47,6 +52,9 @@ export default defineConfig({
           }
           if (norm.includes('/node_modules/tesseract.js')) {
             return 'ocr';
+          }
+          if (norm.includes('/node_modules/@mediapipe/')) {
+            return 'privacy-blur';
           }
           if (
             norm.includes('/node_modules/react/') ||

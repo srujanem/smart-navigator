@@ -23,6 +23,7 @@ import {
   Navigation,
   Pencil,
   Plus,
+  QrCode,
   RefreshCw,
   RotateCcw,
   RotateCw,
@@ -93,6 +94,7 @@ import {
   MapHealthCheckModal,
 } from '../../components/MapStudioPowerModals';
 import { PhotoStudioEditorModal } from '../../components/PhotoStudioEditorModal';
+import { DoorQrPrintModal } from '../../components/DoorQrPrintModal';
 import { runVenueMapHealthCheck, type MapHealthIssue } from '../../lib/mapHealthCheck';
 import { ErrorState } from '../../components/ErrorState';
 import { useAdminVenue } from './adminVenueContext';
@@ -268,6 +270,7 @@ export const AdminMapBuilderPage: React.FC = () => {
   } | null>(null);
   const [healthModalOpen, setHealthModalOpen] = useState(false);
   const [fixingHealthId, setFixingHealthId] = useState<string | null>(null);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
 
   // Edge Connector Settings
   const [edgeKind, setEdgeKind] = useState<EdgeKind>('walk');
@@ -2756,6 +2759,16 @@ export const AdminMapBuilderPage: React.FC = () => {
           >
             <Globe className="h-3.5 w-3.5" />
             <span>{selectedNode ? `360° → ${selectedNode.name}` : '360° Camera'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setQrModalOpen(true)}
+            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-extrabold text-emerald-900 ring-1 ring-emerald-200 hover:bg-emerald-100 transition"
+            title="Print Door QR Stickers so visitors scan to lock their exact spot"
+          >
+            <QrCode className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+            <span>Door QRs</span>
           </button>
 
           <button
@@ -5494,6 +5507,12 @@ export const AdminMapBuilderPage: React.FC = () => {
           await refreshVenues();
           showToast('Saved edited photo & updated 48-dim AI signature!');
         }}
+      />
+      <DoorQrPrintModal
+        open={qrModalOpen}
+        onClose={() => setQrModalOpen(false)}
+        venue={venue}
+        nodes={graph.nodes}
       />
     </div>
   );

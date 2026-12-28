@@ -73,16 +73,20 @@ import {
   computeMultiStopRoute,
   computeNearestRoute,
   computeRoute,
+  getAdminToken,
   getFloorWalkVideo,
   getVenue,
   getVenueGraph,
   mediaUrl,
   saveFloorWalkVideo,
+  updateFloorWalkVideoStops,
 } from '../lib/api';
 import {
+  formatDistanceUnit,
   formatEta,
   formatHumanDistance,
   formatLevel,
+  useDistanceUnit,
   useVisitorLocation,
 } from '../lib/locationStore';
 import type {
@@ -201,6 +205,7 @@ export const RoutePage: React.FC = () => {
   const { slug = '' } = useParams<{ slug: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const { location: visitorLoc, setLocation: setVisitorLoc } = useVisitorLocation(slug);
+  const { unit: distUnit } = useDistanceUnit();
   const { isCyber, toggleTheme } = useVisualTheme();
 
   const fromParam = searchParams.get('from') || '';
@@ -2035,6 +2040,17 @@ export const RoutePage: React.FC = () => {
                         );
                         setFloorWalkVideo(saved);
                       }}
+                      onRecheckLocation={() => setRecheckOpen(true)}
+                      canTagTimestamps={Boolean(getAdminToken())}
+                      onSaveVideoStops={async (stops) => {
+                        const lvl = activeStep?.level ?? route.levels[0] ?? 0;
+                        const updated = await updateFloorWalkVideoStops(
+                          venue.slug,
+                          lvl,
+                          stops,
+                        );
+                        if (updated) setFloorWalkVideo(updated);
+                      }}
                     />
                   ) : twinMode === '3d' ? (
                     /* 3D INTERACTIVE TWIN (Full Frame + Floating PiP Card) */
@@ -2166,12 +2182,22 @@ export const RoutePage: React.FC = () => {
                                 {activeStep.distance_m > 0 && (
                                   <>
                                     <span>·</span>
-                                    <span>{Math.round(activeStep.distance_m)} m</span>
+                                    <span>{formatDistanceUnit(activeStep.distance_m, distUnit)}</span>
                                   </>
                                 )}
                               </div>
-                              <div className="text-sm font-extrabold leading-snug truncate">
-                                {activeStep.instruction}
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-sm font-extrabold leading-snug truncate">
+                                  {activeStep.instruction}
+                                </span>
+                                {(activeStep.door_side === 'left' ||
+                                  activeStep.door_side === 'right') && (
+                                  <span className="shrink-0 rounded-full bg-white px-2.5 py-0.5 text-[10px] font-black text-emerald-800 shadow-sm">
+                                    {activeStep.door_side === 'left'
+                                      ? '← Door on your LEFT'
+                                      : 'Door on your RIGHT →'}
+                                  </span>
+                                )}
                               </div>
                             </div>
                             <button
@@ -2221,7 +2247,7 @@ export const RoutePage: React.FC = () => {
                                   {formatEta(activeEta)}
                                 </span>
                                 <span className="text-xs font-bold text-slate-300">
-                                  ({Math.round(activeDistance)} m · ~{totalWalkSteps} steps)
+                                  ({formatDistanceUnit(activeDistance, distUnit)} · ~{totalWalkSteps} steps)
                                 </span>
                               </div>
                               <div className="text-[11px] font-medium text-slate-400 truncate">
@@ -2230,6 +2256,15 @@ export const RoutePage: React.FC = () => {
                             </div>
 
                             <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setRecheckOpen(true)}
+                                className="inline-flex h-9 items-center gap-1 rounded-xl bg-amber-400 px-2.5 text-xs font-black text-slate-950 hover:bg-amber-300 transition"
+                                title="Take a photo of the nearest door number to find your spot again"
+                              >
+                                <Camera className="h-3.5 w-3.5" />
+                                <span className="hidden sm:inline">I&apos;m Lost</span>
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => setIsPlayingWalker((p) => !p)}

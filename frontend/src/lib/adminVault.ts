@@ -1865,6 +1865,28 @@ export async function vaultSaveFloorWalkVideo(
   return rec;
 }
 
+export async function vaultUpdateFloorWalkVideoStops(
+  slug: string,
+  level: number,
+  stops: { nodeId: string; name: string; timeSec: number }[],
+): Promise<FloorWalkVideoRecord | null> {
+  const vault = await getVaultState();
+  const entries = Object.values(vault.floorWalkVideos ?? {}).filter((v) => v.slug === slug);
+  if (entries.length === 0) return null;
+  const sameLevel = entries.filter((v) => v.level === level);
+  const pool = sameLevel.length > 0 ? sameLevel : entries;
+  pool.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+  const target = pool[0];
+  const sortedStops = [...stops]
+    .filter((s) => s.nodeId && Number.isFinite(s.timeSec))
+    .sort((a, b) => a.timeSec - b.timeSec);
+  target.stops = sortedStops;
+  target.updatedAt = new Date().toISOString();
+  vault.floorWalkVideos![target.id] = target;
+  await saveVaultState(vault);
+  return target;
+}
+
 export async function vaultGetFloorWalkVideo(
   slug: string,
   level: number,
