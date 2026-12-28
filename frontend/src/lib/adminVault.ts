@@ -1862,41 +1862,64 @@ export async function vaultGetFloorWalkVideo(
   stops: { nodeId: string; name: string; timeSec: number }[];
 } | null> {
   const vault = await getVaultState();
-  const entries = Object.values(vault.floorWalkVideos ?? {}).filter(
-    (v) => v.slug === slug && v.level === level,
-  );
-  if (entries.length === 0) return null;
-  entries.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-  const rec = entries[0];
+  const allForVenue = Object.values(vault.floorWalkVideos ?? {}).filter((v) => v.slug === slug);
+  const sameLevel = allForVenue.filter((v) => v.level === level);
+  const pool = sameLevel.length > 0 ? sameLevel : allForVenue;
 
-  let cachedUrl = blobObjectUrlCache.get(rec.id);
-  if (!cachedUrl) {
-    const db = await openVaultDb();
-    if (db && db.objectStoreNames.contains(IDB_BLOB_STORE)) {
-      const stored = await new Promise<{ bytes?: ArrayBuffer; type?: string } | null>((resolve) => {
-        try {
-          const tx = db.transaction(IDB_BLOB_STORE, 'readonly');
-          const req = tx.objectStore(IDB_BLOB_STORE).get(rec.id);
-          req.onsuccess = () => resolve((req.result as { bytes?: ArrayBuffer; type?: string }) ?? null);
-          req.onerror = () => resolve(null);
-        } catch {
-          resolve(null);
+  if (pool.length > 0) {
+    pool.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+    const rec = pool[0];
+    let cachedUrl = blobObjectUrlCache.get(rec.id);
+    if (!cachedUrl) {
+      const db = await openVaultDb();
+      if (db && db.objectStoreNames.contains(IDB_BLOB_STORE)) {
+        const stored = await new Promise<{ bytes?: ArrayBuffer; type?: string } | null>((resolve) => {
+          try {
+            const tx = db.transaction(IDB_BLOB_STORE, 'readonly');
+            const req = tx.objectStore(IDB_BLOB_STORE).get(rec.id);
+            req.onsuccess = () =>
+              resolve((req.result as { bytes?: ArrayBuffer; type?: string }) ?? null);
+            req.onerror = () => resolve(null);
+          } catch {
+            resolve(null);
+          }
+        });
+        if (stored?.bytes) {
+          const blob = new Blob([stored.bytes], { type: stored.type || 'video/mp4' });
+          cachedUrl = URL.createObjectURL(blob);
+          blobObjectUrlCache.set(rec.id, cachedUrl);
         }
-      });
-      if (stored?.bytes) {
-        const blob = new Blob([stored.bytes], { type: stored.type || 'video/mp4' });
-        cachedUrl = URL.createObjectURL(blob);
-        blobObjectUrlCache.set(rec.id, cachedUrl);
       }
     }
+    if (cachedUrl) {
+      return {
+        videoUrl: cachedUrl,
+        durationSec: rec.durationSec,
+        level: rec.level,
+        stops: rec.stops || [],
+      };
+    }
   }
-  if (!cachedUrl) return null;
-  return {
-    videoUrl: cachedUrl,
-    durationSec: rec.durationSec,
-    level: rec.level,
-    stops: rec.stops || [],
-  };
+
+  // Fallback: if admin uploaded a video directly onto any room/node via "+ Photo / Video"
+  await hydrateBinaryPhotoUrls(vault.addedPhotos);
+  const videoPhoto = vault.addedPhotos.find(
+    (p) =>
+      p.slug === slug &&
+      !vault.deletedPhotoIds.includes(p.id) &&
+      (p.url.startsWith('data:video/') ||
+        /\.(mp4|webm|mov|m4v)(\?|$)/i.test(p.url) ||
+        p.source === 'video'),
+  );
+  if (videoPhoto && videoPhoto.url) {
+    return {
+      videoUrl: videoPhoto.url,
+      durationSec: 15,
+      level,
+      stops: [],
+    };
+  }
+  return null;
 }
 
 export async function vaultRotatePhoto90(photoId: string): Promise<{ ok: boolean; url: string }> {

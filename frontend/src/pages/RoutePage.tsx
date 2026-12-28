@@ -77,6 +77,7 @@ import {
   getVenue,
   getVenueGraph,
   mediaUrl,
+  saveFloorWalkVideo,
 } from '../lib/api';
 import {
   formatEta,
@@ -1939,7 +1940,7 @@ export const RoutePage: React.FC = () => {
                       }`}
                     >
                       <Eye className="h-3.5 w-3.5 text-emerald-600" />
-                      {floorWalkVideo ? 'Split Video' : 'Split View'}
+                      Street View
                     </button>
                   </div>
                 </div>
@@ -2016,6 +2017,23 @@ export const RoutePage: React.FC = () => {
                         } catch {
                           // Ignore clipboard errors
                         }
+                      }}
+                      onUploadWalkVideo={async (file, durationSec) => {
+                        const lvl = activeStep?.level ?? route.levels[0] ?? 0;
+                        const targetFloor =
+                          venue.buildings
+                            .flatMap((b) => b.floors)
+                            .find((f) => f.level === lvl) ??
+                          venue.buildings[0]?.floors[0];
+                        const fid = targetFloor?.id || `${venue.slug}:f${lvl}`;
+                        const saved = await saveFloorWalkVideo(
+                          venue.slug,
+                          fid,
+                          lvl,
+                          file,
+                          durationSec,
+                        );
+                        setFloorWalkVideo(saved);
                       }}
                     />
                   ) : twinMode === '3d' ? (
