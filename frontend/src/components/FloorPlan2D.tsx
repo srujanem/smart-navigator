@@ -18,6 +18,7 @@ export interface FloorPlan2DProps {
   endNodeId?: string | null;
   routePath?: string[];
   walkerNodeId?: string | null;
+  isPlayingWalker?: boolean;
   headingDeg?: number | null;
   coverageByNode?: Record<string, CoverageLevel>;
   selectedEdgeId?: string | null;
@@ -137,6 +138,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
   endNodeId,
   routePath = [],
   walkerNodeId,
+  isPlayingWalker = true,
   headingDeg = null,
   coverageByNode,
   selectedEdgeId,
@@ -1984,27 +1986,47 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             );
           })}
 
-          {/* Hardware-Accelerated SVG Route Tracer & Staggered Footstep Beacons Gliding Along Active Path */}
+          {/* Google-Maps-Style Animated Blue Navigation Puck & Directional Arrow Gliding Along Active Route */}
           {floorRouteSegments.length > 0 && (() => {
             const pathD = floorRouteSegments
               .map((seg, i) => (i === 0 ? `M ${seg.x1} ${seg.y1} L ${seg.x2} ${seg.y2}` : `L ${seg.x2} ${seg.y2}`))
               .join(' ');
-            const durSec = Math.max(2.6, Math.min(7.5, floorRouteSegments.length * 1.1));
+            const totalLen = floorRouteSegments.reduce(
+              (acc, s) => acc + Math.hypot(s.x2 - s.x1, s.y2 - s.y1),
+              0,
+            );
+            const durSec = Math.max(3.2, Math.min(9.0, totalLen / 11));
             const halfDur = +(durSec / 2).toFixed(2);
             return (
               <g pointerEvents="none">
-                <circle r={unit * 1.2} fill="#22d3ee" opacity="0.38">
-                  <animateMotion dur={`${durSec}s`} repeatCount="indefinite" path={pathD} />
-                </circle>
-                <circle r={unit * 0.62} fill="#ffffff" stroke="#0284c7" strokeWidth={unit * 0.24}>
-                  <animateMotion dur={`${durSec}s`} repeatCount="indefinite" path={pathD} />
-                </circle>
-                <circle r={unit * 0.95} fill="#34d399" opacity="0.35">
-                  <animateMotion dur={`${durSec}s`} begin={`${halfDur}s`} repeatCount="indefinite" path={pathD} />
-                </circle>
-                <circle r={unit * 0.48} fill="#10b981" stroke="#ffffff" strokeWidth={unit * 0.2}>
-                  <animateMotion dur={`${durSec}s`} begin={`${halfDur}s`} repeatCount="indefinite" path={pathD} />
-                </circle>
+                {isPlayingWalker && (
+                  <>
+                    {/* Primary Google Maps Navigation Puck with Auto-Rotating Forward Arrow */}
+                    <g>
+                      <animateMotion
+                        dur={`${durSec}s`}
+                        repeatCount="indefinite"
+                        rotate="auto"
+                        path={pathD}
+                      />
+                      <circle r={unit * 2.15} fill="#2563eb" opacity="0.22" />
+                      <circle
+                        r={unit * 1.25}
+                        fill="#ffffff"
+                        stroke="#2563eb"
+                        strokeWidth={unit * 0.28}
+                      />
+                      <path
+                        d={`M ${-unit * 0.48} ${-unit * 0.56} L ${unit * 0.68} 0 L ${-unit * 0.48} ${unit * 0.56} L ${-unit * 0.22} 0 Z`}
+                        fill="#2563eb"
+                      />
+                    </g>
+                    {/* Subtle secondary trailing beacon */}
+                    <circle r={unit * 0.52} fill="#38bdf8" stroke="#ffffff" strokeWidth={unit * 0.16} opacity="0.85">
+                      <animateMotion dur={`${durSec}s`} begin={`${halfDur}s`} repeatCount="indefinite" path={pathD} />
+                    </circle>
+                  </>
+                )}
               </g>
             );
           })()}

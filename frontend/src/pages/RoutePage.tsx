@@ -236,14 +236,12 @@ export const RoutePage: React.FC = () => {
   // Active alternative index (-1 = primary route)
   const [altIndex, setAltIndex] = useState<number>(-1);
   const [activeStepIdx, setActiveStepIdx] = useState<number>(0);
-  const [mobileViewMode, setMobileViewMode] = useState<'street' | 'guide' | 'map' | 'all'>('street');
+  const [mobileViewMode, setMobileViewMode] = useState<'street' | 'guide' | 'map' | 'all'>('map');
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
   const touchStartXRef = React.useRef<number | null>(null);
 
-  // Twin & Walker State (default 2D on mobile phones for instant load & clarity)
-  const [twinMode, setTwinMode] = useState<'3d' | '2d'>(() =>
-    typeof window !== 'undefined' && window.innerWidth < 768 ? '2d' : '3d',
-  );
+  // Twin & Walker State (default Google-Maps-style 2D Blueprint Navigation everywhere!)
+  const [twinMode, setTwinMode] = useState<'3d' | '2d'>('2d');
   const [selectedLevel, setSelectedLevel] = useState<number | 'all'>('all');
   const [isPlayingWalker, setIsPlayingWalker] = useState(true);
   const [scrubProgress, setScrubProgress] = useState<number | null>(null);
@@ -254,9 +252,9 @@ export const RoutePage: React.FC = () => {
   const [hapticsEnabled, setHapticsEnabled] = useState(true);
   const [hapticPulseLabel, setHapticPulseLabel] = useState<string | null>(null);
 
-  // Re-check Location Modal & Lightbox (Google Street View enabled by default)
+  // Re-check Location Modal & Lightbox (Google Maps 2D Blueprint Navigation by default; Street View opt-in)
   const [recheckOpen, setRecheckOpen] = useState(false);
-  const [showStreetStage, setShowStreetStage] = useState(true);
+  const [showStreetStage, setShowStreetStage] = useState(false);
   const [lightboxZoom, setLightboxZoom] = useState<number>(1);
   const [lightboxUrl, setLightboxUrl] = useState<{
     url: string;
@@ -448,24 +446,27 @@ export const RoutePage: React.FC = () => {
     [graph],
   );
 
-  // Smart Zero-Photo Detection: automatically switch to 2D/3D Floorplan + Step Guide when 0 photos exist along route!
-  const routeHasPhotos = useMemo(() => {
-    if (!route) return false;
-    return route.steps.some(
-      (s) => Boolean(s.photo_url) || Boolean(nodeMap.get(s.node_id)?.photo_url),
-    );
-  }, [route, nodeMap]);
-
+  // Keep Google Maps 2D Blueprint Navigation as default so mismatched corridor photos never hijack the screen
   useEffect(() => {
     if (!route) return;
-    if (!routeHasPhotos) {
-      setMobileViewMode('map');
-      setShowStreetStage(false);
-    } else {
-      setMobileViewMode('street');
-      setShowStreetStage(true);
-    }
-  }, [route, routeHasPhotos]);
+    setSelectedLevel(route.steps[0]?.level ?? route.levels[0] ?? 0);
+  }, [route]);
+
+  // Smooth Google-Maps-style Live Walkthrough Auto-Step Progression when Play is active
+  useEffect(() => {
+    if (!route || !isPlayingWalker || showStreetStage || route.steps.length <= 1) return;
+    const timer = window.setInterval(() => {
+      setActiveStepIdx((prev) => {
+        const next = prev < route.steps.length - 1 ? prev + 1 : 0;
+        const stepLvl = route.steps[next]?.level;
+        if (typeof stepLvl === 'number') {
+          setSelectedLevel(stepLvl);
+        }
+        return next;
+      });
+    }, 3200);
+    return () => window.clearInterval(timer);
+  }, [route, isPlayingWalker, showStreetStage]);
 
   // Hands-Free Accelerometer Pedometer + Auto-Voice Turn Progression
   const advanceOneFootstep = useCallback(() => {
@@ -1335,15 +1336,6 @@ export const RoutePage: React.FC = () => {
               </div>
             </div>
 
-            {hapticsEnabled && hapticPulseLabel && (
-              <div className="hidden lg:flex items-center justify-between gap-2 rounded-xl bg-amber-500/10 px-3 py-1.5 text-[11px] font-semibold text-amber-200 ring-1 ring-amber-400/25">
-                <span>{hapticPulseLabel}</span>
-                <span className="text-[10px] text-amber-300/80">
-                  Eyes-Free Tactile Guidance · 1 Pulse=Left · 2=Right · 3=Lift/Stairs
-                </span>
-              </div>
-            )}
-
             {/* Clean Walk vs Wheelchair Selector */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="grid grid-cols-2 sm:inline-flex w-full sm:w-auto items-center gap-1 rounded-xl bg-white/[0.06] p-1 ring-1 ring-white/10">
@@ -1503,13 +1495,9 @@ export const RoutePage: React.FC = () => {
           </div>
         )}
 
-        {/* MULTI-STOP VISIT CHECKLIST BAR (Hidden on mobile until multi-stop or Tools opened) */}
-        {route && (
-          <div
-            className={`${
-              multiStops.length > 2 || mobileToolsOpen ? 'flex' : 'hidden lg:flex'
-            } card rounded-2xl bg-white p-3.5 ring-1 ring-slate-200/80 shadow-soft flex-wrap items-center justify-between gap-2.5`}
-          >
+        {/* MULTI-STOP VISIT CHECKLIST BAR (Only shown when visitor actually added 3+ stops) */}
+        {route && multiStops.length > 2 && (
+          <div className="flex card rounded-2xl bg-white p-3.5 ring-1 ring-slate-200/80 shadow-soft flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
               <span className="inline-flex items-center gap-1 font-extrabold text-slate-800 mr-1">
                 <ListChecks className="h-4 w-4 text-indigo-600" />
@@ -2123,8 +2111,45 @@ export const RoutePage: React.FC = () => {
                       )}
                     </div>
                   ) : (
-                    /* 2D ARCHITECTURAL FLOOR PLAN (Full Frame + Floating PiP Card) */
+                    /* 2D GOOGLE MAPS LIVE BLUEPRINT NAVIGATION (Hero View + Top Turn Banner + Bottom ETA Dock) */
                     <div className="relative h-full w-full">
+                      {/* Google Maps Top Emerald Turn-by-Turn Banner */}
+                      {activeStep && (
+                        <div className="absolute top-3 left-3 right-3 z-20 pointer-events-none flex justify-center">
+                          <div className="pointer-events-auto w-full max-w-lg rounded-2xl bg-emerald-700/95 backdrop-blur-md px-3.5 py-2.5 text-white shadow-xl ring-1 ring-emerald-400/40 flex items-center gap-3">
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-emerald-700 shadow-sm">
+                              {renderStepIcon(activeStep.icon)}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-emerald-100">
+                                <span>
+                                  Step {activeStepIdx + 1} of {route.steps.length}
+                                </span>
+                                <span>·</span>
+                                <span>{formatLevel(activeStep.level)}</span>
+                                {activeStep.distance_m > 0 && (
+                                  <>
+                                    <span>·</span>
+                                    <span>{Math.round(activeStep.distance_m)} m</span>
+                                  </>
+                                )}
+                              </div>
+                              <div className="text-sm font-extrabold leading-snug truncate">
+                                {activeStep.instruction}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => speakSingleStep(activeStep)}
+                              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/15 text-white hover:bg-white/25 transition"
+                              title="Speak this turn aloud"
+                            >
+                              <Volume2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
                       <FloorPlan2D
                         venue={venue}
                         graph={graph}
@@ -2139,6 +2164,7 @@ export const RoutePage: React.FC = () => {
                         endNodeId={route.to_node}
                         routePath={activePath}
                         walkerNodeId={activeStep?.node_id}
+                        isPlayingWalker={isPlayingWalker}
                         headingDeg={compassHeading}
                         onSelectNode={(n) => {
                           const idx = route.steps.findIndex(
@@ -2149,79 +2175,75 @@ export const RoutePage: React.FC = () => {
                         dark={isCyber}
                       />
 
-                      {/* Floating Step Picture-in-Picture Landmark Card (Desktop only; Mobile uses sticky bottom dock) */}
+                      {/* Google Maps Bottom Live Navigation Dock */}
                       {activeStep && (
-                        <div className="hidden lg:flex absolute bottom-3 left-3 z-10 w-[calc(100%-1.5rem)] sm:w-auto max-w-sm rounded-2xl bg-slate-950/90 p-2 text-white ring-1 ring-white/15 shadow-2xl items-center gap-2.5">
-                          {activeStep.photo_url && !failedPhotoUrls.has(activeStep.photo_url) ? (
-                            <img
-                              src={mediaUrl(activeStep.photo_url)}
-                              alt=""
-                              onError={() => markPhotoFailed(activeStep.photo_url!)}
-                              onClick={() => {
-                                setLightboxZoom(1);
-                                setLightboxUrl({
-                                  url: mediaUrl(activeStep.photo_url)!,
-                                  caption: `${activeStep.name} (${formatLevel(activeStep.level)})`,
-                                });
-                              }}
-                              className="h-12 w-14 rounded-xl object-cover ring-1 ring-white/20 shrink-0 cursor-pointer hover:opacity-90 transition"
-                              title="Click for HD zoom"
-                            />
-                          ) : (
-                            <div className="flex h-12 w-14 items-center justify-center rounded-xl bg-slate-800 text-sm text-cyan-400 shrink-0">
-                              📍
+                        <div className="absolute bottom-3 left-3 right-3 z-20 pointer-events-none flex justify-center">
+                          <div className="pointer-events-auto w-full max-w-lg rounded-2xl bg-slate-950/92 backdrop-blur-md px-3.5 py-2.5 text-white ring-1 ring-white/15 shadow-2xl flex items-center justify-between gap-2.5">
+                            <div className="min-w-0">
+                              <div className="flex items-baseline gap-2">
+                                <span className="font-display text-base font-black text-emerald-400">
+                                  {formatEta(activeEta)}
+                                </span>
+                                <span className="text-xs font-bold text-slate-300">
+                                  ({Math.round(activeDistance)} m · ~{totalWalkSteps} steps)
+                                </span>
+                              </div>
+                              <div className="text-[11px] font-medium text-slate-400 truncate">
+                                {originNode?.name || 'Start'} → {destNode?.name || 'Destination'}
+                              </div>
                             </div>
-                          )}
 
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1 text-[10px] font-bold text-cyan-300">
-                              <span>
-                                Step {activeStepIdx + 1}/{route.steps.length}
-                              </span>
-                              <span>·</span>
-                              <span>{formatLevel(activeStep.level)}</span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setIsPlayingWalker((p) => !p)}
+                                className={`inline-flex h-9 items-center gap-1 rounded-xl px-3 text-xs font-extrabold transition ${
+                                  isPlayingWalker
+                                    ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                                    : 'bg-cyan-500 text-slate-950 hover:bg-cyan-400'
+                                }`}
+                                title={isPlayingWalker ? 'Pause live route animation' : 'Play live route animation'}
+                              >
+                                {isPlayingWalker ? (
+                                  <>
+                                    <Pause className="h-3.5 w-3.5" />
+                                    <span className="hidden sm:inline">Live</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Play className="h-3.5 w-3.5" />
+                                    <span className="hidden sm:inline">Start</span>
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={activeStepIdx <= 0}
+                                onClick={() => {
+                                  const prev = Math.max(0, activeStepIdx - 1);
+                                  handleStepClick(route.steps[prev], prev);
+                                }}
+                                className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20 disabled:opacity-30"
+                                title="Previous step"
+                              >
+                                <ChevronLeft className="h-4 w-4" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={activeStepIdx >= route.steps.length - 1}
+                                onClick={() => {
+                                  const nxt = Math.min(
+                                    route.steps.length - 1,
+                                    activeStepIdx + 1,
+                                  );
+                                  handleStepClick(route.steps[nxt], nxt);
+                                }}
+                                className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20 disabled:opacity-30"
+                                title="Next step"
+                              >
+                                <ChevronRight className="h-4 w-4" />
+                              </button>
                             </div>
-                            <div className="text-xs font-bold truncate">
-                              {activeStep.instruction}
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              disabled={activeStepIdx <= 0}
-                              onClick={() => {
-                                const prev = Math.max(0, activeStepIdx - 1);
-                                handleStepClick(route.steps[prev], prev);
-                              }}
-                              className="rounded-lg p-1 text-slate-300 hover:text-white hover:bg-white/10 disabled:opacity-25"
-                              title="Previous step"
-                            >
-                              <ChevronLeft className="h-4 w-4" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={activeStepIdx >= route.steps.length - 1}
-                              onClick={() => {
-                                const nxt = Math.min(
-                                  route.steps.length - 1,
-                                  activeStepIdx + 1,
-                                );
-                                handleStepClick(route.steps[nxt], nxt);
-                              }}
-                              className="rounded-lg p-1 text-slate-300 hover:text-white hover:bg-white/10 disabled:opacity-25"
-                              title="Next step"
-                            >
-                              <ChevronRight className="h-4 w-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setShowStreetStage(true)}
-                              className="rounded-lg bg-cyan-500/20 px-2 py-1 text-[10px] font-extrabold text-cyan-300 ring-1 ring-cyan-400/40 hover:bg-cyan-500/30 transition ml-0.5"
-                              title="Open full Cinema Street-View"
-                            >
-                              Photo ↗
-                            </button>
                           </div>
                         </div>
                       )}
@@ -2277,8 +2299,8 @@ export const RoutePage: React.FC = () => {
                 </span>
               </div>
 
-              {/* Interactive Multi-Floor Journey Elevation & Progress Map */}
-              {route.steps.length >= 2 && (() => {
+              {/* Interactive Multi-Floor Journey Elevation (only shown when route spans 2+ floors) */}
+              {route.levels.length > 1 && route.steps.length >= 2 && (() => {
                 const lvls = route.steps.map((s) => s.level);
                 const minL = Math.min(...lvls);
                 const maxL = Math.max(...lvls);
@@ -2527,18 +2549,6 @@ export const RoutePage: React.FC = () => {
                             </div>
                           )}
                           <p className="mt-0.5 text-xs text-slate-500">{step.name}</p>
-
-                          {stepWayfindingHints[idx]?.facing && (
-                            <div className="mt-2 rounded-xl bg-cyan-50 px-2.5 py-1.5 text-[11px] font-semibold text-cyan-900 ring-1 ring-cyan-200">
-                              {stepWayfindingHints[idx].facing}
-                            </div>
-                          )}
-
-                          {stepWayfindingHints[idx]?.overshoot && (
-                            <div className="mt-2 rounded-xl bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 ring-1 ring-amber-200">
-                              {stepWayfindingHints[idx].overshoot}
-                            </div>
-                          )}
 
                           {/* Reference Photo Thumbnail */}
                           {step.photo_url && !failedPhotoUrls.has(step.photo_url) && (
