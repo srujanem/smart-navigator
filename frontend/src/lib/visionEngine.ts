@@ -862,23 +862,54 @@ async function runTesseractNeuralOcr(
   try {
     const imgData = ctx.getImageData(0, 0, cw, ch);
     const d = imgData.data;
+    const hist = new Uint32Array(256);
+    let sampleCount = 0;
     let lo = 255;
     let hi = 0;
     for (let i = 0; i < d.length; i += 16) {
       const g = (77 * d[i] + 150 * d[i + 1] + 29 * d[i + 2]) >> 8;
+      hist[g]++;
+      sampleCount++;
       if (g < lo) lo = g;
       if (g > hi) hi = g;
     }
-    const span = Math.max(40, hi - lo);
-    if (span < 220) {
+    let acc = 0;
+    let median = 200;
+    const half = sampleCount >> 1;
+    for (let v = 0; v < 256; v++) {
+      acc += hist[v];
+      if (acc >= half) {
+        median = v;
+        break;
+      }
+    }
+
+    if (median < 128) {
+      // Dark architectural blueprint (white/bright text on dark blue/black background):
+      // Suppress dark background + faint grid lines to pure white (255) and invert bright text to jet black (0)!
+      const floorCut = Math.min(220, median + 52);
+      const span = Math.max(30, hi - floorCut);
       for (let i = 0; i < d.length; i += 4) {
         const g = (77 * d[i] + 150 * d[i + 1] + 29 * d[i + 2]) >> 8;
-        const v = Math.max(0, Math.min(255, Math.round(((g - lo) / span) * 255)));
+        const norm = Math.max(0, Math.min(1, (g - floorCut) / span));
+        const v = Math.round((1 - norm) * 255);
         d[i] = v;
         d[i + 1] = v;
         d[i + 2] = v;
       }
       ctx.putImageData(imgData, 0, 0);
+    } else {
+      const span = Math.max(40, hi - lo);
+      if (span < 220) {
+        for (let i = 0; i < d.length; i += 4) {
+          const g = (77 * d[i] + 150 * d[i + 1] + 29 * d[i + 2]) >> 8;
+          const v = Math.max(0, Math.min(255, Math.round(((g - lo) / span) * 255)));
+          d[i] = v;
+          d[i + 1] = v;
+          d[i + 2] = v;
+        }
+        ctx.putImageData(imgData, 0, 0);
+      }
     }
   } catch {
     // Keep raw canvas
@@ -1588,7 +1619,7 @@ function isBlueprintNoiseClient(text: string): boolean {
   if (/^\d+(\.\d+)?\s*(mm|cm|m|ft|in|sq\.?ft|sqm|'|")$/i.test(t)) return true;
   if (/^\d+(\.\d+)?\s*['"]?\s*[x×]\s*\d+(\.\d+)?\s*['"]?$/i.test(t)) return true;
   if (
-    /^(n|s|e|w|ne|nw|se|sw|dn|up|typ|nts|dwg|rev|date|sheet|floor\s*plan|ground\s*floor|first\s*floor|second\s*floor|legend|notes?)$/i.test(
+    /^(n|s|e|w|ne|nw|se|sw|dn|up|typ|nts|dwg|rev|date|sheet|room|rm|no|number|corridor|hallway|passage|floor|floor\s*plan|ground\s*floor|first\s*floor|second\s*floor|third\s*floor|fourth\s*floor|legend|notes?)$/i.test(
       t,
     )
   ) {
@@ -1841,11 +1872,18 @@ export async function detectBlueprintRoomLabels(
     ) => {
       const cleaned = rawText.replace(/\s+/g, ' ').trim();
       if (!cleaned || isBlueprintNoiseClient(cleaned)) return;
+      const newHasDigit = /\d/.test(cleaned);
       for (const ex of foundRaw) {
         const dist = Math.hypot(nx - ex.nx, ny - ex.ny);
-        if (dist < 0.032) {
-          if (cleaned.length > ex.raw_text.length) {
+        if (dist < 0.036) {
+          const exHasDigit = /\d/.test(ex.raw_text);
+          if (
+            (newHasDigit && !exHasDigit) ||
+            (newHasDigit === exHasDigit && cleaned.length > ex.raw_text.length)
+          ) {
             ex.raw_text = cleaned;
+            ex.nx = Math.max(0.01, Math.min(0.99, nx));
+            ex.ny = Math.max(0.01, Math.min(0.99, ny));
             ex.confidence = Math.max(ex.confidence, confidence);
           }
           return;
@@ -1905,7 +1943,43 @@ export async function detectBlueprintRoomLabels(
       try {
         const tess = await runTesseractNeuralOcr(decoded.el, decoded.width, decoded.height, 1500);
         if (tess && tess.items.length > 0) {
-          for (const it of tess.items) {
+          // Merge vertically stacked blueprint labels like "ROOM" directly above "301" -> "ROOM 301"
+          const usedIdx = new Set<number>();
+          const prefixRe = /^(room|rm|lab|hall|class|cabin|ward|office|block)$/i;
+          const codeRe = /^([A-Za-z]-?)?\d{2,4}[A-Za-z]?$/;
+          for (let i = 0; i < tess.items.length; i++) {
+            const top = tess.items[i];
+            if (!prefixRe.test(top.text.trim())) continue;
+            let bestJ = -1;
+            let bestDy = 999;
+            for (let j = 0; j < tess.items.length; j++) {
+              if (i === j || usedIdx.has(j)) continue;
+              const bot = tess.items[j];
+              if (!codeRe.test(bot.text.trim())) continue;
+              const dx = Math.abs(bot.nx - top.nx);
+              const dy = bot.ny - top.ny;
+              if (dx < 0.075 && dy > 0.005 && dy < 0.085 && dy < bestDy) {
+                bestDy = dy;
+                bestJ = j;
+              }
+            }
+            if (bestJ >= 0) {
+              const bot = tess.items[bestJ];
+              usedIdx.add(i);
+              usedIdx.add(bestJ);
+              addCandidate(
+                `${top.text.trim()} ${bot.text.trim()}`,
+                (top.nx + bot.nx) * 0.5,
+                (top.ny + bot.ny) * 0.5,
+                Math.max(top.w, bot.w),
+                top.h + bot.h,
+                Math.max(top.confidence, bot.confidence),
+              );
+            }
+          }
+          for (let i = 0; i < tess.items.length; i++) {
+            if (usedIdx.has(i)) continue;
+            const it = tess.items[i];
             addCandidate(it.text, it.nx, it.ny, it.w, it.h, it.confidence);
           }
           if (foundRaw.length > 0) engineName = 'tesseract-wasm';

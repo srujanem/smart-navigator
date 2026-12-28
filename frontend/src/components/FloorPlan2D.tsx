@@ -357,6 +357,14 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
     [venue.buildings, selectedLevel],
   );
 
+  const hasFloorBlueprint = useMemo(
+    () =>
+      floorBuildings.some((b) =>
+        Boolean(b.floors.find((f) => f.level === selectedLevel)?.blueprint_url),
+      ),
+    [floorBuildings, selectedLevel],
+  );
+
   const floorNodes = useMemo(
     () => graph.nodes.filter((n) => n.level === selectedLevel),
     [graph.nodes, selectedLevel],
@@ -1475,8 +1483,9 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             );
           })}
 
-          {/* Architectural Wide Hallway Corridor Strips (Background Layer: Walls + Walkable Pathway + Center Guide) */}
-          {floorEdges.map((e) => {
+          {/* Architectural Wide Hallway Corridor Strips (hidden when a real blueprint image is uploaded so the drawing stays 100% legible!) */}
+          {!hasFloorBlueprint &&
+            floorEdges.map((e) => {
             if (e.closed) return null;
             const sRaw = nodeMap.get(e.source);
             const tRaw = nodeMap.get(e.target);
@@ -1532,8 +1541,9 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
             );
           })}
 
-          {/* Color-Coded Architectural Room Zone Blocks & Walls (Full Box Draggable in Edit Mode!) */}
-          {floorNodes.map((n) => {
+          {/* Color-Coded Architectural Room Zone Blocks & Walls (only drawn when no real blueprint image is present!) */}
+          {!hasFloorBlueprint &&
+            floorNodes.map((n) => {
             if (!n.is_place) return null;
             const { x: drawX, y: drawY } = getNodeDrawPos(n);
             const zone = getRoomZoneTheme(n, dark);
