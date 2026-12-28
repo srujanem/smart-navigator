@@ -1858,42 +1858,12 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
           </button>
         </div>
 
-        {/* Row 2 (Collapsible on Phones) / Right on Desktop: Architectural Tools + Direct 3-Style Switcher */}
+        {/* Row 2 (Collapsible on Phones) / Right on Desktop: Rooms + Day / Night Switcher */}
         <div
           className={`pointer-events-auto ${
             mobileToolsOpen ? 'grid grid-cols-2' : 'hidden'
           } sm:flex sm:flex-wrap items-center justify-end gap-1 rounded-xl bg-slate-950/95 p-1.5 sm:p-1 text-xs ring-1 ring-white/15 shadow-xl w-full sm:w-auto`}
         >
-          {props.selectedLevel === 'all' && (
-            <>
-              <button
-                type="button"
-                onClick={cycleExplodeFactor}
-                className={`min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
-                  explodeFactor > 1
-                    ? 'bg-indigo-500 text-white shadow-sm'
-                    : 'bg-white/[0.06] sm:bg-transparent text-slate-200 hover:bg-white/10'
-                }`}
-                title="Explode floor / cutaway spacing"
-              >
-                <Layers className="h-3.5 w-3.5 text-cyan-300 shrink-0" />
-                <span>Cutaway {explodeFactor}×</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setAutoPeel((v) => !v)}
-                className={`min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
-                  autoPeel
-                    ? 'bg-sky-500/90 text-slate-950 shadow-sm'
-                    : 'bg-white/[0.06] sm:bg-transparent text-slate-200 hover:bg-white/10'
-                }`}
-                title="Auto Floor-Peeling Cutaway: fades upper floors into ghost glass when inspecting lower floors"
-              >
-                <span>Peel {autoPeel ? 'ON' : 'OFF'}</span>
-              </button>
-            </>
-          )}
-
           <button
             type="button"
             onClick={() => setShowRoomVolumes((v) => !v)}
@@ -1910,38 +1880,6 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
 
           <button
             type="button"
-            onClick={() => {
-              setRadarFilter((cur) =>
-                cur === 'none'
-                  ? 'emergency'
-                  : cur === 'emergency'
-                    ? 'lift'
-                    : cur === 'lift'
-                      ? 'washroom'
-                      : 'none',
-              );
-            }}
-            className={`min-h-[40px] sm:min-h-[34px] inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
-              radarFilter !== 'none'
-                ? 'bg-emerald-500 text-slate-950 shadow-sm'
-                : 'bg-white/[0.06] sm:bg-transparent text-slate-200 hover:bg-white/10'
-            }`}
-            title="Cycle 3D Radar Highlights: Off → Exits → Lifts → WC"
-          >
-            <Radar className="h-3.5 w-3.5 shrink-0" />
-            <span>
-              {radarFilter === 'none'
-                ? 'Radar'
-                : radarFilter === 'emergency'
-                  ? '🚨 Exit'
-                  : radarFilter === 'lift'
-                    ? '🛗 Lift'
-                    : '🚻 WC'}
-            </span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => setMobileTouchOrbit((v) => !v)}
             className={`sm:hidden min-h-[40px] inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
               mobileTouchOrbit
@@ -1953,7 +1891,7 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
             {mobileTouchOrbit ? '🕹️ Spin ON' : '📜 Scroll'}
           </button>
 
-          <div className="col-span-2 sm:col-span-1 grid grid-cols-3 sm:inline-flex items-center gap-1 rounded-lg bg-white/[0.07] p-0.5">
+          <div className="col-span-2 sm:col-span-1 grid grid-cols-2 sm:inline-flex items-center gap-1 rounded-lg bg-white/[0.07] p-0.5">
             <button
               type="button"
               onClick={() => setRenderStyle('cyber')}
@@ -1962,10 +1900,10 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
                   ? 'bg-cyan-500 text-slate-950 shadow-sm'
                   : 'text-slate-300 hover:text-white'
               }`}
-              title="Cyber Hologram Mode"
+              title="Night Mode"
             >
               <Moon className="h-3 w-3 shrink-0" />
-              <span>Cyber</span>
+              <span>Night</span>
             </button>
             <button
               type="button"
@@ -1975,23 +1913,10 @@ const Venue3D: React.FC<Venue3DProps> = (props) => {
                   ? 'bg-amber-400 text-slate-950 shadow-sm'
                   : 'text-slate-300 hover:text-white'
               }`}
-              title="Architectural Daylight Mode"
+              title="Day Mode"
             >
               <Sun className="h-3 w-3 shrink-0" />
               <span>Day</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setRenderStyle('xray')}
-              className={`min-h-[40px] sm:min-h-[32px] inline-flex items-center justify-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-extrabold transition ${
-                renderStyle === 'xray'
-                  ? 'bg-indigo-500 text-white shadow-sm'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-              title="Wireframe X-Ray Blueprint Mode"
-            >
-              <ScanLine className="h-3 w-3 shrink-0" />
-              <span>X-Ray</span>
             </button>
           </div>
         </div>
