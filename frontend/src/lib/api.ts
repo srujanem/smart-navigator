@@ -85,6 +85,7 @@ import {
   vaultDeletePhoto,
   vaultDeleteVenue,
   vaultGetAdminDataset,
+  vaultGetFloorWalkVideo,
   vaultGetAdminOverview,
   vaultGetAdminVenues,
   vaultGetClosures,
@@ -1287,6 +1288,18 @@ export async function createAdminClosure(
 
 export async function deleteAdminClosure(closureId: string): Promise<{ ok: boolean }> {
   return vaultDeleteClosure(closureId);
+}
+
+export async function getFloorWalkVideo(
+  slug: string,
+  level: number,
+): Promise<{
+  videoUrl: string;
+  durationSec: number;
+  level: number;
+  stops: { nodeId: string; name: string; timeSec: number }[];
+} | null> {
+  return vaultGetFloorWalkVideo(slug, level);
 }
 
 export async function autoConnectAdminGraph(

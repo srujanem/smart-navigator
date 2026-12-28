@@ -80,6 +80,16 @@ interface VaultPhotoRecord {
   is_360?: boolean;
 }
 
+export interface FloorWalkVideoRecord {
+  id: string;
+  slug: string;
+  floorId: string;
+  level: number;
+  durationSec: number;
+  stops: { nodeId: string; name: string; timeSec: number }[];
+  updatedAt: string;
+}
+
 export interface CorridorWalkReport {
   keyframesSaved: number;
   blurrySkipped: number;
@@ -190,6 +200,7 @@ interface VaultState {
   updatedPeople?: Record<string, UpdatePersonPayload>;
   addedClosures?: { slug: string; closure: Closure }[];
   publishedVenues?: Record<string, VenuePublishStatus>;
+  floorWalkVideos?: Record<string, FloorWalkVideoRecord>;
   users?: Record<string, VaultUserRecord>;
   telemetry?: Record<string, VaultTelemetryVenue>;
 }
@@ -1769,8 +1780,33 @@ export async function vaultMapCorridorWalkVideo(
         corridorLinksCreated++;
       }
     }
-    const autoConn = await vaultAutoConnectGraph(slug);
+    const autoConn = await vaultAutoConnectGraph(slug, { retraceFromBlueprint: true });
     corridorLinksCreated += autoConn.edges_created;
+
+    // Persist the actual walkthrough video blob in IndexedDB so Google Split-Screen Street View
+    // can play/step through the real corridor video synced with the 2D blueprint below!
+    try {
+      const videoStopsMeta: { nodeId: string; name: string; timeSec: number }[] = [];
+      for (let i = 0; i < stops.length; i++) {
+        const nid = sequenceNodeIds[i];
+        if (!nid) continue;
+        videoStopsMeta.push({
+          nodeId: nid,
+          name: stops[i].roomInfo?.displayName || stops[i].matchedBlueprintNode?.name || `Stop ${i + 1}`,
+          timeSec: stops[i].ts,
+        });
+      }
+      await vaultSaveFloorWalkVideo(
+        slug,
+        targetFloor.id,
+        targetFloor.level,
+        videoFile,
+        duration,
+        videoStopsMeta,
+      );
+    } catch {
+      // Non-fatal if browser quota rejects huge video blob; keyframes remain saved
+    }
 
     onProgress?.(100, 'Blueprint + walkthrough video mapped & ready for testing!');
     return {
@@ -1788,6 +1824,79 @@ export async function vaultMapCorridorWalkVideo(
     video.removeAttribute('src');
     video.load();
   }
+}
+
+export async function vaultSaveFloorWalkVideo(
+  slug: string,
+  floorId: string,
+  level: number,
+  videoFile: File,
+  durationSec: number,
+  stops: { nodeId: string; name: string; timeSec: number }[] = [],
+): Promise<FloorWalkVideoRecord> {
+  const key = `walkvid:${slug}:${floorId}`;
+  await storeBinaryPhotoBlob(key, videoFile);
+  const vault = await getVaultState();
+  if (!vault.floorWalkVideos) vault.floorWalkVideos = {};
+  const rec: FloorWalkVideoRecord = {
+    id: key,
+    slug,
+    floorId,
+    level,
+    durationSec: Math.max(0.5, durationSec),
+    stops,
+    updatedAt: new Date().toISOString(),
+  };
+  vault.floorWalkVideos[key] = rec;
+  await saveVaultState(vault);
+  return rec;
+}
+
+export async function vaultGetFloorWalkVideo(
+  slug: string,
+  level: number,
+): Promise<{
+  videoUrl: string;
+  durationSec: number;
+  level: number;
+  stops: { nodeId: string; name: string; timeSec: number }[];
+} | null> {
+  const vault = await getVaultState();
+  const entries = Object.values(vault.floorWalkVideos ?? {}).filter(
+    (v) => v.slug === slug && v.level === level,
+  );
+  if (entries.length === 0) return null;
+  entries.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+  const rec = entries[0];
+
+  let cachedUrl = blobObjectUrlCache.get(rec.id);
+  if (!cachedUrl) {
+    const db = await openVaultDb();
+    if (db && db.objectStoreNames.contains(IDB_BLOB_STORE)) {
+      const stored = await new Promise<{ bytes?: ArrayBuffer; type?: string } | null>((resolve) => {
+        try {
+          const tx = db.transaction(IDB_BLOB_STORE, 'readonly');
+          const req = tx.objectStore(IDB_BLOB_STORE).get(rec.id);
+          req.onsuccess = () => resolve((req.result as { bytes?: ArrayBuffer; type?: string }) ?? null);
+          req.onerror = () => resolve(null);
+        } catch {
+          resolve(null);
+        }
+      });
+      if (stored?.bytes) {
+        const blob = new Blob([stored.bytes], { type: stored.type || 'video/mp4' });
+        cachedUrl = URL.createObjectURL(blob);
+        blobObjectUrlCache.set(rec.id, cachedUrl);
+      }
+    }
+  }
+  if (!cachedUrl) return null;
+  return {
+    videoUrl: cachedUrl,
+    durationSec: rec.durationSec,
+    level: rec.level,
+    stops: rec.stops || [],
+  };
 }
 
 export async function vaultRotatePhoto90(photoId: string): Promise<{ ok: boolean; url: string }> {

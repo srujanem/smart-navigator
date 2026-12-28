@@ -54,7 +54,10 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { FloorPlan2D } from '../components/FloorPlan2D';
-import { GoogleStreetViewStage } from '../components/GoogleStreetViewStage';
+import {
+  GoogleSplitStreetView,
+  type FloorWalkVideoData,
+} from '../components/GoogleSplitStreetView';
 import { LiveCameraArModal } from '../components/LiveCameraArModal';
 import { ReportMapIssueModal } from '../components/ReportMapIssueModal';
 import {
@@ -70,6 +73,7 @@ import {
   computeMultiStopRoute,
   computeNearestRoute,
   computeRoute,
+  getFloorWalkVideo,
   getVenue,
   getVenueGraph,
   mediaUrl,
@@ -252,9 +256,10 @@ export const RoutePage: React.FC = () => {
   const [hapticsEnabled, setHapticsEnabled] = useState(true);
   const [hapticPulseLabel, setHapticPulseLabel] = useState<string | null>(null);
 
-  // Re-check Location Modal & Lightbox (Google Maps 2D Blueprint Navigation by default; Street View opt-in)
+  // Re-check Location Modal & Lightbox (Google Maps 2D Blueprint Navigation by default; auto Split-Screen when floor video exists!)
   const [recheckOpen, setRecheckOpen] = useState(false);
   const [showStreetStage, setShowStreetStage] = useState(false);
+  const [floorWalkVideo, setFloorWalkVideo] = useState<FloorWalkVideoData | null>(null);
   const [lightboxZoom, setLightboxZoom] = useState<number>(1);
   const [lightboxUrl, setLightboxUrl] = useState<{
     url: string;
@@ -446,11 +451,27 @@ export const RoutePage: React.FC = () => {
     [graph],
   );
 
-  // Keep Google Maps 2D Blueprint Navigation as default so mismatched corridor photos never hijack the screen
+  // Load floor walkthrough video (if uploaded via Blueprint + Video Auto-Map) -> auto-launch Google Maps Split-Screen!
   useEffect(() => {
-    if (!route) return;
-    setSelectedLevel(route.steps[0]?.level ?? route.levels[0] ?? 0);
-  }, [route]);
+    if (!route || !slug) {
+      setFloorWalkVideo(null);
+      return;
+    }
+    const startLvl = route.steps[0]?.level ?? route.levels[0] ?? 0;
+    setSelectedLevel(startLvl);
+    let cancelled = false;
+    void getFloorWalkVideo(slug, startLvl).then((vid) => {
+      if (cancelled) return;
+      setFloorWalkVideo(vid);
+      if (vid) {
+        setShowStreetStage(true);
+        setMobileViewMode('street');
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [route, slug]);
 
   // Smooth Google-Maps-style Live Walkthrough Auto-Step Progression when Play is active
   useEffect(() => {
@@ -1918,7 +1939,7 @@ export const RoutePage: React.FC = () => {
                       }`}
                     >
                       <Eye className="h-3.5 w-3.5 text-emerald-600" />
-                      Street View
+                      {floorWalkVideo ? 'Split Video' : 'Split View'}
                     </button>
                   </div>
                 </div>
@@ -1961,23 +1982,27 @@ export const RoutePage: React.FC = () => {
                   </div>
                 )}
 
-                {/* FULL-BLEED WORKSPACE STAGE (Sized so Mobile Header + Tabs + Stage + Bottom Thumb Dock fit in 1 screen with 0px occlusion) */}
+                {/* FULL-BLEED WORKSPACE STAGE (Google Maps Split-Screen Video+Map OR Full 2D Map) */}
                 <div
                   className={`relative ${
                     showStreetStage
-                      ? 'h-[calc(100dvh-19.5rem)] min-h-[300px] max-h-[455px]'
-                      : 'h-[calc(100dvh-22rem)] min-h-[290px] max-h-[420px]'
-                  } sm:h-[540px] sm:max-h-none lg:h-[calc(100dvh-14.5rem)] lg:max-h-[680px] w-full overflow-hidden rounded-3xl bg-[#060A16] ring-1 ring-slate-900/15 shadow-2xl`}
+                      ? 'h-[540px] sm:h-[620px] lg:h-[calc(100dvh-13rem)] lg:max-h-[760px]'
+                      : 'h-[calc(100dvh-22rem)] min-h-[290px] max-h-[420px] sm:h-[540px] sm:max-h-none lg:h-[calc(100dvh-14.5rem)] lg:max-h-[680px]'
+                  } w-full overflow-hidden rounded-3xl bg-[#060A16] ring-1 ring-slate-900/15 shadow-2xl`}
                 >
                   {showStreetStage ? (
-                    <GoogleStreetViewStage
+                    <GoogleSplitStreetView
                       venue={venue}
                       graph={graph}
                       route={route}
+                      activePath={activePath}
                       activeStepIdx={activeStepIdx}
+                      floorWalkVideo={floorWalkVideo}
+                      dark={isCyber}
                       onSelectStep={(st, idx) => handleStepClick(st, idx)}
-                      onClose={() => {
+                      onBackToFullMap={() => {
                         setShowStreetStage(false);
+                        setTwinMode('2d');
                         if (mobileViewMode === 'street') {
                           setMobileViewMode('map');
                         }
@@ -1991,13 +2016,6 @@ export const RoutePage: React.FC = () => {
                         } catch {
                           // Ignore clipboard errors
                         }
-                      }}
-                      onOpenLightbox={(url, caption) => {
-                        setLightboxZoom(1);
-                        setLightboxUrl({ url, caption });
-                      }}
-                      onChangeDestination={(nextToId) => {
-                        updateRouteParams(effectiveFromId, nextToId, profileParam);
                       }}
                     />
                   ) : twinMode === '3d' ? (

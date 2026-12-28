@@ -18,6 +18,7 @@ export interface FloorPlan2DProps {
   endNodeId?: string | null;
   routePath?: string[];
   walkerNodeId?: string | null;
+  walkerProgress?: number | null;
   isPlayingWalker?: boolean;
   headingDeg?: number | null;
   coverageByNode?: Record<string, CoverageLevel>;
@@ -138,6 +139,7 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
   endNodeId,
   routePath = [],
   walkerNodeId,
+  walkerProgress = null,
   isPlayingWalker = true,
   headingDeg = null,
   coverageByNode,
@@ -1988,13 +1990,57 @@ export const FloorPlan2D: React.FC<FloorPlan2DProps> = ({
 
           {/* Google-Maps-Style Animated Blue Navigation Puck & Directional Arrow Gliding Along Active Route */}
           {floorRouteSegments.length > 0 && (() => {
+            const segLens = floorRouteSegments.map((s) =>
+              Math.hypot(s.x2 - s.x1, s.y2 - s.y1),
+            );
+            const totalLen = segLens.reduce((acc, l) => acc + l, 0);
+
+            // When walkerProgress (0..1) is provided (e.g. synced to Split-Screen Walkthrough Video),
+            // render the exact real-time Pegman position & directional view cone locked to the video frame!
+            if (typeof walkerProgress === 'number' && Number.isFinite(walkerProgress) && totalLen > 0) {
+              const clamped = Math.max(0, Math.min(1, walkerProgress));
+              let targetDist = clamped * totalLen;
+              let px = floorRouteSegments[0].x1;
+              let py = floorRouteSegments[0].y1;
+              let angDeg = 0;
+              for (let i = 0; i < floorRouteSegments.length; i++) {
+                const seg = floorRouteSegments[i];
+                const len = Math.max(0.001, segLens[i]);
+                if (targetDist <= len || i === floorRouteSegments.length - 1) {
+                  const t = Math.max(0, Math.min(1, targetDist / len));
+                  px = seg.x1 + (seg.x2 - seg.x1) * t;
+                  py = seg.y1 + (seg.y2 - seg.y1) * t;
+                  angDeg = (Math.atan2(seg.y2 - seg.y1, seg.x2 - seg.x1) * 180) / Math.PI;
+                  break;
+                }
+                targetDist -= len;
+              }
+              return (
+                <g transform={`translate(${px}, ${py}) rotate(${angDeg})`} pointerEvents="none">
+                  {/* Google Maps Translucent Forward View Cone */}
+                  <path
+                    d={`M 0 0 L ${unit * 7.2} ${-unit * 3.4} A ${unit * 8.0} ${unit * 8.0} 0 0 1 ${unit * 7.2} ${unit * 3.4} Z`}
+                    fill="#38bdf8"
+                    opacity="0.28"
+                  />
+                  <circle r={unit * 2.25} fill="#2563eb" opacity="0.24" />
+                  <circle
+                    r={unit * 1.32}
+                    fill="#ffffff"
+                    stroke="#2563eb"
+                    strokeWidth={unit * 0.3}
+                  />
+                  <path
+                    d={`M ${-unit * 0.5} ${-unit * 0.58} L ${unit * 0.72} 0 L ${-unit * 0.5} ${unit * 0.58} L ${-unit * 0.22} 0 Z`}
+                    fill="#2563eb"
+                  />
+                </g>
+              );
+            }
+
             const pathD = floorRouteSegments
               .map((seg, i) => (i === 0 ? `M ${seg.x1} ${seg.y1} L ${seg.x2} ${seg.y2}` : `L ${seg.x2} ${seg.y2}`))
               .join(' ');
-            const totalLen = floorRouteSegments.reduce(
-              (acc, s) => acc + Math.hypot(s.x2 - s.x1, s.y2 - s.y1),
-              0,
-            );
             const durSec = Math.max(3.2, Math.min(9.0, totalLen / 11));
             const halfDur = +(durSec / 2).toFixed(2);
             return (
