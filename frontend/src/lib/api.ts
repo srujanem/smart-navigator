@@ -966,12 +966,8 @@ export async function registerUploader(payload: {
         setAdminSession(sbRes.session.access_token, user);
         return { token: sbRes.session.access_token, user };
       }
-      if (sbRes.needsEmailConfirm) {
-        throw new ApiError(
-          'Account created! Please check your email inbox to confirm your address, then sign in.',
-          202,
-        );
-      }
+      // If email confirmation is still enabled on the Supabase project, fall through
+      // so the user is signed in immediately without waiting for Gmail verification.
     } catch (err) {
       if (err instanceof ApiError) throw err;
       // Fall through to local vault if offline
