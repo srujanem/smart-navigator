@@ -1413,9 +1413,32 @@ export async function vaultMapCorridorWalkVideo(
       throw new Error('Video is too short or unreadable.');
     }
 
-    const candidateCount = Math.min(40, Math.max(maxStops * 2, 14));
-    const stepSec = Math.max(0.45, (duration - 0.25) / candidateCount);
-    const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight, 1));
+    // Warm up the browser video decoder so `seeked` fires reliably on detached <video> elements
+    onProgress?.(14, 'Saving walkthrough video & preparing frames...');
+    await new Promise<void>((resReady) => {
+      if (video.readyState >= 2) {
+        resReady();
+        return;
+      }
+      const timer = window.setTimeout(() => {
+        video.removeEventListener('loadeddata', onReady);
+        video.removeEventListener('canplay', onReady);
+        resReady();
+      }, 2500);
+      const onReady = () => {
+        window.clearTimeout(timer);
+        video.removeEventListener('loadeddata', onReady);
+        video.removeEventListener('canplay', onReady);
+        resReady();
+      };
+      video.addEventListener('loadeddata', onReady);
+      video.addEventListener('canplay', onReady);
+      void video.play().then(() => video.pause()).catch(() => {});
+    });
+
+    const candidateCount = Math.min(18, Math.max(Math.min(maxStops, 14), 10));
+    const stepSec = Math.max(0.5, (duration - 0.25) / candidateCount);
+    const scale = Math.min(1, 1080 / Math.max(video.videoWidth, video.videoHeight, 1));
     const cw = Math.max(64, Math.round(video.videoWidth * scale));
     const ch = Math.max(48, Math.round(video.videoHeight * scale));
     const canvas = document.createElement('canvas');
@@ -1425,6 +1448,7 @@ export async function vaultMapCorridorWalkVideo(
     if (!ctx) throw new Error('Canvas unavailable.');
 
     let blurrySkipped = 0;
+    let seekTimeouts = 0;
     interface RawFrameSample {
       ts: number;
       file: File;
@@ -1441,20 +1465,46 @@ export async function vaultMapCorridorWalkVideo(
         Math.round(16 + (i / candidateCount) * 28),
         `Extracting sharp walkthrough frames @ ${ts.toFixed(1)}s...`,
       );
-      await new Promise<void>((resSeek) => {
-        const onSeeked = () => {
+      const seekOk = await new Promise<boolean>((resSeek) => {
+        if (Math.abs(video.currentTime - ts) < 0.04 && video.readyState >= 2) {
+          resSeek(true);
+          return;
+        }
+        let settled = false;
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
           video.removeEventListener('seeked', onSeeked);
-          resSeek();
+          video.removeEventListener('error', onErr);
+          resSeek(ok);
         };
+        const onSeeked = () => finish(true);
+        const onErr = () => finish(false);
+        const timer = window.setTimeout(() => finish(false), 2200);
         video.addEventListener('seeked', onSeeked);
-        video.currentTime = ts;
+        video.addEventListener('error', onErr);
+        try {
+          video.currentTime = ts;
+        } catch {
+          finish(false);
+        }
       });
-      ctx.drawImage(video, 0, 0, cw, ch);
-      const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/jpeg', 0.88));
+      if (!seekOk) {
+        seekTimeouts++;
+        if (seekTimeouts >= 3) break;
+        continue;
+      }
+      try {
+        ctx.drawImage(video, 0, 0, cw, ch);
+      } catch {
+        continue;
+      }
+      const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/jpeg', 0.86));
       if (!blob) continue;
       const frameFile = new File([blob], `walk_${i + 1}_${ts}s.jpg`, { type: 'image/jpeg' });
       const qGate = await analyzeImageQualityGate(frameFile);
-      if (qGate.sharpness < 11 || qGate.brightness < 18) {
+      if (qGate.sharpness < 8 || qGate.brightness < 14) {
         blurrySkipped++;
         continue;
       }
@@ -1473,10 +1523,29 @@ export async function vaultMapCorridorWalkVideo(
       rawSamples.push({ ts, file: frameFile, sig, sharpness: qGate.sharpness });
     }
 
+    // Even if frame extraction was skipped or too dark, still save the full walkthrough video for Street View!
     if (rawSamples.length === 0) {
-      throw new Error(
-        'All video frames were too blurry or dark. Hold the phone steadier with corridor lights on.',
+      onProgress?.(85, 'Saving walkthrough video for Street View...');
+      await vaultSaveFloorWalkVideo(
+        slug,
+        targetFloor.id,
+        targetFloor.level,
+        videoFile,
+        duration,
+        [],
       );
+      const autoConn = await vaultAutoConnectGraph(slug, { retraceFromBlueprint: true });
+      onProgress?.(100, 'Walkthrough video saved & ready for Street View!');
+      return {
+        keyframesSaved: 0,
+        blurrySkipped,
+        roomsCreated: 0,
+        roomsMatched: 0,
+        ocrNumbersRead: 0,
+        blueprintRoomsPlotted,
+        recognizedRooms: Array.from(recognizedRoomSet),
+        corridorLinksCreated: autoConn.edges_created,
+      };
     }
 
     const analyzedSamples: RawFrameSample[] = [];
