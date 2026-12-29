@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
@@ -6,6 +6,7 @@ import {
   Camera,
   CheckCircle2,
   Compass,
+  Cuboid,
   EyeOff,
   Film,
   Map as MapIcon,
@@ -19,10 +20,13 @@ import {
   X,
 } from 'lucide-react';
 import { Navbar } from '../components/Navbar';
-import { VenueCard } from '../components/VenueCard';
-import { ErrorState } from '../components/ErrorState';
+import { IsometricVenueArt, VenueCard } from '../components/VenueCard';
+import { ErrorState, Skeleton3D } from '../components/ErrorState';
+import { Canvas3DErrorBoundary } from '../components/ErrorBoundary';
 import { getVenues } from '../lib/api';
 import type { VenueSummary } from '../lib/types';
+
+const Hero3D = lazy(() => import('../components/Hero3D'));
 
 const SIMPLE_STEPS = [
   {
@@ -56,6 +60,9 @@ export const LandingPage: React.FC = () => {
   const [loadingVenues, setLoadingVenues] = useState(true);
   const [venuesError, setVenuesError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [showInteractive3D, setShowInteractive3D] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
+  );
 
   const loadData = useCallback(async () => {
     setLoadingVenues(true);
@@ -92,71 +99,132 @@ export const LandingPage: React.FC = () => {
       <Navbar variant="dark" />
 
       {/* =================================================================== */}
-      {/* SIMPLE, WELCOMING HERO + INSTANT BUILDING PICKER                    */}
+      {/* SIMPLE, WELCOMING HERO WITH INTERACTIVE 3D BUILDING                 */}
       {/* =================================================================== */}
-      <section className="relative overflow-hidden bg-[#070B18] text-white border-b border-white/10">
-        <div className="pointer-events-none absolute -top-32 left-1/4 h-96 w-96 rounded-full bg-cyan-500/20 blur-[130px]" />
-        <div className="pointer-events-none absolute top-10 right-1/4 h-80 w-80 rounded-full bg-indigo-600/20 blur-[130px]" />
+      <section className="relative overflow-hidden bg-[#070B18] text-white border-b border-white/10 spatial-grid-dark">
+        <div className="aurora-orb pointer-events-none absolute -top-36 left-1/5 h-[34rem] w-[34rem] rounded-full bg-cyan-500/20 blur-[135px]" />
+        <div className="aurora-orb pointer-events-none absolute top-20 right-1/5 h-[30rem] w-[30rem] rounded-full bg-indigo-600/25 blur-[145px]" />
 
-        <div className="relative z-10 mx-auto max-w-5xl px-4 sm:px-6 lg:px-8 pt-10 pb-12 sm:pt-14 sm:pb-16 text-center space-y-6">
-          <div className="inline-flex items-center gap-2 rounded-full bg-white/[0.08] px-3.5 py-1.5 text-xs font-bold text-cyan-300 ring-1 ring-white/15">
-            <Navigation className="h-3.5 w-3.5 text-cyan-400" />
-            <span>Easy Indoor Maps &amp; Hallway Video Directions</span>
-          </div>
+        <div className="relative z-10 mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 pt-10 pb-14 lg:py-16">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
+            {/* Left: Friendly Copy + Instant Search */}
+            <div className="lg:col-span-6 space-y-5">
+              <div className="inline-flex items-center gap-2 rounded-full bg-white/[0.08] px-3.5 py-1.5 text-xs font-bold text-cyan-300 ring-1 ring-white/15">
+                <Navigation className="h-3.5 w-3.5 text-cyan-400" />
+                <span>Easy Indoor Maps &amp; Hallway Video Directions</span>
+              </div>
 
-          <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight leading-tight text-white">
-            Find Any Room Inside a Building{' '}
-            <span className="bg-gradient-to-r from-cyan-300 via-sky-400 to-emerald-300 bg-clip-text text-transparent">
-              in Seconds
-            </span>
-          </h1>
+              <h1 className="font-display text-3xl sm:text-5xl lg:text-[3.35rem] font-extrabold tracking-tight leading-[1.07] text-white">
+                Find Any Room Inside a Building{' '}
+                <span className="bg-gradient-to-r from-cyan-300 via-sky-400 to-emerald-300 bg-clip-text text-transparent">
+                  in Seconds
+                </span>
+              </h1>
 
-          <p className="mx-auto max-w-2xl text-sm sm:text-lg text-slate-300 leading-relaxed">
-            Pick your building below, choose your starting room (or snap a door photo), and follow clear floor-map and walking-video directions straight to your room.
-          </p>
+              <p className="text-sm sm:text-lg text-slate-300 leading-relaxed max-w-xl">
+                Pick your building below, choose your starting room (or snap a door photo), and follow clear floor-map and walking-video directions straight to your room.
+              </p>
 
-          {/* Instant Search Bar */}
-          <div className="mx-auto max-w-xl pt-1">
-            <div className="relative flex items-center">
-              <Search className="absolute left-4 h-5 w-5 text-slate-400 pointer-events-none" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search your college, hostel, hospital, or building..."
-                className="w-full min-h-[52px] rounded-2xl bg-white px-12 py-3.5 text-sm sm:text-base font-semibold text-slate-900 shadow-2xl ring-2 ring-cyan-400/40 placeholder:text-slate-400 focus:outline-none focus:ring-cyan-400"
-              />
-              {search && (
-                <button
-                  type="button"
-                  onClick={() => setSearch('')}
-                  className="absolute right-3.5 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                  aria-label="Clear search"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              )}
+              {/* Instant Search Bar */}
+              <div className="max-w-xl pt-1">
+                <div className="relative flex items-center">
+                  <Search className="absolute left-4 h-5 w-5 text-slate-400 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Search your college, hostel, hospital, or building..."
+                    className="w-full min-h-[50px] rounded-2xl bg-white px-12 py-3 text-sm sm:text-base font-semibold text-slate-900 shadow-2xl ring-2 ring-cyan-400/40 placeholder:text-slate-400 focus:outline-none focus:ring-cyan-400"
+                  />
+                  {search && (
+                    <button
+                      type="button"
+                      onClick={() => setSearch('')}
+                      className="absolute right-3.5 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      aria-label="Clear search"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Friendly Feature Pills */}
+              <div className="flex flex-wrap items-center gap-2 pt-1 text-xs font-semibold text-slate-300">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] px-3 py-1.5 ring-1 ring-white/10">
+                  <Film className="h-3.5 w-3.5 text-emerald-400" />
+                  Hallway Video
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] px-3 py-1.5 ring-1 ring-white/10">
+                  <Camera className="h-3.5 w-3.5 text-cyan-400" />
+                  Door Photo Spot
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] px-3 py-1.5 ring-1 ring-white/10">
+                  <QrCode className="h-3.5 w-3.5 text-indigo-400" />
+                  Door QR
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] px-3 py-1.5 ring-1 ring-white/10">
+                  <Volume2 className="h-3.5 w-3.5 text-amber-300" />
+                  Voice Guide
+                </span>
+              </div>
             </div>
-          </div>
 
-          {/* Friendly Feature Pills */}
-          <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 pt-1 text-xs font-semibold text-slate-300">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] px-3 py-1.5 ring-1 ring-white/10">
-              <Film className="h-3.5 w-3.5 text-emerald-400" />
-              Real Hallway Walking Video
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] px-3 py-1.5 ring-1 ring-white/10">
-              <Camera className="h-3.5 w-3.5 text-cyan-400" />
-              Find Spot from Door Photo
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] px-3 py-1.5 ring-1 ring-white/10">
-              <QrCode className="h-3.5 w-3.5 text-indigo-400" />
-              Door QR Check-In
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] px-3 py-1.5 ring-1 ring-white/10">
-              <Volume2 className="h-3.5 w-3.5 text-amber-300" />
-              Voice Guidance
-            </span>
+            {/* Right: Interactive 3D Building Structure */}
+            <div className="lg:col-span-6 relative h-[360px] sm:h-[460px] lg:h-[510px] rounded-3xl bg-[#0A1024]/95 ring-1 ring-white/15 shadow-[0_25px_70px_-15px_rgba(14,165,233,0.28)] overflow-hidden">
+              {showInteractive3D ? (
+                <Canvas3DErrorBoundary
+                  fallbackTitle="3D View Paused"
+                  onFallbackTo2D={() => setShowInteractive3D(false)}
+                >
+                  <Suspense fallback={<Skeleton3D label="Loading 3D Building View..." />}>
+                    <Hero3D />
+                  </Suspense>
+                </Canvas3DErrorBoundary>
+              ) : (
+                <div className="relative h-full w-full">
+                  <IsometricVenueArt
+                    accent="#06b6d4"
+                    buildings={3}
+                    floors={4}
+                    venueType="campus"
+                  />
+                  <div className="absolute inset-0 flex flex-col items-center justify-center p-4 bg-slate-950/20">
+                    <button
+                      type="button"
+                      onClick={() => setShowInteractive3D(true)}
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl bg-slate-950/90 px-4 py-3 text-xs font-extrabold text-cyan-200 ring-1 ring-cyan-400/50 shadow-xl active:scale-[0.97] transition"
+                    >
+                      <Cuboid className="h-4 w-4 text-cyan-400" />
+                      Tap to Open Live 3D View
+                    </button>
+                    <span className="mt-2 text-[11px] font-medium text-slate-300">
+                      Drag to rotate the 3D building
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <div
+                className={`pointer-events-none absolute top-3.5 left-3.5 ${
+                  showInteractive3D ? 'hidden sm:flex' : 'flex'
+                } items-center gap-2 rounded-xl bg-slate-950/85 px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-cyan-300 ring-1 ring-cyan-400/30`}
+              >
+                <span className="h-2 w-2 rounded-full bg-cyan-400" />
+                {showInteractive3D ? 'Interactive 3D Building · Drag to Rotate' : '3D Building Preview'}
+              </div>
+
+              <div className="pointer-events-none absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-slate-950/85 px-3.5 py-2 text-[11px] sm:text-xs ring-1 ring-white/15">
+                <div className="flex items-center gap-2 text-slate-200">
+                  <span className="h-2 w-2 rounded-full bg-sky-400" />
+                  <span>Start: Entrance</span>
+                </div>
+                <div className="flex items-center gap-2 text-emerald-300 font-semibold">
+                  <span>Lift → Your Room</span>
+                  <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </section>
