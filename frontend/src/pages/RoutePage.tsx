@@ -266,6 +266,7 @@ export const RoutePage: React.FC = () => {
   const [recheckOpen, setRecheckOpen] = useState(false);
   const [showStreetStage, setShowStreetStage] = useState(false);
   const [floorWalkVideo, setFloorWalkVideo] = useState<FloorWalkVideoData | null>(null);
+  const [floorVideosByLevel, setFloorVideosByLevel] = useState<Record<number, FloorWalkVideoData>>({});
   const [lightboxZoom, setLightboxZoom] = useState<number>(1);
   const [lightboxUrl, setLightboxUrl] = useState<{
     url: string;
@@ -457,19 +458,39 @@ export const RoutePage: React.FC = () => {
     [graph],
   );
 
-  // Load floor walkthrough video (if uploaded via Blueprint + Video Auto-Map) -> auto-launch Google Maps Split-Screen!
+  // Load floor walkthrough videos for ALL floors along the route (supports multi-floor handoff!)
   useEffect(() => {
     if (!route || !slug) {
       setFloorWalkVideo(null);
+      setFloorVideosByLevel({});
       return;
     }
     const startLvl = route.steps[0]?.level ?? route.levels[0] ?? 0;
     setSelectedLevel(startLvl);
+    const uniqueLvls = Array.from(
+      new Set<number>([...route.levels, ...route.steps.map((s) => s.level)]),
+    );
+    const strict = uniqueLvls.length > 1;
     let cancelled = false;
-    void getFloorWalkVideo(slug, startLvl).then((vid) => {
+    void Promise.all(
+      uniqueLvls.map(async (lvl) => ({
+        lvl,
+        vid: await getFloorWalkVideo(slug, lvl, { strictLevel: strict }),
+      })),
+    ).then((entries) => {
       if (cancelled) return;
-      setFloorWalkVideo(vid);
-      if (vid) {
+      const byLvl: Record<number, FloorWalkVideoData> = {};
+      let firstAvailable: FloorWalkVideoData | null = null;
+      for (const e of entries) {
+        if (e.vid) {
+          byLvl[e.lvl] = e.vid;
+          if (!firstAvailable) firstAvailable = e.vid;
+        }
+      }
+      setFloorVideosByLevel(byLvl);
+      const primary = byLvl[startLvl] ?? firstAvailable;
+      setFloorWalkVideo(primary ?? null);
+      if (primary) {
         setShowStreetStage(true);
         setMobileViewMode('street');
       }
@@ -2055,6 +2076,7 @@ export const RoutePage: React.FC = () => {
                       activePath={activePath}
                       activeStepIdx={activeStepIdx}
                       floorWalkVideo={floorWalkVideo}
+                      floorVideosByLevel={floorVideosByLevel}
                       dark={isCyber}
                       onSelectStep={(st, idx) => handleStepClick(st, idx)}
                       onBackToFullMap={() => {
@@ -2074,8 +2096,8 @@ export const RoutePage: React.FC = () => {
                           // Ignore clipboard errors
                         }
                       }}
-                      onUploadWalkVideo={async (file, durationSec) => {
-                        const lvl = activeStep?.level ?? route.levels[0] ?? 0;
+                      onUploadWalkVideo={async (file, durationSec, opts) => {
+                        const lvl = opts?.level ?? activeStep?.level ?? route.levels[0] ?? 0;
                         const targetFloor =
                           venue.buildings
                             .flatMap((b) => b.floors)
@@ -2088,19 +2110,24 @@ export const RoutePage: React.FC = () => {
                           lvl,
                           file,
                           durationSec,
+                          { isReverse: opts?.isReverse },
                         );
                         setFloorWalkVideo(saved);
+                        setFloorVideosByLevel((prev) => ({ ...prev, [lvl]: saved }));
                       }}
                       onRecheckLocation={() => setRecheckOpen(true)}
                       canTagTimestamps={Boolean(getAdminToken())}
-                      onSaveVideoStops={async (stops) => {
-                        const lvl = activeStep?.level ?? route.levels[0] ?? 0;
+                      onSaveVideoStops={async (stops, targetLvl) => {
+                        const lvl = targetLvl ?? activeStep?.level ?? route.levels[0] ?? 0;
                         const updated = await updateFloorWalkVideoStops(
                           venue.slug,
                           lvl,
                           stops,
                         );
-                        if (updated) setFloorWalkVideo(updated);
+                        if (updated) {
+                          setFloorWalkVideo(updated);
+                          setFloorVideosByLevel((prev) => ({ ...prev, [lvl]: updated }));
+                        }
                       }}
                     />
                   ) : twinMode === '3d' ? (

@@ -92,6 +92,9 @@ export interface FloorWalkVideoRecord {
   level: number;
   durationSec: number;
   cdnUrl?: string;
+  reverseCdnUrl?: string;
+  reverseDurationSec?: number;
+  hasReverseBlob?: boolean;
   stops: { nodeId: string; name: string; timeSec: number }[];
   updatedAt: string;
 }
@@ -133,6 +136,7 @@ export interface PortableVenuePackage {
   photos: VaultPhotoRecord[];
   blueprints: Record<string, string>;
   blueprintTransforms?: Record<string, BlueprintTransform>;
+  floorWalkVideos?: FloorWalkVideoRecord[];
   exams?: ExamAllocationRule[];
   hotspots?: DoorHotspot[];
 }
@@ -1901,6 +1905,46 @@ export async function vaultMapCorridorWalkVideo(
   }
 }
 
+async function readStoredBinaryBlob(blobKey: string, defaultMime = 'video/mp4'): Promise<Blob | null> {
+  const db = await openVaultDb();
+  if (!db || !db.objectStoreNames.contains(IDB_BLOB_STORE)) return null;
+  const stored = await new Promise<Blob | { bytes?: ArrayBuffer; type?: string } | null>((resolve) => {
+    try {
+      const tx = db.transaction(IDB_BLOB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_BLOB_STORE).get(blobKey);
+      req.onsuccess = () =>
+        resolve((req.result as Blob | { bytes?: ArrayBuffer; type?: string }) ?? null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+  if (!stored) return null;
+  if (stored instanceof Blob) return stored;
+  if (stored.bytes && stored.bytes.byteLength > 0) {
+    return new Blob([stored.bytes], { type: stored.type || defaultMime });
+  }
+  return null;
+}
+
+const pendingCloudSyncTimers = new Map<string, number>();
+
+function scheduleAutoCloudSync(slug: string): void {
+  if (typeof window === 'undefined' || !slug) return;
+  try {
+    if (!window.localStorage.getItem('navigator_admin_token')) return;
+  } catch {
+    return;
+  }
+  const prev = pendingCloudSyncTimers.get(slug);
+  if (prev) window.clearTimeout(prev);
+  const timer = window.setTimeout(() => {
+    pendingCloudSyncTimers.delete(slug);
+    void syncVenueToCloudNow(slug).catch(() => {});
+  }, 1400);
+  pendingCloudSyncTimers.set(slug, timer);
+}
+
 export async function vaultSaveFloorWalkVideo(
   slug: string,
   floorId: string,
@@ -1908,29 +1952,54 @@ export async function vaultSaveFloorWalkVideo(
   videoFile: File,
   durationSec: number,
   stops: { nodeId: string; name: string; timeSec: number }[] = [],
+  options?: { isReverse?: boolean },
 ): Promise<FloorWalkVideoRecord> {
   const key = `walkvid:${slug}:${floorId}`;
-  await storeBinaryPhotoBlob(key, videoFile);
-  // Mirror corridor video to Supabase Storage global CDN when signed in
+  const isRev = Boolean(options?.isReverse);
+  const blobKey = isRev ? `${key}:rev` : key;
+  await storeBinaryPhotoBlob(blobKey, videoFile);
+
   const ext = videoFile.type.includes('webm') ? 'webm' : 'mp4';
   const cdnUrl = await uploadMediaToSupabaseCdn(
     videoFile,
-    `videos/${slug}/${floorId}.${ext}`,
+    isRev ? `videos/${slug}/${floorId}_reverse.${ext}` : `videos/${slug}/${floorId}.${ext}`,
   );
+
   const vault = await getVaultState();
   if (!vault.floorWalkVideos) vault.floorWalkVideos = {};
-  const rec: FloorWalkVideoRecord = {
-    id: key,
-    slug,
-    floorId,
-    level,
-    durationSec: Math.max(0.5, durationSec),
-    cdnUrl: cdnUrl || undefined,
-    stops,
-    updatedAt: new Date().toISOString(),
-  };
+  const existing = vault.floorWalkVideos[key];
+
+  const rec: FloorWalkVideoRecord = isRev
+    ? {
+        id: key,
+        slug,
+        floorId,
+        level,
+        durationSec: existing?.durationSec ?? Math.max(0.5, durationSec),
+        cdnUrl: existing?.cdnUrl,
+        reverseCdnUrl: cdnUrl || existing?.reverseCdnUrl,
+        reverseDurationSec: Math.max(0.5, durationSec),
+        hasReverseBlob: true,
+        stops: stops.length > 0 ? stops : existing?.stops ?? [],
+        updatedAt: new Date().toISOString(),
+      }
+    : {
+        id: key,
+        slug,
+        floorId,
+        level,
+        durationSec: Math.max(0.5, durationSec),
+        cdnUrl: cdnUrl || existing?.cdnUrl,
+        reverseCdnUrl: existing?.reverseCdnUrl,
+        reverseDurationSec: existing?.reverseDurationSec,
+        hasReverseBlob: existing?.hasReverseBlob,
+        stops: stops.length > 0 ? stops : existing?.stops ?? [],
+        updatedAt: new Date().toISOString(),
+      };
+
   vault.floorWalkVideos[key] = rec;
   await saveVaultState(vault);
+  scheduleAutoCloudSync(slug);
   return rec;
 }
 
@@ -1953,14 +2022,18 @@ export async function vaultUpdateFloorWalkVideoStops(
   target.updatedAt = new Date().toISOString();
   vault.floorWalkVideos![target.id] = target;
   await saveVaultState(vault);
+  scheduleAutoCloudSync(slug);
   return target;
 }
 
 export async function vaultGetFloorWalkVideo(
   slug: string,
   level: number,
+  options?: { strictLevel?: boolean },
 ): Promise<{
   videoUrl: string;
+  reverseVideoUrl?: string;
+  reverseDurationSec?: number;
   durationSec: number;
   level: number;
   stops: { nodeId: string; name: string; timeSec: number }[];
@@ -1968,44 +2041,39 @@ export async function vaultGetFloorWalkVideo(
   const vault = await getVaultState();
   const allForVenue = Object.values(vault.floorWalkVideos ?? {}).filter((v) => v.slug === slug);
   const sameLevel = allForVenue.filter((v) => v.level === level);
-  const pool = sameLevel.length > 0 ? sameLevel : allForVenue;
+  const pool =
+    sameLevel.length > 0
+      ? sameLevel
+      : !options?.strictLevel && allForVenue.length === 1
+        ? allForVenue
+        : [];
+
+  const resolveBlobUrl = async (blobKey: string): Promise<string | null> => {
+    let cachedUrl = blobObjectUrlCache.get(blobKey) ?? null;
+    if (!cachedUrl) {
+      const blob = await readStoredBinaryBlob(blobKey, 'video/mp4');
+      if (blob) {
+        cachedUrl = URL.createObjectURL(blob);
+        blobObjectUrlCache.set(blobKey, cachedUrl);
+      }
+    }
+    return cachedUrl;
+  };
 
   if (pool.length > 0) {
     pool.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
     const rec = pool[0];
-    if (rec.cdnUrl) {
+    const primaryUrl = rec.cdnUrl || (await resolveBlobUrl(rec.id));
+    const revUrl =
+      rec.reverseCdnUrl ||
+      (rec.hasReverseBlob ? await resolveBlobUrl(`${rec.id}:rev`) : null) ||
+      undefined;
+
+    if (primaryUrl) {
       return {
-        videoUrl: rec.cdnUrl,
-        durationSec: rec.durationSec,
-        level: rec.level,
-        stops: rec.stops || [],
-      };
-    }
-    let cachedUrl = blobObjectUrlCache.get(rec.id);
-    if (!cachedUrl) {
-      const db = await openVaultDb();
-      if (db && db.objectStoreNames.contains(IDB_BLOB_STORE)) {
-        const stored = await new Promise<{ bytes?: ArrayBuffer; type?: string } | null>((resolve) => {
-          try {
-            const tx = db.transaction(IDB_BLOB_STORE, 'readonly');
-            const req = tx.objectStore(IDB_BLOB_STORE).get(rec.id);
-            req.onsuccess = () =>
-              resolve((req.result as { bytes?: ArrayBuffer; type?: string }) ?? null);
-            req.onerror = () => resolve(null);
-          } catch {
-            resolve(null);
-          }
-        });
-        if (stored?.bytes) {
-          const blob = new Blob([stored.bytes], { type: stored.type || 'video/mp4' });
-          cachedUrl = URL.createObjectURL(blob);
-          blobObjectUrlCache.set(rec.id, cachedUrl);
-        }
-      }
-    }
-    if (cachedUrl) {
-      return {
-        videoUrl: cachedUrl,
+        videoUrl: primaryUrl,
+        reverseVideoUrl: revUrl,
+        reverseDurationSec: rec.reverseDurationSec,
         durationSec: rec.durationSec,
         level: rec.level,
         stops: rec.stops || [],
@@ -2903,6 +2971,8 @@ export async function vaultUploadBlueprint(
   }
   await saveVaultState(vault);
   await syncVaultIntoBundle();
+  const bpSlug = floorId.includes(':') ? floorId.split(':')[0] : '';
+  if (bpSlug) scheduleAutoCloudSync(bpSlug);
   return {
     ok: true,
     blueprint_url: blueprintUrl,
@@ -4626,6 +4696,7 @@ export async function vaultAutoConnectGraph(
 
   await saveVaultState(vault);
   const updated = await syncVaultIntoBundle();
+  scheduleAutoCloudSync(slug);
   const g2 = updated?.graphs?.[slug];
   return {
     ok: true,
@@ -4830,6 +4901,53 @@ export async function buildPortableVenuePackage(
     }
   }
 
+  // Ensure any locally saved floor walkthrough videos & blueprints are uploaded to Supabase Storage CDN
+  let vaultDirty = false;
+  const floorWalkVideos: FloorWalkVideoRecord[] = [];
+  for (const rec of Object.values(vault.floorWalkVideos ?? {})) {
+    if (rec.slug !== slug) continue;
+    let nextCdn = rec.cdnUrl;
+    if (!nextCdn) {
+      const localBlob = await readStoredBinaryBlob(rec.id, 'video/mp4');
+      if (localBlob) {
+        const ext = localBlob.type.includes('webm') ? 'webm' : 'mp4';
+        const uploaded = await uploadMediaToSupabaseCdn(
+          localBlob,
+          `videos/${slug}/${rec.floorId}.${ext}`,
+        );
+        if (uploaded) {
+          nextCdn = uploaded;
+          rec.cdnUrl = uploaded;
+          vaultDirty = true;
+        }
+      }
+    }
+    let nextRevCdn = rec.reverseCdnUrl;
+    if (!nextRevCdn && rec.hasReverseBlob) {
+      const revBlob = await readStoredBinaryBlob(`${rec.id}:rev`, 'video/mp4');
+      if (revBlob) {
+        const ext = revBlob.type.includes('webm') ? 'webm' : 'mp4';
+        const uploadedRev = await uploadMediaToSupabaseCdn(
+          revBlob,
+          `videos/${slug}/${rec.floorId}_reverse.${ext}`,
+        );
+        if (uploadedRev) {
+          nextRevCdn = uploadedRev;
+          rec.reverseCdnUrl = uploadedRev;
+          vaultDirty = true;
+        }
+      }
+    }
+    floorWalkVideos.push({
+      ...rec,
+      cdnUrl: nextCdn,
+      reverseCdnUrl: nextRevCdn,
+    });
+  }
+  if (vaultDirty) {
+    await saveVaultState(vault);
+  }
+
   return {
     version: 1,
     exportedAt: new Date().toISOString(),
@@ -4843,6 +4961,7 @@ export async function buildPortableVenuePackage(
     ),
     blueprints,
     blueprintTransforms,
+    floorWalkVideos,
     exams: getVenueExamRules(slug, graph.nodes),
     hotspots: getVenueHotspots(slug, graph.nodes),
   };
@@ -4861,21 +4980,40 @@ async function ingestCloudPackageIntoVault(parsed: PortableVenuePackage): Promis
   const slug = parsed.slug;
   if (vault.deletedVenueSlugs?.includes(slug)) return;
 
+  let isSignedInAdmin = false;
+  try {
+    isSignedInAdmin = Boolean(
+      typeof window !== 'undefined' && window.localStorage.getItem('navigator_admin_token'),
+    );
+  } catch {
+    isSignedInAdmin = false;
+  }
+
   if (!vault.createdVenues) vault.createdVenues = [];
   const localOwner = getActiveOwnerEmail();
   const existingVenue = vault.createdVenues.find((cv) => cv.summary.slug === slug);
-  if (!existingVenue) {
+  const hasLocalNodeEdits =
+    isSignedInAdmin &&
+    ((vault.addedNodes ?? []).some((n) => n.slug === slug) ||
+      Object.keys(vault.blueprints ?? {}).some((fid) => fid.startsWith(`${slug}:`)));
+
+  if (!existingVenue && !hasLocalNodeEdits) {
     vault.createdVenues.push({
       owner_email: 'cloud@shared.navigator',
       summary: parsed.summary,
       detail: parsed.detail,
       graph: parsed.graph,
     });
-  } else if (existingVenue.owner_email === 'cloud@shared.navigator' && existingVenue.owner_email !== localOwner) {
+  } else if (
+    existingVenue &&
+    !hasLocalNodeEdits &&
+    (existingVenue.owner_email === 'cloud@shared.navigator' || existingVenue.owner_email !== localOwner)
+  ) {
     existingVenue.summary = parsed.summary;
     existingVenue.detail = parsed.detail;
     existingVenue.graph = parsed.graph;
   }
+
   if (Array.isArray(parsed.photos) && parsed.photos.length > 0) {
     const existingIds = new Set(vault.addedPhotos.map((p) => p.id));
     for (const ph of parsed.photos) {
@@ -4883,13 +5021,33 @@ async function ingestCloudPackageIntoVault(parsed: PortableVenuePackage): Promis
     }
   }
   if (parsed.blueprints) {
-    vault.blueprints = { ...parsed.blueprints, ...(vault.blueprints ?? {}) };
+    vault.blueprints = !hasLocalNodeEdits
+      ? { ...(vault.blueprints ?? {}), ...parsed.blueprints }
+      : { ...parsed.blueprints, ...(vault.blueprints ?? {}) };
   }
   if (parsed.blueprintTransforms) {
-    vault.blueprintTransforms = {
-      ...parsed.blueprintTransforms,
-      ...(vault.blueprintTransforms ?? {}),
-    };
+    vault.blueprintTransforms = !hasLocalNodeEdits
+      ? { ...(vault.blueprintTransforms ?? {}), ...parsed.blueprintTransforms }
+      : { ...parsed.blueprintTransforms, ...(vault.blueprintTransforms ?? {}) };
+  }
+  if (Array.isArray(parsed.floorWalkVideos) && parsed.floorWalkVideos.length > 0) {
+    if (!vault.floorWalkVideos) vault.floorWalkVideos = {};
+    for (const vid of parsed.floorWalkVideos) {
+      if (!vid?.id) continue;
+      const cur = vault.floorWalkVideos[vid.id];
+      if (
+        !cur ||
+        (!cur.cdnUrl && vid.cdnUrl) ||
+        (vid.updatedAt && (!cur.updatedAt || vid.updatedAt > cur.updatedAt))
+      ) {
+        vault.floorWalkVideos[vid.id] = {
+          ...cur,
+          ...vid,
+          cdnUrl: vid.cdnUrl || cur?.cdnUrl,
+          reverseCdnUrl: vid.reverseCdnUrl || cur?.reverseCdnUrl,
+        };
+      }
+    }
   }
   if (Array.isArray(parsed.exams) && parsed.exams.length > 0) {
     saveVenueExamRules(slug, parsed.exams);
@@ -4900,17 +5058,19 @@ async function ingestCloudPackageIntoVault(parsed: PortableVenuePackage): Promis
   await saveVaultState(vault);
 }
 
+const lastCloudVenueFetchAt = new Map<string, number>();
+
 export async function hydrateCloudVenueIfMissing(slug: string): Promise<BundledOfflineSnapshot | null> {
-  let bundle = await syncVaultIntoBundle();
-  if (bundle?.details?.[slug] && bundle?.graphs?.[slug]) {
-    return bundle;
+  const now = Date.now();
+  const lastAt = lastCloudVenueFetchAt.get(slug) ?? 0;
+  if (now - lastAt > 10_000) {
+    lastCloudVenueFetchAt.set(slug, now);
+    const remote = await pullVenueFromCloud(slug);
+    if (remote) {
+      await ingestCloudPackageIntoVault(remote);
+    }
   }
-  const remote = await pullVenueFromCloud(slug);
-  if (remote) {
-    await ingestCloudPackageIntoVault(remote);
-    bundle = await syncVaultIntoBundle();
-  }
-  return bundle;
+  return syncVaultIntoBundle();
 }
 
 let lastCloudListFetch = 0;

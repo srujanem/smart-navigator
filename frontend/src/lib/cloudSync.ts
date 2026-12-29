@@ -278,6 +278,11 @@ export async function supabaseSignUp(payload: {
     saveSupabaseSession(sess);
     return { session: sess, needsEmailConfirm: false };
   }
+  // Auto-confirmed in Postgres trigger: sign in immediately to obtain verified JWT session
+  const autoLogin = await supabaseSignIn(payload.email, payload.password);
+  if (autoLogin.session) {
+    return { session: autoLogin.session, needsEmailConfirm: false };
+  }
   return { session: null, needsEmailConfirm: true };
 }
 

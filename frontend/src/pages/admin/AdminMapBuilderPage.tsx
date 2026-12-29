@@ -69,6 +69,7 @@ import {
   removeFloorBlueprint,
   replaceAdminPhotoFile,
   rotateAdminPhoto90,
+  syncVenueToCloudNow,
   updateAdminBuilding,
   updateAdminEdge,
   updateAdminEdgeDistance,
@@ -411,6 +412,15 @@ export const AdminMapBuilderPage: React.FC = () => {
   useEffect(() => {
     void loadMapBundle();
   }, [loadMapBundle]);
+
+  // Automatically sync any local floor videos, blueprints & rooms to Cloud CDN when opening Map Setup
+  useEffect(() => {
+    if (!selectedSlug) return;
+    const timer = window.setTimeout(() => {
+      void syncVenueToCloudNow(selectedSlug).catch(() => {});
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [selectedSlug]);
 
   // Honor deep-link `?node=<id>` from Dataset Studio Room Cards!
   useEffect(() => {
@@ -2730,6 +2740,30 @@ export const AdminMapBuilderPage: React.FC = () => {
               <span>Undo</span>
             </button>
           )}
+
+          <button
+            type="button"
+            disabled={busyAction}
+            onClick={() => {
+              if (!selectedSlug) return;
+              setBusyAction(true);
+              void syncVenueToCloudNow(selectedSlug)
+                .then((res) => {
+                  showToast(
+                    res.synced
+                      ? 'Synced map, photos & hallway videos to Cloud — live on all phones!'
+                      : 'Saved locally (sign in with your email account to sync to Cloud).',
+                  );
+                })
+                .catch(() => showToast('Saved locally on this device.'))
+                .finally(() => setBusyAction(false));
+            }}
+            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-cyan-600 px-3 py-2 text-xs font-extrabold text-white shadow-sm hover:bg-cyan-500 disabled:opacity-50 transition"
+            title="Upload your latest map, blueprints, room photos, and hallway videos so every phone gets them immediately"
+          >
+            <Globe className="h-3.5 w-3.5 shrink-0" />
+            <span>Sync to All Phones</span>
+          </button>
 
           <button
             type="button"

@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  ArrowRight,
+  ArrowUpDown,
   Camera,
   ChevronDown,
   ChevronUp,
   Clock,
   Film,
+  Layers,
   Minus,
   Pause,
   Play,
@@ -27,6 +30,8 @@ import {
 
 export interface FloorWalkVideoData {
   videoUrl: string;
+  reverseVideoUrl?: string;
+  reverseDurationSec?: number;
   durationSec: number;
   level: number;
   stops: { nodeId: string; name: string; timeSec: number }[];
@@ -39,17 +44,43 @@ export interface GoogleSplitStreetViewProps {
   activePath: string[];
   activeStepIdx: number;
   floorWalkVideo: FloorWalkVideoData | null;
+  floorVideosByLevel?: Record<number, FloorWalkVideoData>;
   dark?: boolean;
   onSelectStep: (step: Step, idx: number) => void;
   onBackToFullMap: () => void;
   onSpeakStep?: (step: Step) => void;
   onShareRoute?: () => void;
-  onUploadWalkVideo?: (file: File, durationSec: number) => Promise<void>;
+  onUploadWalkVideo?: (
+    file: File,
+    durationSec: number,
+    options?: { isReverse?: boolean; level?: number },
+  ) => Promise<void>;
   onRecheckLocation?: () => void;
   onSaveVideoStops?: (
     stops: { nodeId: string; name: string; timeSec: number }[],
+    level?: number,
   ) => Promise<void>;
   canTagTimestamps?: boolean;
+}
+
+interface FloorSegment {
+  segIdx: number;
+  level: number;
+  fromNodeId: string;
+  toNodeId: string;
+  firstStepIdx: number;
+  lastStepIdx: number;
+  nextLevel: number | null;
+  nextTransitionKind: 'lift' | 'stairs' | null;
+}
+
+interface FloatingRoomOverlay {
+  nodeId: string;
+  name: string;
+  side: 'left' | 'right';
+  segProgress: number;
+  isDestination: boolean;
+  delta: number; // segProgress - currentProgress
 }
 
 function fmtSec(sec: number): string {
@@ -60,17 +91,18 @@ function fmtSec(sec: number): string {
 }
 
 /**
- * Full-Screen Google Maps Street View Motion Player:
- * - Plays ONLY the exact part of the corridor video between Start and Destination.
- * - Automatically blurs people and faces live on canvas for privacy.
- * - Shows a clear Left / Right door banner as you reach your destination.
- * - Includes a 1-tap "I'm Lost" button and an optional admin "Tag Times" tool.
+ * Full-Screen Google Maps Live-View Motion Player:
+ * 1. Cloud-streamed MP4/WebM support with live person/face privacy blur + CORS fallback.
+ * 2. 3D glowing hallway floor walking line, turn arrows, and floating Left/Right room door pins.
+ * 3. Two-way walking (smooth reverse stepping + optional Return Video + auto-flipped Left/Right door sides).
+ * 4. Multi-floor video handoff (Ground Floor -> Stairs/Lift -> 2nd/3rd Floor video).
  */
 export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
   graph,
   route,
   activeStepIdx,
   floorWalkVideo,
+  floorVideosByLevel,
   onSelectStep,
   onBackToFullMap,
   onSpeakStep,
@@ -83,8 +115,10 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
   const videoRef = useRef<HTMLVideoElement>(null);
   const blurCanvasRef = useRef<HTMLCanvasElement>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
+  const reverseUploadInputRef = useRef<HTMLInputElement>(null);
   const stepStopTargetRef = useRef<number | null>(null);
   const rafAnimRef = useRef<number | null>(null);
+  const lastSeekWallMsRef = useRef<number>(0);
 
   // Privacy blur detection refs (hold last boxes briefly to avoid flicker)
   const detectedBoxesRef = useRef<{ boxes: BlurBox[]; updatedAt: number }>({
@@ -95,12 +129,13 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
   const lastDetectAtRef = useRef(0);
 
   const [zoom, setZoom] = useState(1);
-  const [videoDuration, setVideoDuration] = useState<number>(floorWalkVideo?.durationSec ?? 0);
+  const [videoDuration, setVideoDuration] = useState<number>(0);
   const [isAutoWalking, setIsAutoWalking] = useState(false);
   const [isStepping, setIsStepping] = useState(false);
   const [warping, setWarping] = useState(false);
   const [uploadingVideo, setUploadingVideo] = useState(false);
   const [progress, setProgress] = useState<number>(0);
+  const [corsCanvasBlocked, setCorsCanvasBlocked] = useState(false);
 
   // Admin "Tag Times" state (unlocks full-video scrubbing while open)
   const [tagPanelOpen, setTagPanelOpen] = useState(false);
@@ -108,7 +143,6 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
   const [tagTimeSec, setTagTimeSec] = useState<number>(0);
   const [savingStop, setSavingStop] = useState(false);
 
-  // Keep live zoom/warp readable inside the canvas render loop without restarting it
   const zoomRef = useRef(1);
   const warpingRef = useRef(false);
   useEffect(() => {
@@ -124,10 +158,114 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
     return m;
   }, [graph.nodes]);
 
+  // =========================================================================
+  // UPGRADE 4: SPLIT MULTI-FLOOR ROUTE INTO CONTIGUOUS FLOOR SEGMENTS
+  // =========================================================================
+  const floorSegments = useMemo<FloorSegment[]>(() => {
+    if (!route.steps || route.steps.length === 0) {
+      const originLvl = nodeMap.get(route.from_node)?.level ?? route.levels[0] ?? 0;
+      return [
+        {
+          segIdx: 0,
+          level: originLvl,
+          fromNodeId: route.from_node,
+          toNodeId: route.to_node,
+          firstStepIdx: 0,
+          lastStepIdx: 0,
+          nextLevel: null,
+          nextTransitionKind: null,
+        },
+      ];
+    }
+
+    const raw: {
+      level: number;
+      firstStepIdx: number;
+      lastStepIdx: number;
+      fromNodeId: string;
+      toNodeId: string;
+    }[] = [];
+
+    route.steps.forEach((st, idx) => {
+      const prev = raw[raw.length - 1];
+      if (!prev || prev.level !== st.level) {
+        raw.push({
+          level: st.level,
+          firstStepIdx: idx,
+          lastStepIdx: idx,
+          fromNodeId: st.node_id,
+          toNodeId: st.node_id,
+        });
+      } else {
+        prev.lastStepIdx = idx;
+        prev.toNodeId = st.node_id;
+      }
+    });
+
+    return raw.map((seg, i) => {
+      const nxt = raw[i + 1] ?? null;
+      let kind: 'lift' | 'stairs' | null = null;
+      if (nxt) {
+        const bridgeStep = route.steps[nxt.firstStepIdx] ?? route.steps[seg.lastStepIdx];
+        const endNode = nodeMap.get(seg.toNodeId);
+        if (
+          bridgeStep?.icon === 'lift' ||
+          endNode?.kind.toLowerCase().includes('lift')
+        ) {
+          kind = 'lift';
+        } else {
+          kind = 'stairs';
+        }
+      }
+      return {
+        segIdx: i,
+        level: seg.level,
+        fromNodeId: seg.fromNodeId,
+        toNodeId: seg.toNodeId,
+        firstStepIdx: seg.firstStepIdx,
+        lastStepIdx: seg.lastStepIdx,
+        nextLevel: nxt ? nxt.level : null,
+        nextTransitionKind: kind,
+      };
+    });
+  }, [route.steps, route.from_node, route.to_node, route.levels, nodeMap]);
+
+  const activeSeg = useMemo<FloorSegment>(() => {
+    const found = floorSegments.find(
+      (s) => activeStepIdx >= s.firstStepIdx && activeStepIdx <= s.lastStepIdx,
+    );
+    return found ?? floorSegments[0];
+  }, [floorSegments, activeStepIdx]);
+
   const activeStep = route.steps[activeStepIdx] ?? route.steps[0] ?? null;
-  const originNode = nodeMap.get(route.from_node);
-  const destNode = nodeMap.get(route.to_node);
-  const currentLevel = activeStep?.level ?? route.levels[0] ?? 0;
+  const currentLevel = activeSeg.level;
+  const segOriginNode = nodeMap.get(activeSeg.fromNodeId);
+  const segDestNode = nodeMap.get(activeSeg.toNodeId);
+
+  // Pick the video belonging to the active floor segment
+  const activeFloorVideo = useMemo<FloorWalkVideoData | null>(() => {
+    if (floorVideosByLevel && floorVideosByLevel[currentLevel]) {
+      return floorVideosByLevel[currentLevel];
+    }
+    if (
+      floorWalkVideo &&
+      (floorWalkVideo.level === currentLevel || floorSegments.length === 1)
+    ) {
+      return floorWalkVideo;
+    }
+    return null;
+  }, [floorVideosByLevel, currentLevel, floorWalkVideo, floorSegments.length]);
+
+  // Check if a later floor segment DOES have a video when current floor doesn't
+  const nextFloorWithVideo = useMemo<FloorSegment | null>(() => {
+    if (activeFloorVideo || floorSegments.length <= 1 || !floorVideosByLevel) return null;
+    for (let i = activeSeg.segIdx + 1; i < floorSegments.length; i++) {
+      if (floorVideosByLevel[floorSegments[i].level]) {
+        return floorSegments[i];
+      }
+    }
+    return null;
+  }, [activeFloorVideo, floorSegments, activeSeg.segIdx, floorVideosByLevel]);
 
   const floorPlaces = useMemo(
     () =>
@@ -139,38 +277,33 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
   );
 
   // =========================================================================
-  // STRICT LOCATION-ONLY VIDEO CLIPPING (No extra rooms before or after!)
+  // UPGRADES 1 & 3: STRICT SEGMENT CLIPPING + TWO-WAY (FORWARD & REVERSE)
   // =========================================================================
-  const videoRange = useMemo(() => {
-    if (!floorWalkVideo) return null;
-    const dur = Math.max(0.6, videoDuration || floorWalkVideo.durationSec || 1);
-    const sortedStops = [...floorWalkVideo.stops]
-      .filter((s) => s.nodeId && Number.isFinite(s.timeSec))
-      .sort((a, b) => a.timeSec - b.timeSec);
+  const estimatePrimaryTimeForNode = useCallback(
+    (nodeId: string, baseDur: number): number | null => {
+      if (!activeFloorVideo) return null;
+      const dur = Math.max(0.6, baseDur);
+      const sortedStops = [...activeFloorVideo.stops]
+        .filter((s) => s.nodeId && Number.isFinite(s.timeSec))
+        .sort((a, b) => a.timeSec - b.timeSec);
 
-    const floorPlacesAll = graph.nodes.filter(
-      (n) => n.is_place && n.level === (originNode?.level ?? currentLevel),
-    );
-    const axisIsX = (() => {
-      if (floorPlacesAll.length < 2) return true;
-      const xs = floorPlacesAll.map((n) => n.x);
-      const ys = floorPlacesAll.map((n) => n.y);
-      return Math.max(...xs) - Math.min(...xs) >= Math.max(...ys) - Math.min(...ys);
-    })();
-
-    const estimateRoomTimeSec = (nodeId: string): number | null => {
       const exact = sortedStops.find((s) => s.nodeId === nodeId);
       if (exact) return Math.max(0, Math.min(dur, exact.timeSec));
 
       const target = nodeMap.get(nodeId);
       if (!target) return null;
 
-      // Interpolate between blueprint positions of tagged video stops
       const anchored = sortedStops
         .map((s) => ({ stop: s, node: nodeMap.get(s.nodeId) }))
-        .filter((x): x is { stop: { nodeId: string; name: string; timeSec: number }; node: GNode } =>
-          Boolean(x.node),
+        .filter(
+          (
+            x,
+          ): x is {
+            stop: { nodeId: string; name: string; timeSec: number };
+            node: GNode;
+          } => Boolean(x.node && x.node.level === currentLevel),
         );
+
       if (anchored.length >= 2) {
         let bestTime = anchored[0].stop.timeSec;
         let bestDist = Infinity;
@@ -184,7 +317,10 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
             lenSq > 0.01
               ? Math.max(
                   0,
-                  Math.min(1, ((target.x - a.node.x) * dx + (target.y - a.node.y) * dy) / lenSq),
+                  Math.min(
+                    1,
+                    ((target.x - a.node.x) * dx + (target.y - a.node.y) * dy) / lenSq,
+                  ),
                 )
               : 0;
           const px = a.node.x + dx * t;
@@ -198,100 +334,302 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
         return Math.max(0, Math.min(dur, bestTime));
       }
 
-      // Dominant hallway-axis proportion fallback across all rooms on this floor
-      if (floorPlacesAll.length >= 2) {
-        const coords = floorPlacesAll.map((n) => (axisIsX ? n.x : n.y));
+      const floorAll = graph.nodes.filter(
+        (n) => (n.is_place || n.kind === 'stairs' || n.kind === 'lift') && n.level === currentLevel,
+      );
+      if (floorAll.length >= 2) {
+        const xs = floorAll.map((n) => n.x);
+        const ys = floorAll.map((n) => n.y);
+        const axisIsX = Math.max(...xs) - Math.min(...xs) >= Math.max(...ys) - Math.min(...ys);
+        const coords = floorAll.map((n) => (axisIsX ? n.x : n.y));
         const minC = Math.min(...coords);
         const maxC = Math.max(...coords);
         const span = maxC - minC;
         if (span > 0.1) {
-          const frac = Math.max(0, Math.min(1, ((axisIsX ? target.x : target.y) - minC) / span));
+          const frac = Math.max(
+            0,
+            Math.min(1, ((axisIsX ? target.x : target.y) - minC) / span),
+          );
           return frac * dur;
         }
       }
       return null;
-    };
+    },
+    [activeFloorVideo, nodeMap, currentLevel, graph.nodes],
+  );
 
-    const estStart = estimateRoomTimeSec(route.from_node);
-    const estEnd = estimateRoomTimeSec(route.to_node);
-    let startSec = estStart !== null ? estStart : 0;
-    let endSec = estEnd !== null ? estEnd : dur;
+  const videoPlan = useMemo(() => {
+    if (!activeFloorVideo) return null;
+    const baseDur = Math.max(0.6, activeFloorVideo.durationSec || videoDuration || 1);
+    const estStart = estimatePrimaryTimeForNode(activeSeg.fromNodeId, baseDur);
+    const estEnd = estimatePrimaryTimeForNode(activeSeg.toNodeId, baseDur);
 
-    if (Math.abs(endSec - startSec) < 0.6) {
-      const center = (startSec + endSec) * 0.5;
-      startSec = Math.max(0, center - 1.5);
-      endSec = Math.min(dur, center + 1.5);
-      if (endSec - startSec < 0.6) {
-        startSec = 0;
-        endSec = dur;
+    let pStart = estStart !== null ? estStart : 0;
+    let pEnd = estEnd !== null ? estEnd : baseDur;
+
+    if (Math.abs(pEnd - pStart) < 0.6) {
+      const center = (pStart + pEnd) * 0.5;
+      pStart = Math.max(0, center - 1.5);
+      pEnd = Math.min(baseDur, center + 1.5);
+      if (pEnd - pStart < 0.6) {
+        pStart = 0;
+        pEnd = baseDur;
       }
     }
 
-    const minSec = Math.max(0, Math.min(startSec, endSec));
-    const maxSec = Math.min(dur, Math.max(startSec, endSec));
+    const walkingOpposite = pStart > pEnd;
+
+    // If walking opposite direction AND admin uploaded a dedicated Return Video, play Return Video forward!
+    if (walkingOpposite && activeFloorVideo.reverseVideoUrl && !tagPanelOpen) {
+      const revDur = Math.max(
+        0.6,
+        videoDuration || activeFloorVideo.reverseDurationSec || baseDur,
+      );
+      const startFrac = Math.max(0, Math.min(1, 1 - pStart / baseDur));
+      const endFrac = Math.max(0, Math.min(1, 1 - pEnd / baseDur));
+      const rStart = startFrac * revDur;
+      const rEnd = Math.max(rStart + 0.6, Math.min(revDur, endFrac * revDur));
+      return {
+        srcUrl: activeFloorVideo.reverseVideoUrl,
+        usingReturnVideo: true,
+        walkingOpposite: true,
+        isReversePlayback: false,
+        dur: revDur,
+        startSec: rStart,
+        endSec: rEnd,
+        minSec: Math.min(rStart, rEnd),
+        maxSec: Math.max(rStart, rEnd),
+        spanSec: Math.max(0.6, Math.abs(rEnd - rStart)),
+        primaryStartSec: pStart,
+        primaryEndSec: pEnd,
+        primaryBaseDur: baseDur,
+      };
+    }
+
+    const liveDur = Math.max(0.6, videoDuration || baseDur);
+    const scale = liveDur / baseDur;
+    const startSec = Math.max(0, Math.min(liveDur, pStart * scale));
+    const endSec = Math.max(0, Math.min(liveDur, pEnd * scale));
+    const minSec = Math.min(startSec, endSec);
+    const maxSec = Math.max(startSec, endSec);
+
     return {
-      dur,
+      srcUrl: activeFloorVideo.videoUrl,
+      usingReturnVideo: false,
+      walkingOpposite,
+      isReversePlayback: startSec > endSec,
+      dur: liveDur,
       startSec,
       endSec,
       minSec,
       maxSec,
-      isReverse: startSec > endSec,
       spanSec: Math.max(0.6, maxSec - minSec),
+      primaryStartSec: pStart,
+      primaryEndSec: pEnd,
+      primaryBaseDur: baseDur,
     };
-  }, [floorWalkVideo, videoDuration, graph.nodes, nodeMap, route.from_node, route.to_node, originNode?.level, currentLevel]);
+  }, [
+    activeFloorVideo,
+    videoDuration,
+    estimatePrimaryTimeForNode,
+    activeSeg.fromNodeId,
+    activeSeg.toNodeId,
+    tagPanelOpen,
+  ]);
 
-  // Left / Right door indicator near the destination
-  const destDoorSide = useMemo<'left' | 'right' | null>(() => {
-    const lastStep = route.steps[route.steps.length - 1];
-    if (lastStep?.door_side === 'left' || lastStep?.door_side === 'right') {
-      return lastStep.door_side;
-    }
-    const path = route.path;
-    if (path && path.length >= 3) {
-      const a = nodeMap.get(path[path.length - 3]);
-      const b = nodeMap.get(path[path.length - 2]);
-      const c = nodeMap.get(path[path.length - 1]);
-      if (a && b && c) {
-        // Screen-space Y increases downward, so positive cross product means turning right
-        const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
-        if (Math.abs(cross) > 0.25) return cross > 0 ? 'right' : 'left';
+  // =========================================================================
+  // DIRECTION-AWARE LEFT / RIGHT DOOR SIDE & FLOATING ROOM TAGS (UPGRADES 2 & 3)
+  // =========================================================================
+  const floorCorridorCenter = useMemo(() => {
+    const floorNodes = graph.nodes.filter((n) => n.level === currentLevel);
+    const corridors = floorNodes.filter((n) => !n.is_place || n.kind === 'corridor');
+    const pool = corridors.length >= 2 ? corridors : floorNodes;
+    if (pool.length === 0) return { cx: 0, cy: 0 };
+    const cx = pool.reduce((s, n) => s + n.x, 0) / pool.length;
+    const cy = pool.reduce((s, n) => s + n.y, 0) / pool.length;
+    return { cx, cy };
+  }, [graph.nodes, currentLevel]);
+
+  // Computes true Left/Right side of any room relative to the visitor's actual walking vector!
+  const computeSideRelativeToWalk = useCallback(
+    (room: GNode): 'left' | 'right' | null => {
+      if (!segOriginNode || !segDestNode) return null;
+      let dx = segDestNode.x - segOriginNode.x;
+      let dy = segDestNode.y - segOriginNode.y;
+
+      // If start & end are directly across the same hallway spot, fall back to last route edge vector
+      if (Math.hypot(dx, dy) < 1.2) {
+        const segSteps = route.steps.slice(activeSeg.firstStepIdx, activeSeg.lastStepIdx + 1);
+        if (segSteps.length >= 2) {
+          const a = nodeMap.get(segSteps[0].node_id);
+          const b = nodeMap.get(segSteps[segSteps.length - 1].node_id);
+          if (a && b) {
+            dx = b.x - a.x;
+            dy = b.y - a.y;
+          }
+        }
       }
+      if (Math.hypot(dx, dy) < 0.4) return null;
+
+      // Project along dominant hallway axis so cross-corridor room offset doesn't skew the hallway heading
+      const dominantX = Math.abs(dx) >= Math.abs(dy);
+      const hDx = dominantX ? Math.sign(dx) : 0;
+      const hDy = dominantX ? 0 : Math.sign(dy);
+
+      const rx = room.x - floorCorridorCenter.cx;
+      const ry = room.y - floorCorridorCenter.cy;
+      // In screen coordinates (+X right, +Y down), positive cross = RIGHT hand, negative = LEFT hand
+      const cross = hDx * ry - hDy * rx;
+      if (Math.abs(cross) < 0.35) return null;
+      return cross > 0 ? 'right' : 'left';
+    },
+    [
+      segOriginNode,
+      segDestNode,
+      route.steps,
+      activeSeg.firstStepIdx,
+      activeSeg.lastStepIdx,
+      nodeMap,
+      floorCorridorCenter.cx,
+      floorCorridorCenter.cy,
+    ],
+  );
+
+  const destDoorSide = useMemo<'left' | 'right' | null>(() => {
+    if (segDestNode && segDestNode.is_place) {
+      const vecSide = computeSideRelativeToWalk(segDestNode);
+      if (vecSide) return vecSide;
+    }
+    const segLastStep = route.steps[activeSeg.lastStepIdx];
+    if (segLastStep?.door_side === 'left' || segLastStep?.door_side === 'right') {
+      return segLastStep.door_side;
     }
     return null;
-  }, [route.steps, route.path, nodeMap]);
+  }, [segDestNode, computeSideRelativeToWalk, route.steps, activeSeg.lastStepIdx]);
+
+  // Build floating AR room tags along the current hallway segment
+  const floatingRoomOverlays = useMemo<FloatingRoomOverlay[]>(() => {
+    if (tagPanelOpen || floorPlaces.length === 0) return [];
+    const results: FloatingRoomOverlay[] = [];
+
+    for (const rm of floorPlaces) {
+      if (rm.id === activeSeg.fromNodeId && progress > 0.14) continue;
+      const side = computeSideRelativeToWalk(rm);
+      if (!side) continue;
+
+      let segP: number | null = null;
+      if (videoPlan) {
+        const rmTime = estimatePrimaryTimeForNode(rm.id, videoPlan.primaryBaseDur);
+        const denom = videoPlan.primaryEndSec - videoPlan.primaryStartSec;
+        if (rmTime !== null && Math.abs(denom) > 0.25) {
+          const rawP = (rmTime - videoPlan.primaryStartSec) / denom;
+          if (rawP >= -0.06 && rawP <= 1.08) {
+            segP = Math.max(0, Math.min(1, rawP));
+          }
+        }
+      } else if (segOriginNode && segDestNode) {
+        const dx = segDestNode.x - segOriginNode.x;
+        const dy = segDestNode.y - segOriginNode.y;
+        const lenSq = dx * dx + dy * dy;
+        if (lenSq > 1) {
+          const rawP = ((rm.x - segOriginNode.x) * dx + (rm.y - segOriginNode.y) * dy) / lenSq;
+          if (rawP >= -0.05 && rawP <= 1.06) {
+            segP = Math.max(0, Math.min(1, rawP));
+          }
+        }
+      }
+
+      if (segP === null) continue;
+      const delta = segP - progress;
+      const isDest = rm.id === activeSeg.toNodeId;
+      // Show nearby doors ahead/beside the walker (and always show destination once within 30%)
+      if ((delta >= -0.08 && delta <= 0.26) || (isDest && progress >= 0.7)) {
+        results.push({
+          nodeId: rm.id,
+          name: rm.name,
+          side,
+          segProgress: segP,
+          isDestination: isDest,
+          delta,
+        });
+      }
+    }
+
+    // Sort closest to walker first; keep at most 1 left + 1 right so video never gets cluttered
+    results.sort((a, b) => {
+      if (a.isDestination !== b.isDestination) return a.isDestination ? -1 : 1;
+      return Math.abs(a.delta) - Math.abs(b.delta);
+    });
+
+    const picked: FloatingRoomOverlay[] = [];
+    let hasLeft = false;
+    let hasRight = false;
+    for (const item of results) {
+      if (item.side === 'left' && !hasLeft) {
+        hasLeft = true;
+        picked.push(item);
+      } else if (item.side === 'right' && !hasRight) {
+        hasRight = true;
+        picked.push(item);
+      }
+      if (hasLeft && hasRight) break;
+    }
+    return picked;
+  }, [
+    tagPanelOpen,
+    floorPlaces,
+    activeSeg.fromNodeId,
+    activeSeg.toNodeId,
+    progress,
+    computeSideRelativeToWalk,
+    videoPlan,
+    estimatePrimaryTimeForNode,
+    segOriginNode,
+    segDestNode,
+  ]);
+
+  // Determine 3D floor path turn direction ('straight' | 'left' | 'right')
+  const floorPathDirection = useMemo<'straight' | 'left' | 'right'>(() => {
+    if (progress >= 0.74 && destDoorSide) {
+      return destDoorSide;
+    }
+    if (activeStep?.icon === 'left') return 'left';
+    if (activeStep?.icon === 'right') return 'right';
+    return 'straight';
+  }, [progress, destDoorSide, activeStep?.icon]);
 
   const progressToVideoTime = useCallback(
     (p: number) => {
-      if (!videoRange) return 0;
+      if (!videoPlan) return 0;
       const clamped = Math.max(0, Math.min(1, p));
-      const raw = videoRange.startSec + (videoRange.endSec - videoRange.startSec) * clamped;
-      return Math.max(videoRange.minSec, Math.min(videoRange.maxSec, raw));
+      const raw = videoPlan.startSec + (videoPlan.endSec - videoPlan.startSec) * clamped;
+      return Math.max(videoPlan.minSec, Math.min(videoPlan.maxSec, raw));
     },
-    [videoRange],
+    [videoPlan],
   );
 
   const videoTimeToProgress = useCallback(
     (t: number) => {
-      if (!videoRange) return 0;
-      const denom = videoRange.endSec - videoRange.startSec;
+      if (!videoPlan) return 0;
+      const denom = videoPlan.endSec - videoPlan.startSec;
       if (Math.abs(denom) < 0.01) return 0;
-      return Math.max(0, Math.min(1, (t - videoRange.startSec) / denom));
+      return Math.max(0, Math.min(1, (t - videoPlan.startSec) / denom));
     },
-    [videoRange],
+    [videoPlan],
   );
 
   const syncStepFromProgress = useCallback(
     (p: number) => {
-      if (route.steps.length <= 1) return;
-      const idx = Math.max(
-        0,
-        Math.min(route.steps.length - 1, Math.round(p * (route.steps.length - 1))),
-      );
+      const spanSteps = activeSeg.lastStepIdx - activeSeg.firstStepIdx;
+      if (spanSteps <= 0) return;
+      const idx =
+        activeSeg.firstStepIdx +
+        Math.max(0, Math.min(spanSteps, Math.round(p * spanSteps)));
       if (idx !== activeStepIdx && route.steps[idx]) {
         onSelectStep(route.steps[idx], idx);
       }
     },
-    [route.steps, activeStepIdx, onSelectStep],
+    [activeSeg.firstStepIdx, activeSeg.lastStepIdx, activeStepIdx, route.steps, onSelectStep],
   );
 
   const stopAllMotion = useCallback(() => {
@@ -307,22 +645,43 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
     setIsStepping(false);
   }, []);
 
-  // Initialize video metadata & strictly clamp to route start
+  const jumpToFloorSegment = useCallback(
+    (targetSeg: FloorSegment, autoPlayAfter = false) => {
+      stopAllMotion();
+      setProgress(0);
+      setVideoDuration(0);
+      const st = route.steps[targetSeg.firstStepIdx];
+      if (st) {
+        onSelectStep(st, targetSeg.firstStepIdx);
+      }
+      if (autoPlayAfter) {
+        window.setTimeout(() => setIsAutoWalking(true), 260);
+      }
+    },
+    [stopAllMotion, route.steps, onSelectStep],
+  );
+
+  // Reset CORS canvas state when video source changes
+  useEffect(() => {
+    setCorsCanvasBlocked(false);
+    setVideoDuration(0);
+  }, [videoPlan?.srcUrl]);
+
+  // Initialize video metadata & clamp to current floor segment start
   useEffect(() => {
     const v = videoRef.current;
-    if (!v || !floorWalkVideo) return;
+    if (!v || !videoPlan) return;
     const onLoaded = () => {
       if (Number.isFinite(v.duration) && v.duration > 0.3) {
         setVideoDuration(v.duration);
       }
-      const startT = videoRange ? videoRange.startSec : 0;
       try {
-        v.currentTime = startT;
+        v.currentTime = videoPlan.startSec;
       } catch {
         // Ignore early seek
       }
       setProgress(0);
-      setTagTimeSec(startT);
+      setTagTimeSec(videoPlan.startSec);
     };
     if (v.readyState >= 1) {
       onLoaded();
@@ -330,11 +689,11 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
       v.addEventListener('loadedmetadata', onLoaded, { once: true });
     }
     return () => v.removeEventListener('loadedmetadata', onLoaded);
-  }, [floorWalkVideo?.videoUrl, route.from_node, route.to_node]);
+  }, [videoPlan?.srcUrl, activeSeg.fromNodeId, activeSeg.toNodeId, activeSeg.level]);
 
-  // Live privacy-blur canvas rendering loop + non-overlapping person detection every 160ms
+  // Live privacy-blur canvas rendering loop + graceful CORS fallback
   useEffect(() => {
-    if (!floorWalkVideo) return;
+    if (!videoPlan || corsCanvasBlocked) return;
     let raf = 0;
     let cancelled = false;
 
@@ -343,8 +702,7 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
       const v = videoRef.current;
       const canvas = blurCanvasRef.current;
       if (v && canvas && v.readyState >= 2) {
-        // Trigger non-overlapping detection at most every 160ms
-        if (!detectingRef.current && now - lastDetectAtRef.current >= 160) {
+        if (!detectingRef.current && now - lastDetectAtRef.current >= 170) {
           detectingRef.current = true;
           lastDetectAtRef.current = now;
           void detectPersonBlurRegions(v, now)
@@ -356,6 +714,7 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
                 detectedBoxesRef.current = { boxes: [], updatedAt: performance.now() };
               }
             })
+            .catch(() => {})
             .finally(() => {
               detectingRef.current = false;
             });
@@ -364,7 +723,12 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
         const holdValid = performance.now() - detectedBoxesRef.current.updatedAt <= 450;
         const activeBoxes = holdValid ? detectedBoxesRef.current.boxes : [];
         const effZoom = warpingRef.current ? zoomRef.current * 1.06 : zoomRef.current;
-        renderPrivacyBlurredVideoFrame(v, canvas, activeBoxes, effZoom);
+        try {
+          renderPrivacyBlurredVideoFrame(v, canvas, activeBoxes, effZoom);
+        } catch {
+          setCorsCanvasBlocked(true);
+          return;
+        }
       }
       raf = requestAnimationFrame(renderLoop);
     };
@@ -374,18 +738,18 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
       cancelled = true;
       cancelAnimationFrame(raf);
     };
-  }, [floorWalkVideo]);
+  }, [videoPlan?.srcUrl, corsCanvasBlocked]);
 
-  // Monitor forward <video> playback and strictly clamp to [minSec, maxSec]
+  // Monitor forward <video> playback and clamp strictly to [minSec, maxSec]
   useEffect(() => {
     const v = videoRef.current;
-    if (!v || !videoRange) return;
+    if (!v || !videoPlan) return;
     let raf = 0;
     const monitor = () => {
       if (!v.paused && !v.ended && !tagPanelOpen) {
         const cur = v.currentTime;
-        if (cur < videoRange.minSec - 0.15) {
-          v.currentTime = videoRange.minSec;
+        if (cur < videoPlan.minSec - 0.15) {
+          v.currentTime = videoPlan.minSec;
         }
         const p = videoTimeToProgress(cur);
         setProgress(p);
@@ -396,10 +760,10 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
           v.pause();
           setIsStepping(false);
           setIsAutoWalking(false);
-        } else if (!videoRange.isReverse && cur >= videoRange.maxSec - 0.05) {
+        } else if (!videoPlan.isReversePlayback && cur >= videoPlan.maxSec - 0.05) {
           stepStopTargetRef.current = null;
           v.pause();
-          v.currentTime = videoRange.maxSec;
+          v.currentTime = videoPlan.maxSec;
           setProgress(1);
           setIsStepping(false);
           setIsAutoWalking(false);
@@ -409,13 +773,16 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
     };
     raf = requestAnimationFrame(monitor);
     return () => cancelAnimationFrame(raf);
-  }, [videoRange, tagPanelOpen, videoTimeToProgress, syncStepFromProgress]);
+  }, [videoPlan, tagPanelOpen, videoTimeToProgress, syncStepFromProgress]);
 
-  // Smooth RAF glide for reverse walks & fallback stepping (strictly clamped to [minSec, maxSec])
+  // Smooth RAF glide for reverse-direction walks (throttles video.currentTime seeks to ~14 fps so mobile decoders stay silky smooth!)
   const animateProgressTo = useCallback(
-    (fromP: number, toP: number, durationMs: number) => {
+    (fromP: number, toP: number, durationMs: number, keepAutoWalkFlag = false) => {
       if (rafAnimRef.current !== null) {
         cancelAnimationFrame(rafAnimRef.current);
+      }
+      if (videoRef.current && !videoRef.current.paused) {
+        videoRef.current.pause();
       }
       setIsStepping(true);
       const startTime = performance.now();
@@ -423,11 +790,13 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
 
       const frame = (now: number) => {
         const elapsed = now - startTime;
-        const rawT = Math.min(1, elapsed / Math.max(120, durationMs));
-        const eased = 1 - Math.pow(1 - rawT, 3);
+        const rawT = Math.min(1, elapsed / Math.max(140, durationMs));
+        const eased = keepAutoWalkFlag ? rawT : 1 - Math.pow(1 - rawT, 2.6);
         const curP = fromP + (clampedTo - fromP) * eased;
         setProgress(curP);
-        if (videoRef.current && videoRange) {
+
+        if (videoRef.current && videoPlan && (now - lastSeekWallMsRef.current >= 68 || rawT >= 1)) {
+          lastSeekWallMsRef.current = now;
           try {
             videoRef.current.currentTime = progressToVideoTime(curP);
           } catch {
@@ -435,6 +804,7 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
           }
         }
         syncStepFromProgress(curP);
+
         if (rawT < 1) {
           rafAnimRef.current = requestAnimationFrame(frame);
         } else {
@@ -445,33 +815,33 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
       };
       rafAnimRef.current = requestAnimationFrame(frame);
     },
-    [videoRange, progressToVideoTime, syncStepFromProgress],
+    [videoPlan, progressToVideoTime, syncStepFromProgress],
   );
 
-  // Continuous Auto-Walk strictly from startSec to endSec
+  // Continuous Auto-Walk for current floor segment
   useEffect(() => {
     if (!isAutoWalking || tagPanelOpen) return;
-    if (videoRange && !videoRange.isReverse && videoRef.current) {
+    if (videoPlan && !videoPlan.isReversePlayback && videoRef.current) {
       const v = videoRef.current;
       stepStopTargetRef.current = null;
       if (progress >= 0.98) {
-        v.currentTime = videoRange.startSec;
+        v.currentTime = videoPlan.startSec;
         setProgress(0);
-      } else if (v.currentTime < videoRange.minSec || v.currentTime > videoRange.maxSec) {
+      } else if (v.currentTime < videoPlan.minSec || v.currentTime > videoPlan.maxSec) {
         v.currentTime = progressToVideoTime(progress);
       }
       v.playbackRate = 1.0;
       void v.play().catch(() => {
-        animateProgressTo(progress >= 0.98 ? 0 : progress, 1, videoRange.spanSec * 1000);
+        animateProgressTo(progress >= 0.98 ? 0 : progress, 1, videoPlan.spanSec * 1000, true);
       });
       return;
     }
 
     const startP = progress >= 0.98 ? 0 : progress;
-    const totalMs = videoRange
-      ? Math.max(1200, videoRange.spanSec * (1 - startP) * 1000)
-      : Math.max(3500, route.steps.length * 2200);
-    animateProgressTo(startP, 1, totalMs);
+    const totalMs = videoPlan
+      ? Math.max(1500, videoPlan.spanSec * (1 - startP) * 1000)
+      : Math.max(3200, (activeSeg.lastStepIdx - activeSeg.firstStepIdx + 1) * 2000);
+    animateProgressTo(startP, 1, totalMs, true);
     return () => {
       if (rafAnimRef.current !== null) {
         cancelAnimationFrame(rafAnimRef.current);
@@ -486,20 +856,32 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
     };
   }, []);
 
-  // Clicking the floor arrow ("^") moves forward ONLY inside [minSec, maxSec]
+  const hasNextFloorSegment = activeSeg.segIdx < floorSegments.length - 1;
+  const reachedFloorTransition = hasNextFloorSegment && progress >= 0.95;
+
+  // Clicking the floor arrow ("^") moves forward along the active floor segment (or advances to the next floor if at stairs/lift!)
   const handleStepForward = () => {
     if (tagPanelOpen) return;
+
+    if (reachedFloorTransition) {
+      const nextSeg = floorSegments[activeSeg.segIdx + 1];
+      if (nextSeg) {
+        jumpToFloorSegment(nextSeg, false);
+        return;
+      }
+    }
+
     setWarping(true);
     window.setTimeout(() => setWarping(false), 320);
 
-    if (videoRange && videoRef.current) {
+    if (videoPlan && videoRef.current) {
       const v = videoRef.current;
-      const stepSec = Math.max(1.0, Math.min(2.4, videoRange.spanSec / 5));
+      const stepSec = Math.max(1.0, Math.min(2.4, videoPlan.spanSec / 5));
 
-      if (!videoRange.isReverse) {
+      if (!videoPlan.isReversePlayback) {
         let curT = v.currentTime;
-        if (curT >= videoRange.maxSec - 0.1 || curT < videoRange.minSec - 0.1) {
-          curT = videoRange.startSec;
+        if (curT >= videoPlan.maxSec - 0.1 || curT < videoPlan.minSec - 0.1) {
+          curT = videoPlan.startSec;
           v.currentTime = curT;
           setProgress(0);
         }
@@ -507,7 +889,7 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
           stepStopTargetRef.current !== null && stepStopTargetRef.current > curT
             ? stepStopTargetRef.current
             : curT;
-        const nextTarget = Math.min(videoRange.maxSec, baseT + stepSec);
+        const nextTarget = Math.min(videoPlan.maxSec, baseT + stepSec);
         stepStopTargetRef.current = nextTarget;
         setIsStepping(true);
         v.playbackRate = 1.25;
@@ -517,31 +899,40 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
         });
       } else {
         const curP = progress >= 0.98 ? 0 : progress;
-        const nextP = Math.min(1, curP + stepSec / videoRange.spanSec);
+        const nextP = Math.min(1, curP + stepSec / videoPlan.spanSec);
         animateProgressTo(curP, nextP, 950);
       }
       return;
     }
 
-    if (route.steps.length > 1) {
-      const nextIdx = activeStepIdx < route.steps.length - 1 ? activeStepIdx + 1 : 0;
-      const nextP = nextIdx / (route.steps.length - 1);
+    const spanSteps = activeSeg.lastStepIdx - activeSeg.firstStepIdx;
+    if (spanSteps >= 1) {
+      const nextIdx =
+        activeStepIdx < activeSeg.lastStepIdx ? activeStepIdx + 1 : activeSeg.firstStepIdx;
+      const nextP = (nextIdx - activeSeg.firstStepIdx) / spanSteps;
       setProgress(nextP);
       if (route.steps[nextIdx]) onSelectStep(route.steps[nextIdx], nextIdx);
+    } else if (hasNextFloorSegment) {
+      jumpToFloorSegment(floorSegments[activeSeg.segIdx + 1], false);
     }
   };
 
   const handleStepBackward = () => {
     stopAllMotion();
-    if (videoRange && videoRef.current) {
-      const stepSec = Math.max(1.0, Math.min(2.4, videoRange.spanSec / 5));
-      const nextP = Math.max(0, progress - stepSec / videoRange.spanSec);
+    if (progress <= 0.02 && activeSeg.segIdx > 0) {
+      jumpToFloorSegment(floorSegments[activeSeg.segIdx - 1], false);
+      return;
+    }
+    if (videoPlan && videoRef.current) {
+      const stepSec = Math.max(1.0, Math.min(2.4, videoPlan.spanSec / 5));
+      const nextP = Math.max(0, progress - stepSec / videoPlan.spanSec);
       animateProgressTo(progress, nextP, 700);
       return;
     }
-    if (route.steps.length > 1) {
-      const prevIdx = Math.max(0, activeStepIdx - 1);
-      setProgress(prevIdx / (route.steps.length - 1));
+    if (activeStepIdx > activeSeg.firstStepIdx) {
+      const prevIdx = activeStepIdx - 1;
+      const spanSteps = Math.max(1, activeSeg.lastStepIdx - activeSeg.firstStepIdx);
+      setProgress((prevIdx - activeSeg.firstStepIdx) / spanSteps);
       if (route.steps[prevIdx]) onSelectStep(route.steps[prevIdx], prevIdx);
     }
   };
@@ -550,7 +941,7 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
     stopAllMotion();
     const clamped = Math.max(0, Math.min(1, nextP));
     setProgress(clamped);
-    if (videoRef.current && videoRange) {
+    if (videoRef.current && videoPlan) {
       try {
         videoRef.current.currentTime = progressToVideoTime(clamped);
       } catch {
@@ -563,7 +954,7 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
   // Admin full-video scrub inside Tag Times panel
   const handleAdminFullScrub = (sec: number) => {
     stopAllMotion();
-    const dur = Math.max(0.6, videoDuration || floorWalkVideo?.durationSec || 1);
+    const dur = Math.max(0.6, videoDuration || activeFloorVideo?.durationSec || 1);
     const clamped = Math.max(0, Math.min(dur, sec));
     setTagTimeSec(clamped);
     if (videoRef.current) {
@@ -576,12 +967,12 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
   };
 
   const handleSaveRoomTimestamp = async () => {
-    if (!onSaveVideoStops || !floorWalkVideo || !tagRoomId) return;
+    if (!onSaveVideoStops || !activeFloorVideo || !tagRoomId) return;
     const room = nodeMap.get(tagRoomId);
     if (!room) return;
     setSavingStop(true);
     try {
-      const filtered = floorWalkVideo.stops.filter((s) => s.nodeId !== tagRoomId);
+      const filtered = activeFloorVideo.stops.filter((s) => s.nodeId !== tagRoomId);
       const nextStops = [
         ...filtered,
         {
@@ -590,13 +981,13 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
           timeSec: Math.round(tagTimeSec * 10) / 10,
         },
       ].sort((a, b) => a.timeSec - b.timeSec);
-      await onSaveVideoStops(nextStops);
+      await onSaveVideoStops(nextStops, currentLevel);
     } finally {
       setSavingStop(false);
     }
   };
 
-  const handleLocalVideoFilePicked = async (file: File | undefined) => {
+  const handleLocalVideoFilePicked = async (file: File | undefined, isReverse = false) => {
     if (!file || !onUploadWalkVideo) return;
     setUploadingVideo(true);
     try {
@@ -615,7 +1006,7 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
           resolve(15);
         };
       });
-      await onUploadWalkVideo(file, dur);
+      await onUploadWalkVideo(file, dur, { isReverse, level: currentLevel });
     } finally {
       setUploadingVideo(false);
     }
@@ -624,20 +1015,30 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
   const fallbackPhotoUrl = useMemo(() => {
     const cur = activeStep?.photo_url || nodeMap.get(activeStep?.node_id || '')?.photo_url;
     if (cur) return mediaUrl(cur);
-    for (const st of route.steps) {
-      const u = st.photo_url || nodeMap.get(st.node_id)?.photo_url;
+    for (let i = activeSeg.firstStepIdx; i <= activeSeg.lastStepIdx; i++) {
+      const st = route.steps[i];
+      const u = st?.photo_url || (st ? nodeMap.get(st.node_id)?.photo_url : null);
       if (u) return mediaUrl(u);
     }
     return null;
-  }, [activeStep, nodeMap, route.steps]);
+  }, [activeStep, nodeMap, route.steps, activeSeg.firstStepIdx, activeSeg.lastStepIdx]);
 
   const showDestDoorBanner =
+    !hasNextFloorSegment &&
     destDoorSide !== null &&
-    (progress >= 0.75 || activeStepIdx >= route.steps.length - 1);
+    (progress >= 0.72 || activeStepIdx >= activeSeg.lastStepIdx);
+
+  // SVG 3D Floor Path Geometry (curves left, straight, or right)
+  const floorPathD =
+    floorPathDirection === 'left'
+      ? 'M 200 184 Q 196 112 72 64'
+      : floorPathDirection === 'right'
+        ? 'M 200 184 Q 204 112 328 64'
+        : 'M 200 184 L 200 44';
 
   return (
     <div className="relative h-full w-full overflow-hidden rounded-2xl bg-slate-950 select-none">
-      {/* Hidden 1-Click Video Loader */}
+      {/* Hidden Video File Pickers (Primary + Optional Opposite-Direction Return Video) */}
       <input
         ref={uploadInputRef}
         type="file"
@@ -646,27 +1047,48 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
         onChange={(e) => {
           const f = e.target.files?.[0];
           e.target.value = '';
-          void handleLocalVideoFilePicked(f);
+          void handleLocalVideoFilePicked(f, false);
+        }}
+      />
+      <input
+        ref={reverseUploadInputRef}
+        type="file"
+        accept="video/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          void handleLocalVideoFilePicked(f, true);
         }}
       />
 
-      {/* FULL-SCREEN WALKTHROUGH VIDEO (Hidden source + Live Privacy Blur Canvas) */}
-      {floorWalkVideo ? (
+      {/* FULL-SCREEN WALKTHROUGH VIDEO (Live Privacy Blur Canvas + Graceful CORS Video Fallback) */}
+      {videoPlan ? (
         <>
           <video
             ref={videoRef}
-            src={floorWalkVideo.videoUrl}
-            crossOrigin="anonymous"
+            src={videoPlan.srcUrl}
+            crossOrigin={corsCanvasBlocked ? undefined : 'anonymous'}
             playsInline
             muted
             preload="auto"
-            className="pointer-events-none absolute opacity-0 h-1 w-1"
-          />
-          <canvas
-            ref={blurCanvasRef}
             onClick={handleStepForward}
-            className="block h-full w-full cursor-pointer"
+            onError={() => {
+              if (!corsCanvasBlocked) setCorsCanvasBlocked(true);
+            }}
+            className={
+              corsCanvasBlocked
+                ? 'block h-full w-full object-cover cursor-pointer'
+                : 'pointer-events-none absolute opacity-0 h-1 w-1'
+            }
           />
+          {!corsCanvasBlocked && (
+            <canvas
+              ref={blurCanvasRef}
+              onClick={handleStepForward}
+              className="block h-full w-full cursor-pointer"
+            />
+          )}
         </>
       ) : fallbackPhotoUrl ? (
         <img
@@ -681,23 +1103,35 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
           }`}
         />
       ) : (
-        <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-slate-900 to-slate-950 p-6 text-center text-white space-y-3">
+        <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-slate-900 to-slate-950 p-6 text-center text-white space-y-3.5">
           <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-400/40">
             <Film className="h-7 w-7" />
           </div>
           <div>
             <div className="text-base font-extrabold">
               {canTagTimestamps && onUploadWalkVideo
-                ? 'Add Hallway Walkthrough Video'
-                : 'No Hallway Video for This Floor Yet'}
+                ? `Add Hallway Video for ${formatLevel(currentLevel)}`
+                : `No Hallway Video for ${formatLevel(currentLevel)} Yet`}
             </div>
             <p className="text-xs text-slate-400 max-w-sm mt-1">
-              {canTagTimestamps && onUploadWalkVideo
-                ? 'Upload a short hallway video so visitors can click the white arrow to walk forward. People are blurred automatically.'
-                : 'Switch to the Floor Map below to follow clear room-to-room directions on the floor plan.'}
+              {nextFloorWithVideo
+                ? `${formatLevel(nextFloorWithVideo.level)} has a hallway video ready! Tap below to jump to ${formatLevel(nextFloorWithVideo.level)}, or open the Floor Map.`
+                : canTagTimestamps && onUploadWalkVideo
+                  ? 'Upload a short hallway video so visitors can tap the white arrow to walk forward. It syncs to all phones automatically.'
+                  : 'Switch to the Floor Map below to follow clear room-to-room directions on the floor plan.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2">
+            {nextFloorWithVideo && (
+              <button
+                type="button"
+                onClick={() => jumpToFloorSegment(nextFloorWithVideo, false)}
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-xs font-black text-slate-950 shadow-lg hover:bg-emerald-400 transition"
+              >
+                <span>Open {formatLevel(nextFloorWithVideo.level)} Video</span>
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            )}
             <button
               type="button"
               onClick={onBackToFullMap}
@@ -714,18 +1148,151 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
                 className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-400 to-cyan-400 px-5 py-2.5 text-xs font-black text-slate-950 shadow-lg hover:brightness-105 transition"
               >
                 <Film className="h-4 w-4" />
-                <span>{uploadingVideo ? 'Saving Video...' : 'Upload Hallway Video (.mp4)'}</span>
+                <span>{uploadingVideo ? 'Uploading...' : `Upload ${formatLevel(currentLevel)} Video`}</span>
               </button>
             )}
           </div>
         </div>
       )}
 
+      {/* =================================================================== */}
+      {/* UPGRADE 2A: GOOGLE-MAPS-LIVE-VIEW 3D GLOWING FLOOR PATH & CHEVRONS  */}
+      {/* =================================================================== */}
+      {!tagPanelOpen && (videoPlan || fallbackPhotoUrl) && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-12 h-52 z-10 flex items-end justify-center overflow-hidden">
+          <svg
+            viewBox="0 0 400 190"
+            className="w-full max-w-xl h-full opacity-90"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            <defs>
+              <linearGradient id="liveFloorRibbon" x1="0%" y1="100%" x2="0%" y2="0%">
+                <stop offset="0%" stopColor="#06b6d4" stopOpacity="0.55" />
+                <stop offset="55%" stopColor="#10b981" stopOpacity="0.72" />
+                <stop offset="100%" stopColor="#34d399" stopOpacity="0.15" />
+              </linearGradient>
+              <filter id="floorGlow" x="-30%" y="-30%" width="160%" height="160%">
+                <feGaussianBlur stdDeviation="6" result="blur" />
+                <feMerge>
+                  <feMergeNode in="blur" />
+                  <feMergeNode in="SourceGraphic" />
+                </feMerge>
+              </filter>
+            </defs>
+
+            {/* Wide glowing floor carpet aura */}
+            <path
+              d={floorPathD}
+              fill="none"
+              stroke="url(#liveFloorRibbon)"
+              strokeWidth="34"
+              strokeLinecap="round"
+              filter="url(#floorGlow)"
+            />
+            {/* Crisp animated center walking line */}
+            <path
+              d={floorPathD}
+              fill="none"
+              stroke="#a7f3d0"
+              strokeWidth="4.5"
+              strokeDasharray="12 10"
+              strokeLinecap="round"
+              className="route-dash"
+            />
+
+            {/* 3D Perspective Forward Chevrons on the Floor */}
+            {floorPathDirection === 'straight' && (
+              <g stroke="#ffffff" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" fill="none">
+                <polyline points="184,142 200,130 216,142" opacity="0.85" />
+                <polyline points="188,104 200,94 212,104" opacity="0.65" />
+                <polyline points="191,72 200,64 209,72" opacity="0.45" />
+              </g>
+            )}
+            {floorPathDirection === 'left' && (
+              <g stroke="#6ee7b7" strokeWidth="3.8" strokeLinecap="round" strokeLinejoin="round" fill="none">
+                <polyline points="92,52 68,64 84,82" />
+              </g>
+            )}
+            {floorPathDirection === 'right' && (
+              <g stroke="#6ee7b7" strokeWidth="3.8" strokeLinecap="round" strokeLinejoin="round" fill="none">
+                <polyline points="308,52 332,64 316,82" />
+              </g>
+            )}
+          </svg>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* UPGRADE 2B: FLOATING LIVE LEFT / RIGHT ROOM DOOR PINS ON VIDEO      */}
+      {/* =================================================================== */}
+      {!tagPanelOpen &&
+        (videoPlan || fallbackPhotoUrl) &&
+        floatingRoomOverlays.map((rm) => {
+          const closeness = 1 - Math.min(1, Math.abs(rm.delta) / 0.28);
+          const topPct = Math.round(40 + closeness * 12);
+          return (
+            <div
+              key={`ar-door-${rm.nodeId}`}
+              style={{ top: `${topPct}%` }}
+              className={`pointer-events-none absolute z-20 ${
+                rm.side === 'left' ? 'left-3 sm:left-5' : 'right-3 sm:right-5'
+              } transition-all duration-300`}
+            >
+              <div
+                className={`inline-flex items-center gap-1.5 rounded-2xl px-3 py-1.5 text-xs font-black shadow-2xl backdrop-blur-md ring-2 ${
+                  rm.isDestination
+                    ? 'bg-emerald-600/95 text-white ring-emerald-200 scale-105'
+                    : 'bg-slate-950/80 text-cyan-200 ring-cyan-400/50'
+                }`}
+              >
+                {rm.side === 'left' && <span>←</span>}
+                <span>
+                  {rm.isDestination ? `🏁 ${rm.name} (Your Door)` : rm.name}
+                </span>
+                {rm.side === 'right' && <span>→</span>}
+              </div>
+            </div>
+          );
+        })}
+
+      {/* =================================================================== */}
+      {/* UPGRADE 4A: MULTI-FLOOR JOURNEY PILLS BAR (WHEN ROUTE SPANS 2+ FLRS)*/}
+      {/* =================================================================== */}
+      {floorSegments.length > 1 && (
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 hidden sm:flex items-center gap-1 rounded-full bg-slate-950/90 backdrop-blur-md px-2.5 py-1.5 ring-1 ring-white/20 shadow-xl">
+          <Layers className="h-3.5 w-3.5 text-cyan-400 mr-1" />
+          {floorSegments.map((seg, idx) => {
+            const isCur = seg.segIdx === activeSeg.segIdx;
+            return (
+              <React.Fragment key={`fseg-${seg.segIdx}`}>
+                <button
+                  type="button"
+                  onClick={() => jumpToFloorSegment(seg, false)}
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold transition ${
+                    isCur
+                      ? 'bg-emerald-500 text-slate-950 shadow'
+                      : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  {formatLevel(seg.level)}
+                </button>
+                {idx < floorSegments.length - 1 && (
+                  <span className="text-[11px] text-amber-300 font-bold px-0.5">
+                    {seg.nextTransitionKind === 'lift' ? '🛗→' : '🪜→'}
+                  </span>
+                )}
+              </React.Fragment>
+            );
+          })}
+        </div>
+      )}
+
       {/* Top-Left Route Info Card */}
-      <div className="absolute top-3 left-3 z-20 max-w-[68%] sm:max-w-sm rounded-2xl bg-slate-950/85 backdrop-blur-md px-3.5 py-2.5 text-white ring-1 ring-white/15 shadow-2xl space-y-1">
+      <div className="absolute top-3 left-3 z-20 max-w-[66%] sm:max-w-xs rounded-2xl bg-slate-950/85 backdrop-blur-md px-3.5 py-2.5 text-white ring-1 ring-white/15 shadow-2xl space-y-1">
         <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-cyan-300">
           <span className="truncate">
-            {originNode?.name || 'Start'} → {destNode?.name || 'Destination'}
+            {segOriginNode?.name || 'Start'} → {segDestNode?.name || 'Destination'}
           </span>
           {activeStep && onSpeakStep && (
             <button
@@ -739,27 +1306,30 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
           )}
         </div>
         <div className="text-xs sm:text-sm font-extrabold text-white leading-snug">
-          {activeStep?.instruction || 'Tap the white arrow below to walk forward'}
+          {reachedFloorTransition && activeSeg.nextLevel !== null
+            ? `Take ${activeSeg.nextTransitionKind === 'lift' ? 'Lift' : 'Stairs'} to ${formatLevel(activeSeg.nextLevel)}`
+            : activeStep?.instruction || 'Tap the white arrow below to walk forward'}
         </div>
-        <div className="flex flex-wrap items-center gap-2 text-[10px] font-semibold text-slate-300">
-          <span>{formatLevel(currentLevel)}</span>
-          <span>·</span>
-          <span>
-            {floorWalkVideo
-              ? `${Math.round(progress * 100)}% of way`
-              : `Step ${activeStepIdx + 1} of ${route.steps.length}`}
+        <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-semibold text-slate-300">
+          <span className="rounded bg-white/10 px-1.5 py-0.5 text-cyan-200 font-bold">
+            {formatLevel(currentLevel)}
           </span>
-          {isStepping ? (
-            <span className="text-emerald-400 font-extrabold">● Walking...</span>
-          ) : (
-            <span className="text-cyan-200">Tap ^ arrow to move forward</span>
+          <span>
+            {videoPlan
+              ? `${Math.round(progress * 100)}% on floor`
+              : `Step ${activeStepIdx + 1}/${route.steps.length}`}
+          </span>
+          {videoPlan?.walkingOpposite && (
+            <span className="rounded bg-indigo-500/25 px-1.5 py-0.5 text-[9px] font-bold text-indigo-200 ring-1 ring-indigo-400/35">
+              {videoPlan.usingReturnVideo ? '⇄ Return Video' : '↺ Reverse Walk · Sides Adjusted'}
+            </span>
           )}
         </div>
       </div>
 
       {/* Top-Right Privacy Shield + Admin Video Controls */}
       <div className="absolute top-3 right-3 z-20 flex flex-wrap items-center justify-end gap-1.5 max-w-[46%]">
-        {floorWalkVideo && (
+        {videoPlan && !corsCanvasBlocked && (
           <span
             className="inline-flex items-center gap-1 rounded-xl bg-emerald-950/90 backdrop-blur-md px-2.5 py-2 text-[11px] font-bold text-emerald-300 ring-1 ring-emerald-400/40 shadow-lg"
             title="People and faces in this video are blurred automatically for privacy"
@@ -768,7 +1338,7 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
             <span className="hidden md:inline">Faces Blurred</span>
           </span>
         )}
-        {canTagTimestamps && floorWalkVideo && onSaveVideoStops && (
+        {canTagTimestamps && activeFloorVideo && onSaveVideoStops && (
           <button
             type="button"
             onClick={() => {
@@ -776,10 +1346,10 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
               const nextOpen = !tagPanelOpen;
               setTagPanelOpen(nextOpen);
               if (nextOpen) {
-                const startT = videoRange ? videoRange.startSec : 0;
+                const startT = videoPlan ? videoPlan.startSec : 0;
                 setTagTimeSec(videoRef.current?.currentTime ?? startT);
                 if (!tagRoomId && floorPlaces.length > 0) {
-                  setTagRoomId(route.from_node || floorPlaces[0].id);
+                  setTagRoomId(activeSeg.fromNodeId || floorPlaces[0].id);
                 }
               }
             }}
@@ -788,25 +1358,41 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
                 ? 'bg-amber-400 text-slate-950 ring-amber-300'
                 : 'bg-slate-950/85 text-amber-300 ring-amber-400/35 hover:bg-slate-900'
             }`}
-            title="Set the exact second each room appears in the video"
+            title="Mark the exact second each room appears in this floor's video"
           >
             <Clock className="h-3.5 w-3.5 shrink-0" />
             <span className="hidden sm:inline">Tag Times</span>
           </button>
         )}
         {canTagTimestamps && onUploadWalkVideo && (
-          <button
-            type="button"
-            disabled={uploadingVideo}
-            onClick={() => uploadInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-950/85 backdrop-blur-md px-2.5 py-2 text-xs font-bold text-emerald-300 ring-1 ring-emerald-400/35 hover:bg-slate-900 shadow-lg"
-            title="Upload or replace this floor's hallway video"
-          >
-            <Film className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden lg:inline">
-              {uploadingVideo ? 'Loading...' : floorWalkVideo ? 'Change Video' : 'Add Video'}
-            </span>
-          </button>
+          <>
+            <button
+              type="button"
+              disabled={uploadingVideo}
+              onClick={() => uploadInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-950/85 backdrop-blur-md px-2.5 py-2 text-xs font-bold text-emerald-300 ring-1 ring-emerald-400/35 hover:bg-slate-900 shadow-lg"
+              title="Upload or replace this floor's hallway video"
+            >
+              <Film className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden lg:inline">
+                {uploadingVideo ? 'Uploading...' : activeFloorVideo ? 'Change Video' : 'Add Video'}
+              </span>
+            </button>
+            {activeFloorVideo && (
+              <button
+                type="button"
+                disabled={uploadingVideo}
+                onClick={() => reverseUploadInputRef.current?.click()}
+                className="inline-flex items-center gap-1 rounded-xl bg-slate-950/85 backdrop-blur-md px-2.5 py-2 text-xs font-bold text-indigo-300 ring-1 ring-indigo-400/35 hover:bg-slate-900 shadow-lg"
+                title="Optional: Upload a video recorded walking the opposite direction down this hallway"
+              >
+                <ArrowUpDown className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden xl:inline">
+                  {activeFloorVideo.reverseVideoUrl ? 'Return Video ✓' : 'Return Video'}
+                </span>
+              </button>
+            )}
+          </>
         )}
         {onShareRoute && (
           <button
@@ -820,13 +1406,51 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
         )}
       </div>
 
+      {/* =================================================================== */}
+      {/* UPGRADE 4B: FLOOR-TO-FLOOR STAIRS / LIFT HANDOFF OVERLAY CARD       */}
+      {/* =================================================================== */}
+      {!tagPanelOpen &&
+        reachedFloorTransition &&
+        activeSeg.nextLevel !== null &&
+        floorSegments[activeSeg.segIdx + 1] && (
+          <div className="absolute inset-x-4 top-1/2 -translate-y-1/2 z-30 mx-auto max-w-sm rounded-3xl bg-slate-950/95 backdrop-blur-xl p-5 text-center text-white ring-2 ring-emerald-400 shadow-2xl space-y-3">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/20 text-2xl ring-1 ring-emerald-400/50">
+              {activeSeg.nextTransitionKind === 'lift' ? '🛗' : '🪜'}
+            </div>
+            <div>
+              <div className="text-xs font-extrabold uppercase tracking-wider text-emerald-300">
+                Floor Change · {formatLevel(currentLevel)} → {formatLevel(activeSeg.nextLevel)}
+              </div>
+              <h3 className="font-display text-base sm:text-lg font-extrabold mt-0.5">
+                Take the {activeSeg.nextTransitionKind === 'lift' ? 'Elevator / Lift' : 'Stairs'} to{' '}
+                {formatLevel(activeSeg.nextLevel)}
+              </h3>
+              <p className="text-xs text-slate-300 mt-1">
+                Once you reach {formatLevel(activeSeg.nextLevel)}, tap below to continue walking straight to{' '}
+                <strong>
+                  {nodeMap.get(floorSegments[activeSeg.segIdx + 1].toNodeId)?.name || 'your room'}
+                </strong>
+                .
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => jumpToFloorSegment(floorSegments[activeSeg.segIdx + 1], true)}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-400 to-cyan-400 px-5 py-3 text-xs sm:text-sm font-black text-slate-950 shadow-lg hover:brightness-105 active:scale-95 transition"
+            >
+              <span>Continue on {formatLevel(activeSeg.nextLevel)}</span>
+              <ArrowRight className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
       {/* ADMIN ROOM TIMESTAMP TAGGER BAR */}
-      {tagPanelOpen && floorWalkVideo && (
+      {tagPanelOpen && activeFloorVideo && (
         <div className="absolute bottom-12 left-3 right-3 z-30 mx-auto max-w-xl rounded-2xl bg-slate-950/95 backdrop-blur-md p-3.5 text-white ring-2 ring-amber-400/60 shadow-2xl space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-extrabold text-amber-300">
-              Mark Room Time in Full Video ({fmtSec(tagTimeSec)} /{' '}
-              {fmtSec(videoDuration || floorWalkVideo.durationSec)})
+              Mark Room Time on {formatLevel(currentLevel)} ({fmtSec(tagTimeSec)} /{' '}
+              {fmtSec(videoDuration || activeFloorVideo.durationSec)})
             </span>
             <button
               type="button"
@@ -840,7 +1464,7 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
           <input
             type="range"
             min={0}
-            max={Math.max(1, videoDuration || floorWalkVideo.durationSec)}
+            max={Math.max(1, videoDuration || activeFloorVideo.durationSec)}
             step={0.1}
             value={tagTimeSec}
             onChange={(e) => handleAdminFullScrub(Number(e.target.value))}
@@ -855,7 +1479,7 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
               aria-label="Select room to tag"
             >
               {floorPlaces.map((rm) => {
-                const existing = floorWalkVideo.stops.find((s) => s.nodeId === rm.id);
+                const existing = activeFloorVideo.stops.find((s) => s.nodeId === rm.id);
                 return (
                   <option key={rm.id} value={rm.id}>
                     {rm.name}
@@ -877,13 +1501,13 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
       )}
 
       {/* CENTER-BOTTOM LEFT/RIGHT DOOR BADGE + FLOOR MOTION ARROWS */}
-      {!tagPanelOpen && (floorWalkVideo || fallbackPhotoUrl) && (
+      {!tagPanelOpen && (videoPlan || fallbackPhotoUrl) && (
         <div className="absolute bottom-10 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-2">
           {showDestDoorBanner && destDoorSide && (
             <div className="whitespace-nowrap rounded-full bg-emerald-600 px-4 py-1.5 text-xs sm:text-sm font-black text-white shadow-2xl ring-2 ring-emerald-200">
               {destDoorSide === 'left'
-                ? `← ${destNode?.name || 'Destination'} — Door on your LEFT`
-                : `${destNode?.name || 'Destination'} — Door on your RIGHT →`}
+                ? `← ${segDestNode?.name || 'Destination'} — Door on your LEFT`
+                : `${segDestNode?.name || 'Destination'} — Door on your RIGHT →`}
             </div>
           )}
 
@@ -891,9 +1515,9 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
           <button
             type="button"
             onClick={handleStepForward}
-            className="group flex h-14 w-24 items-center justify-center rounded-full bg-white/90 backdrop-blur-sm shadow-2xl ring-2 ring-white hover:bg-white hover:scale-105 active:scale-95 transition"
+            className="group flex h-14 w-24 items-center justify-center rounded-full bg-white/95 backdrop-blur-sm shadow-2xl ring-2 ring-cyan-300 hover:bg-white hover:scale-105 active:scale-95 transition"
             style={{ transform: 'perspective(180px) rotateX(34deg)' }}
-            title="Click to move forward down the corridor"
+            title="Tap to walk forward down the corridor"
           >
             <ChevronUp className="h-8 w-8 text-slate-950 stroke-[3.2]" />
           </button>
@@ -903,9 +1527,9 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
             <button
               type="button"
               onClick={handleStepBackward}
-              disabled={progress <= 0.01}
+              disabled={progress <= 0.01 && activeSeg.segIdx === 0}
               className="inline-flex items-center gap-0.5 rounded-full px-2.5 py-1 text-[11px] font-bold text-slate-200 hover:bg-white/15 disabled:opacity-35 transition"
-              title="Move backward"
+              title="Step backward"
             >
               <ChevronDown className="h-3.5 w-3.5" />
               <span>Back</span>
@@ -915,6 +1539,8 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
               onClick={() => {
                 if (isAutoWalking) {
                   stopAllMotion();
+                } else if (reachedFloorTransition && floorSegments[activeSeg.segIdx + 1]) {
+                  jumpToFloorSegment(floorSegments[activeSeg.segIdx + 1], true);
                 } else {
                   if (progress >= 0.98) handleScrub(0);
                   setIsAutoWalking(true);
@@ -925,6 +1551,10 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
               {isAutoWalking ? (
                 <>
                   <Pause className="h-3 w-3" /> Pause
+                </>
+              ) : reachedFloorTransition && activeSeg.nextLevel !== null ? (
+                <>
+                  <Play className="h-3 w-3" /> {formatLevel(activeSeg.nextLevel)} →
                 </>
               ) : progress >= 0.98 ? (
                 <>
@@ -983,10 +1613,10 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
         </button>
       </div>
 
-      {/* Sleek Bottom Edge Route-Only Progress Scrubber */}
+      {/* Sleek Bottom Edge Floor Segment Progress Scrubber */}
       <div className="absolute bottom-0 left-0 right-0 z-20 flex items-center gap-2 bg-slate-950/90 px-3 py-1.5 border-t border-white/10">
         <span className="text-[10px] font-bold text-cyan-300 truncate max-w-[110px]">
-          {originNode?.name || 'Start'}
+          {segOriginNode?.name || 'Start'}
         </span>
         <input
           type="range"
@@ -999,7 +1629,7 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
           className="flex-1 h-1.5 accent-emerald-400 cursor-pointer"
         />
         <span className="text-[10px] font-bold text-emerald-300 truncate max-w-[110px]">
-          {destNode?.name || 'End'}
+          {segDestNode?.name || 'End'}
         </span>
       </div>
     </div>

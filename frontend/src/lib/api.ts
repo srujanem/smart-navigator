@@ -1347,13 +1347,16 @@ export async function deleteAdminClosure(closureId: string): Promise<{ ok: boole
 export async function getFloorWalkVideo(
   slug: string,
   level: number,
+  options?: { strictLevel?: boolean },
 ): Promise<{
   videoUrl: string;
+  reverseVideoUrl?: string;
+  reverseDurationSec?: number;
   durationSec: number;
   level: number;
   stops: { nodeId: string; name: string; timeSec: number }[];
 } | null> {
-  return vaultGetFloorWalkVideo(slug, level);
+  return vaultGetFloorWalkVideo(slug, level, options);
 }
 
 export async function saveFloorWalkVideo(
@@ -1362,13 +1365,16 @@ export async function saveFloorWalkVideo(
   level: number,
   file: File,
   durationSec = 15,
+  options?: { isReverse?: boolean },
 ): Promise<{
   videoUrl: string;
+  reverseVideoUrl?: string;
+  reverseDurationSec?: number;
   durationSec: number;
   level: number;
   stops: { nodeId: string; name: string; timeSec: number }[];
 }> {
-  await vaultSaveFloorWalkVideo(slug, floorId, level, file, durationSec, []);
+  await vaultSaveFloorWalkVideo(slug, floorId, level, file, durationSec, [], options);
   const loaded = await vaultGetFloorWalkVideo(slug, level);
   return (
     loaded ?? {
@@ -1386,6 +1392,8 @@ export async function updateFloorWalkVideoStops(
   stops: { nodeId: string; name: string; timeSec: number }[],
 ): Promise<{
   videoUrl: string;
+  reverseVideoUrl?: string;
+  reverseDurationSec?: number;
   durationSec: number;
   level: number;
   stops: { nodeId: string; name: string; timeSec: number }[];
