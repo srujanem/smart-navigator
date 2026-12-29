@@ -8,6 +8,7 @@ import {
   ChevronUp,
   Clock,
   Film,
+  Footprints,
   Layers,
   Minus,
   Pause,
@@ -136,6 +137,14 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
   const [uploadingVideo, setUploadingVideo] = useState(false);
   const [progress, setProgress] = useState<number>(0);
   const [corsCanvasBlocked, setCorsCanvasBlocked] = useState(false);
+  const [walkWithMe, setWalkWithMe] = useState(false);
+  const [liveFootsteps, setLiveFootsteps] = useState(0);
+  const [sensorNotice, setSensorNotice] = useState<string | null>(null);
+
+  const progressRef = useRef(0);
+  useEffect(() => {
+    progressRef.current = progress;
+  }, [progress]);
 
   // Admin "Tag Times" state (unlocks full-video scrubbing while open)
   const [tagPanelOpen, setTagPanelOpen] = useState(false);
@@ -644,6 +653,178 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
     setIsAutoWalking(false);
     setIsStepping(false);
   }, []);
+
+  // Estimated footsteps for the active floor segment (~0.72m per human step)
+  const segmentTargetSteps = useMemo(() => {
+    let meters = 0;
+    for (let i = activeSeg.firstStepIdx; i <= activeSeg.lastStepIdx; i++) {
+      meters += route.steps[i]?.distance_m || 0;
+    }
+    if (meters < 3 && videoPlan) {
+      meters = videoPlan.spanSec * 1.15;
+    }
+    return Math.max(6, Math.min(180, Math.round(Math.max(4.5, meters) / 0.72)));
+  }, [activeSeg.firstStepIdx, activeSeg.lastStepIdx, route.steps, videoPlan]);
+
+  // Advance video smoothly by 1 real human footstep (pauses automatically as soon as you stop walking!)
+  const advanceByOneFootstep = useCallback(() => {
+    if (tagPanelOpen) return;
+    setLiveFootsteps((c) => c + 1);
+    setSensorNotice(null);
+
+    if (videoPlan && videoRef.current) {
+      const v = videoRef.current;
+      const stepSec = Math.max(0.45, Math.min(1.6, videoPlan.spanSec / segmentTargetSteps));
+
+      if (!videoPlan.isReversePlayback) {
+        let curT = v.currentTime;
+        if (curT < videoPlan.minSec - 0.1) {
+          curT = videoPlan.startSec;
+          v.currentTime = curT;
+        }
+        if (curT >= videoPlan.maxSec - 0.06) {
+          setProgress(1);
+          setIsStepping(false);
+          return;
+        }
+        const baseT =
+          stepStopTargetRef.current !== null && stepStopTargetRef.current > curT
+            ? Math.min(curT + stepSec * 1.35, stepStopTargetRef.current)
+            : curT;
+        const nextTarget = Math.min(videoPlan.maxSec, baseT + stepSec);
+        stepStopTargetRef.current = nextTarget;
+        setIsStepping(true);
+        v.playbackRate = 1.05;
+        void v.play().catch(() => {
+          stepStopTargetRef.current = null;
+          const curP = progressRef.current;
+          const nextP = Math.min(1, curP + 1 / segmentTargetSteps);
+          progressRef.current = nextP;
+          setProgress(nextP);
+          try {
+            v.currentTime = progressToVideoTime(nextP);
+          } catch {
+            // Ignore
+          }
+          syncStepFromProgress(nextP);
+        });
+        return;
+      }
+
+      // Reverse-direction single-video footstep
+      const curP = progressRef.current;
+      const nextP = Math.min(1, curP + 1 / segmentTargetSteps);
+      progressRef.current = nextP;
+      setProgress(nextP);
+      try {
+        v.currentTime = progressToVideoTime(nextP);
+      } catch {
+        // Ignore
+      }
+      syncStepFromProgress(nextP);
+      return;
+    }
+
+    // Photo fallback footstep
+    const nextP = Math.min(1, progressRef.current + 1 / segmentTargetSteps);
+    progressRef.current = nextP;
+    setProgress(nextP);
+    syncStepFromProgress(nextP);
+  }, [tagPanelOpen, videoPlan, segmentTargetSteps, progressToVideoTime, syncStepFromProgress]);
+
+  const handleToggleWalkWithMe = async () => {
+    if (walkWithMe) {
+      setWalkWithMe(false);
+      setSensorNotice(null);
+      stopAllMotion();
+      return;
+    }
+    stopAllMotion();
+    if (progress >= 0.98) {
+      setProgress(0);
+      progressRef.current = 0;
+      if (videoRef.current && videoPlan) {
+        try {
+          videoRef.current.currentTime = videoPlan.startSec;
+        } catch {
+          // Ignore
+        }
+      }
+    }
+
+    // Request iOS 13+ motion sensor permission on user tap
+    try {
+      const dm = (typeof window !== 'undefined'
+        ? (window as unknown as {
+            DeviceMotionEvent?: { requestPermission?: () => Promise<string> };
+          }).DeviceMotionEvent
+        : undefined);
+      if (dm && typeof dm.requestPermission === 'function') {
+        const res = await dm.requestPermission();
+        if (res !== 'granted') {
+          setSensorNotice('Motion permission blocked — tap ^ arrow to walk.');
+          return;
+        }
+      }
+    } catch {
+      // Non-iOS browsers do not require requestPermission
+    }
+
+    setLiveFootsteps(0);
+    setWalkWithMe(true);
+    setSensorNotice('Start walking — video moves with your steps!');
+  };
+
+  // Real-time phone accelerometer step detector + laptop Up-Arrow step test
+  useEffect(() => {
+    if (!walkWithMe || tagPanelOpen) return;
+    let gravityMag = 9.81;
+    let initialized = false;
+    let lastStepAt = 0;
+    let gotSensorSample = false;
+
+    const onDeviceMotion = (ev: DeviceMotionEvent) => {
+      const acc = ev.accelerationIncludingGravity;
+      if (!acc || acc.x === null || acc.y === null || acc.z === null) return;
+      gotSensorSample = true;
+      const mag = Math.hypot(acc.x, acc.y, acc.z);
+      if (!initialized) {
+        gravityMag = mag;
+        initialized = true;
+        return;
+      }
+      gravityMag = gravityMag * 0.88 + mag * 0.12;
+      const impulse = mag - gravityMag;
+      const now = performance.now();
+      // Natural human walking cadence gate (340ms min interval prevents hand-shake double counts)
+      if (impulse > 1.22 && now - lastStepAt > 340) {
+        lastStepAt = now;
+        advanceByOneFootstep();
+      }
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'ArrowUp' || ev.key === 'w' || ev.key === 'W') {
+        ev.preventDefault();
+        advanceByOneFootstep();
+      }
+    };
+
+    window.addEventListener('devicemotion', onDeviceMotion);
+    window.addEventListener('keydown', onKeyDown);
+
+    const desktopCheck = window.setTimeout(() => {
+      if (!gotSensorSample) {
+        setSensorNotice('Walk with phone (or press ↑ key on laptop to test steps)');
+      }
+    }, 2400);
+
+    return () => {
+      window.clearTimeout(desktopCheck);
+      window.removeEventListener('devicemotion', onDeviceMotion);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [walkWithMe, tagPanelOpen, advanceByOneFootstep]);
 
   const jumpToFloorSegment = useCallback(
     (targetSeg: FloorSegment, autoPlayAfter = false) => {
@@ -1319,6 +1500,12 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
               ? `${Math.round(progress * 100)}% on floor`
               : `Step ${activeStepIdx + 1}/${route.steps.length}`}
           </span>
+          {walkWithMe && (
+            <span className="rounded bg-emerald-500/25 px-1.5 py-0.5 text-[9px] font-extrabold text-emerald-200 ring-1 ring-emerald-400/40">
+              🚶 {liveFootsteps} {liveFootsteps === 1 ? 'step' : 'steps'}
+              {isStepping ? ' · Moving' : ' · Waiting for step'}
+            </span>
+          )}
           {videoPlan?.walkingOpposite && (
             <span className="rounded bg-indigo-500/25 px-1.5 py-0.5 text-[9px] font-bold text-indigo-200 ring-1 ring-indigo-400/35">
               {videoPlan.usingReturnVideo ? '⇄ Return Video' : '↺ Reverse Walk · Sides Adjusted'}
@@ -1503,6 +1690,11 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
       {/* CENTER-BOTTOM LEFT/RIGHT DOOR BADGE + FLOOR MOTION ARROWS */}
       {!tagPanelOpen && (videoPlan || fallbackPhotoUrl) && (
         <div className="absolute bottom-10 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-2">
+          {sensorNotice && walkWithMe && (
+            <div className="whitespace-nowrap rounded-full bg-slate-950/90 px-3.5 py-1 text-[11px] font-bold text-cyan-200 ring-1 ring-cyan-400/40 shadow-lg">
+              {sensorNotice}
+            </div>
+          )}
           {showDestDoorBanner && destDoorSide && (
             <div className="whitespace-nowrap rounded-full bg-emerald-600 px-4 py-1.5 text-xs sm:text-sm font-black text-white shadow-2xl ring-2 ring-emerald-200">
               {destDoorSide === 'left'
@@ -1522,11 +1714,14 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
             <ChevronUp className="h-8 w-8 text-slate-950 stroke-[3.2]" />
           </button>
 
-          {/* Compact Motion Controls: Back Arrow + Auto-Walk */}
+          {/* Compact Motion Controls: Back Arrow + Walk With Me (Step Sensor) + Auto-Walk */}
           <div className="flex items-center gap-1.5 rounded-full bg-slate-950/85 backdrop-blur-md px-2.5 py-1.5 ring-1 ring-white/15 shadow-xl">
             <button
               type="button"
-              onClick={handleStepBackward}
+              onClick={() => {
+                if (walkWithMe) setWalkWithMe(false);
+                handleStepBackward();
+              }}
               disabled={progress <= 0.01 && activeSeg.segIdx === 0}
               className="inline-flex items-center gap-0.5 rounded-full px-2.5 py-1 text-[11px] font-bold text-slate-200 hover:bg-white/15 disabled:opacity-35 transition"
               title="Step backward"
@@ -1536,7 +1731,21 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => void handleToggleWalkWithMe()}
+              className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-black transition ${
+                walkWithMe
+                  ? 'bg-cyan-400 text-slate-950 ring-2 ring-white shadow'
+                  : 'bg-white/10 text-cyan-200 hover:bg-white/20'
+              }`}
+              title="Move the video automatically as you take real footsteps — pauses when you stop walking"
+            >
+              <Footprints className="h-3 w-3 shrink-0" />
+              <span>{walkWithMe ? `Walking (${liveFootsteps})` : 'Walk With Me'}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => {
+                if (walkWithMe) setWalkWithMe(false);
                 if (isAutoWalking) {
                   stopAllMotion();
                 } else if (reachedFloorTransition && floorSegments[activeSeg.segIdx + 1]) {
@@ -1546,7 +1755,7 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
                   setIsAutoWalking(true);
                 }
               }}
-              className="inline-flex items-center gap-1 rounded-full bg-emerald-500 px-3.5 py-1 text-[11px] font-black text-slate-950 hover:bg-emerald-400 transition"
+              className="inline-flex items-center gap-1 rounded-full bg-emerald-500 px-3 py-1 text-[11px] font-black text-slate-950 hover:bg-emerald-400 transition"
             >
               {isAutoWalking ? (
                 <>

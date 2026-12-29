@@ -15,6 +15,7 @@ import {
   Check,
   CheckCircle2,
   Compass,
+  Download,
   Flag,
   Footprints,
   GraduationCap,
@@ -51,8 +52,10 @@ import {
   getVenueGraph,
   getVenuePeople,
   mediaUrl,
+  saveBuildingOfflinePack,
   searchVenue,
 } from '../lib/api';
+import { getSavedOfflineVenues } from '../lib/cloudSync';
 import { getVenueExamRules, lookupExamOrEvent } from '../lib/examStore';
 import {
   formatDistanceUnit,
@@ -148,8 +151,12 @@ export const VenuePage: React.FC = () => {
   const [searching, setSearching] = useState(false);
   const [listening, setListening] = useState(false);
 
-  // Issue reporter modal
+  // Issue reporter & 1-Tap Offline Pack (maps + photos + hallway videos)
   const [reportIssueOpen, setReportIssueOpen] = useState(false);
+  const [offlinePct, setOfflinePct] = useState<number | null>(null);
+  const [offlineReady, setOfflineReady] = useState<boolean>(() =>
+    Boolean(getSavedOfflineVenues()[slug]),
+  );
 
   // Twin & Places State (default 2D floorplan for instant clarity & blueprint visibility)
   const [twinMode, setTwinMode] = useState<'3d' | '2d'>('2d');
@@ -286,28 +293,66 @@ export const VenuePage: React.FC = () => {
     void loadBundledOfflineSnapshot();
   }, [slug]);
 
-  const handleShareMeetLink = async (nodeId: string, nodeName: string) => {
-    if (!slug) return;
-    const url = `${window.location.origin}/v/${encodeURIComponent(slug)}?meet=${encodeURIComponent(nodeId)}`;
-    const shareTitle = `Meet me at ${nodeName} (${venue?.name || slug})`;
+  const handleSaveBuildingOffline = async () => {
+    if (!slug || offlinePct !== null) return;
+    setOfflinePct(5);
     try {
-      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-        await navigator.share({
-          title: shareTitle,
-          text: `Tap to get indoor turn-by-turn directions straight to me at ${nodeName}:`,
-          url,
-        });
-        return;
-      }
-    } catch {
-      // Fall back to clipboard if user cancels native share sheet or unsupported
+      const res = await saveBuildingOfflinePack(slug, (pct) => setOfflinePct(pct));
+      setOfflineReady(true);
+      setMeetCopiedToast(
+        res.cachedVideos > 0
+          ? `Saved offline! Floor maps, photos & ${res.cachedVideos} hallway video(s) work with 0 signal.`
+          : 'Saved offline! Building floor maps & room photos work with 0 signal.',
+      );
+      window.setTimeout(() => setMeetCopiedToast(null), 4200);
+    } finally {
+      window.setTimeout(() => setOfflinePct(null), 500);
     }
+  };
+
+  // 1-Tap WhatsApp "Send Direct Walking Video to This Room"
+  const handleWhatsAppRoomDirections = async (targetNode: GNode) => {
+    if (!slug) return;
+    const gate =
+      entranceNode && entranceNode.id !== targetNode.id
+        ? entranceNode
+        : placeNodes.find((n) => n.id !== targetNode.id) ?? null;
+    const directUrl = gate
+      ? `${window.location.origin}/v/${encodeURIComponent(slug)}/route?from=${encodeURIComponent(gate.id)}&to=${encodeURIComponent(targetNode.id)}`
+      : `${window.location.origin}/v/${encodeURIComponent(slug)}?at=${encodeURIComponent(targetNode.id)}`;
+    const floorLabel = formatLevel(targetNode.level, targetNode.floor_name);
+    const msg = gate
+      ? `Walk straight to ${targetNode.name} (${floorLabel}) inside ${venue?.name || slug} — tap for live hallway video & map directions from ${gate.name}: ${directUrl}`
+      : `${targetNode.name} (${floorLabel}) inside ${venue?.name || slug}: ${directUrl}`;
+
     try {
-      await navigator.clipboard.writeText(url);
-      setMeetCopiedToast(`Copied "Meet Me at ${nodeName}" link!`);
-      window.setTimeout(() => setMeetCopiedToast(null), 3200);
+      await navigator.clipboard.writeText(directUrl);
     } catch {
       // Ignore clipboard error
+    }
+    setMeetCopiedToast(`Link copied & opening WhatsApp for ${targetNode.name}!`);
+    window.setTimeout(() => setMeetCopiedToast(null), 3200);
+    window.open(
+      `https://wa.me/?text=${encodeURIComponent(msg)}`,
+      '_blank',
+      'noopener,noreferrer',
+    );
+  };
+
+  const handleShareMeetLink = async (nodeId: string, nodeName: string) => {
+    const found = graph?.nodes.find((n) => n.id === nodeId);
+    if (found) {
+      await handleWhatsAppRoomDirections(found);
+      return;
+    }
+    if (!slug) return;
+    const url = `${window.location.origin}/v/${encodeURIComponent(slug)}?meet=${encodeURIComponent(nodeId)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setMeetCopiedToast(`Copied directions link for ${nodeName}!`);
+      window.setTimeout(() => setMeetCopiedToast(null), 3200);
+    } catch {
+      // Ignore
     }
   };
 
@@ -548,6 +593,36 @@ export const VenuePage: React.FC = () => {
               )}
             </button>
 
+            {/* 1-Tap Save Building & Videos Offline Pill */}
+            <button
+              type="button"
+              disabled={offlinePct !== null}
+              onClick={() => void handleSaveBuildingOffline()}
+              className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs font-extrabold ring-1 transition ${
+                offlineReady
+                  ? 'bg-emerald-500/20 text-emerald-200 ring-emerald-400/40 hover:bg-emerald-500/30'
+                  : 'bg-white/[0.07] text-cyan-200 ring-white/15 hover:bg-white/15'
+              }`}
+              title="Download floor maps, room photos, and hallway videos so this building works even with zero internet signal"
+            >
+              {offlinePct !== null ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-300 shrink-0" />
+                  <span>{offlinePct}%</span>
+                </>
+              ) : offlineReady ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                  <span className="hidden sm:inline">Offline Ready</span>
+                </>
+              ) : (
+                <>
+                  <Download className="h-3.5 w-3.5 text-cyan-300 shrink-0" />
+                  <span className="hidden sm:inline">Save Offline</span>
+                </>
+              )}
+            </button>
+
             <button
               type="button"
               onClick={toggleDistUnit}
@@ -714,13 +789,34 @@ export const VenuePage: React.FC = () => {
                   Choose where you are starting and where you want to go — or tap any room below.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setPrivacyOpen(true)}
-                className="text-xs font-semibold text-slate-500 hover:text-indigo-600 underline"
-              >
-                Privacy Info
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {(() => {
+                  const activeSpotNode =
+                    placeNodes.find((p) => p.id === visitorLoc?.nodeId) ||
+                    entranceNode ||
+                    placeNodes[0] ||
+                    null;
+                  if (!activeSpotNode) return null;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => void handleWhatsAppRoomDirections(activeSpotNode)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-1.5 text-xs font-extrabold text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100 transition"
+                      title={`Send a WhatsApp link with walking video directions straight to ${activeSpotNode.name}`}
+                    >
+                      <Share2 className="h-3.5 w-3.5 text-emerald-600" />
+                      <span>Send Directions to {activeSpotNode.name}</span>
+                    </button>
+                  );
+                })()}
+                <button
+                  type="button"
+                  onClick={() => setPrivacyOpen(true)}
+                  className="text-xs font-semibold text-slate-500 hover:text-indigo-600 underline"
+                >
+                  Privacy Info
+                </button>
+              </div>
             </div>
 
             {/* Step 1 & Step 2 Clean Two-Column Form */}
@@ -1500,12 +1596,13 @@ export const VenuePage: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => void handleShareMeetLink(place.id, place.name)}
-                      title={`Share "Meet Me at ${place.name}" link`}
-                      aria-label={`Share Meet Me link for ${place.name}`}
-                      className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl bg-slate-50 text-slate-600 ring-1 ring-slate-200 hover:bg-cyan-50 hover:text-cyan-700 transition"
+                      onClick={() => void handleWhatsAppRoomDirections(place)}
+                      title={`Send WhatsApp video directions straight to ${place.name}`}
+                      aria-label={`Send WhatsApp directions to ${place.name}`}
+                      className="min-h-[42px] inline-flex items-center gap-1 rounded-xl bg-emerald-50 px-2.5 py-2 text-xs font-extrabold text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100 transition shrink-0"
                     >
-                      <Share2 className="h-3.5 w-3.5" />
+                      <Share2 className="h-3.5 w-3.5 text-emerald-600" />
+                      <span>Send</span>
                     </button>
                   </div>
                 </div>

@@ -110,6 +110,7 @@ import {
   vaultReplacePhotoFile,
   vaultRevokeSessions,
   vaultRotatePhoto90,
+  vaultSaveBuildingOfflineWithVideos,
   vaultUpdateBlueprintTransform,
   vaultUpdateBuilding,
   vaultUpdateEdge,
@@ -1400,6 +1401,13 @@ export async function updateFloorWalkVideoStops(
 } | null> {
   await vaultUpdateFloorWalkVideoStops(slug, level, stops);
   return vaultGetFloorWalkVideo(slug, level);
+}
+
+export async function saveBuildingOfflinePack(
+  slug: string,
+  onProgress?: (pct: number) => void,
+): Promise<{ cachedAssets: number; cachedVideos: number }> {
+  return vaultSaveBuildingOfflineWithVideos(slug, onProgress);
 }
 
 export async function autoConnectAdminGraph(

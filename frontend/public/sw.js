@@ -1,4 +1,4 @@
-const CACHE_NAME = 'navigator-pwa-v53';
+const CACHE_NAME = 'navigator-pwa-v54';
 const OFFLINE_VENUES_CACHE = 'navigator-offline-venues-v1';
 const SHELL_ASSETS = ['/manifest.json', '/favicon.svg', '/offline-bundle.json'];
 
@@ -95,6 +95,25 @@ self.addEventListener('fetch', (event) => {
         .catch(async () => {
           const shell = await caches.match('/index.html');
           return shell || matchOrOfflineResponse(req);
+        }),
+    );
+    return;
+  }
+
+  // Cross-origin public cloud media (blueprints, room photos, videos saved for offline use)
+  if (url.origin !== self.location.origin && url.pathname.includes('/storage/v1/object/public/')) {
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res && res.ok && res.status === 200) {
+            const copy = res.clone();
+            caches.open(OFFLINE_VENUES_CACHE).then((c) => c.put(req, copy)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(async () => {
+          const cached = await caches.match(req, { ignoreVary: true });
+          return cached || matchOrOfflineResponse(req);
         }),
     );
     return;

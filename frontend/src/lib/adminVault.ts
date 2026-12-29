@@ -52,6 +52,7 @@ import {
   pullCloudVenueList,
   pullVenueFromCloud,
   pushVenueToCloud,
+  saveVenueOfflinePack,
   uploadMediaToSupabaseCdn,
 } from './cloudSync';
 import {
@@ -2063,11 +2064,19 @@ export async function vaultGetFloorWalkVideo(
   if (pool.length > 0) {
     pool.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
     const rec = pool[0];
-    const primaryUrl = rec.cdnUrl || (await resolveBlobUrl(rec.id));
+    const localPrimaryBlobUrl = await resolveBlobUrl(rec.id);
+    const localRevBlobUrl = rec.hasReverseBlob ? await resolveBlobUrl(`${rec.id}:rev`) : null;
+    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+
+    // Prefer cached local IndexedDB Blob URL whenever available or offline so Airplane Mode video seeking is 100% instant!
+    const primaryUrl =
+      isOffline
+        ? localPrimaryBlobUrl || rec.cdnUrl || null
+        : localPrimaryBlobUrl || rec.cdnUrl || null;
     const revUrl =
-      rec.reverseCdnUrl ||
-      (rec.hasReverseBlob ? await resolveBlobUrl(`${rec.id}:rev`) : null) ||
-      undefined;
+      (isOffline
+        ? localRevBlobUrl || rec.reverseCdnUrl
+        : localRevBlobUrl || rec.reverseCdnUrl) || undefined;
 
     if (primaryUrl) {
       return {
@@ -5173,6 +5182,100 @@ export async function importPortableVenuePackage(file: File): Promise<VenueSumma
   await saveVaultState(vault);
   await syncVaultIntoBundle();
   return parsed.summary;
+}
+
+/**
+ * Downloads the entire building (cloud map, floor blueprints, room photos, AND hallway walking videos)
+ * into browser CacheStorage + IndexedDB so everything works with 0 mobile signal or Airplane Mode!
+ */
+export async function vaultSaveBuildingOfflineWithVideos(
+  slug: string,
+  onProgress?: (pct: number) => void,
+): Promise<{ cachedAssets: number; cachedVideos: number }> {
+  onProgress?.(5);
+  const bundle = await hydrateCloudVenueIfMissing(slug);
+  const vault = await getVaultState();
+  const detail = bundle?.details?.[slug];
+  const graph = bundle?.graphs?.[slug];
+
+  const imageUrls: string[] = [];
+  if (detail) {
+    if (detail.cover_url) imageUrls.push(detail.cover_url);
+    for (const b of detail.buildings) {
+      for (const f of b.floors) {
+        if (f.blueprint_url) imageUrls.push(f.blueprint_url);
+      }
+    }
+  }
+  if (graph) {
+    for (const n of graph.nodes) {
+      if (n.photo_url) imageUrls.push(n.photo_url);
+    }
+  }
+  for (const sig of bundle?.photo_index?.[slug] ?? []) {
+    if (sig.photo_url) imageUrls.push(sig.photo_url);
+  }
+
+  const videoRecords = Object.values(vault.floorWalkVideos ?? {}).filter((v) => v.slug === slug);
+  const videoShare = videoRecords.length > 0 ? 45 : 90;
+
+  const packRes = await saveVenueOfflinePack(slug, imageUrls, (p) => {
+    onProgress?.(Math.min(95, 5 + Math.round((p / 100) * videoShare)));
+  });
+
+  let cachedVideos = 0;
+  let vaultDirty = false;
+  for (let i = 0; i < videoRecords.length; i++) {
+    const rec = videoRecords[i];
+    if (rec.cdnUrl) {
+      const existingBlob = await readStoredBinaryBlob(rec.id, 'video/mp4');
+      if (!existingBlob) {
+        try {
+          const resp = await fetch(rec.cdnUrl);
+          if (resp.ok) {
+            const blob = await resp.blob();
+            if (blob.size > 0) {
+              await storeBinaryPhotoBlob(rec.id, blob);
+              cachedVideos++;
+            }
+          }
+        } catch {
+          // Ignore network error if already offline
+        }
+      } else {
+        cachedVideos++;
+      }
+    }
+    if (rec.reverseCdnUrl) {
+      const existingRev = await readStoredBinaryBlob(`${rec.id}:rev`, 'video/mp4');
+      if (!existingRev) {
+        try {
+          const resp = await fetch(rec.reverseCdnUrl);
+          if (resp.ok) {
+            const blob = await resp.blob();
+            if (blob.size > 0) {
+              await storeBinaryPhotoBlob(`${rec.id}:rev`, blob);
+              rec.hasReverseBlob = true;
+              vaultDirty = true;
+            }
+          }
+        } catch {
+          // Ignore
+        }
+      }
+    }
+    const basePct = 5 + videoShare;
+    const remPct = 95 - basePct;
+    onProgress?.(
+      Math.min(99, basePct + Math.round(((i + 1) / Math.max(1, videoRecords.length)) * remPct)),
+    );
+  }
+
+  if (vaultDirty) {
+    await saveVaultState(vault);
+  }
+  onProgress?.(100);
+  return { cachedAssets: packRes.cachedCount, cachedVideos };
 }
 
 export async function downloadUpdatedStaticBundle(): Promise<void> {

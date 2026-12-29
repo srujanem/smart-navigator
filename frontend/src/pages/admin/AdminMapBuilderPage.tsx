@@ -2769,10 +2769,10 @@ export const AdminMapBuilderPage: React.FC = () => {
             type="button"
             onClick={() => setQrModalOpen(true)}
             className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-extrabold text-emerald-900 ring-1 ring-emerald-200 hover:bg-emerald-100 transition"
-            title="Print QR stickers for room doors"
+            title="Print an A4 Entrance Gate Poster or individual Room Door QR Stickers"
           >
             <QrCode className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-            <span>Print Door QRs</span>
+            <span>Gate Poster &amp; QRs</span>
           </button>
 
           <button
