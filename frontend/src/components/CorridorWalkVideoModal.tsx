@@ -130,10 +130,10 @@ export const CorridorWalkVideoModal: React.FC<CorridorWalkVideoModalProps> = ({
             </div>
             <div className="min-w-0">
               <h2 className="font-display text-base sm:text-lg font-extrabold text-slate-950 truncate">
-                Blueprint + Video Smart Auto-Mapper
+                Upload Floor Plan &amp; Hallway Video
               </h2>
               <p className="text-xs text-slate-500 truncate">
-                {venueName} · Auto-plots blueprint rooms &amp; recognizes video door numbers
+                {venueName} · Automatically adds rooms, door photos, and walking video
               </p>
             </div>
           </div>
@@ -152,11 +152,11 @@ export const CorridorWalkVideoModal: React.FC<CorridorWalkVideoModalProps> = ({
         <div className="rounded-2xl bg-slate-50 p-3.5 ring-1 ring-slate-200/80 text-xs text-slate-700 space-y-1.5">
           <div className="font-extrabold text-slate-900 flex items-center gap-1.5">
             <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
-            <span>How Blueprint + Video Fusion Works:</span>
+            <span>Easy 2-Step Setup:</span>
           </div>
           <p className="leading-relaxed text-slate-600">
-            <strong>1. Floor Blueprint:</strong> RapidOCR scans your uploaded floorplan / paper sketch to plot exact room coordinates.{' '}
-            <strong>2. Walkthrough Video:</strong> Walk down the corridor pausing ~1s at room doors — RapidOCR reads each door number, attaches sharp photos directly onto the matching blueprint room, interpolates intermediate stops along the hallway, and connects all walkable routes!
+            <strong>1. Floor Plan:</strong> Attach a floor plan or clear hand-drawn map with room numbers written on it.{' '}
+            <strong>2. Hallway Video:</strong> Walk down the hallway recording a clear video — we read the door numbers, attach clear room photos, and save the walking video for visitors!
           </p>
         </div>
 

@@ -489,7 +489,7 @@ export const VenueCard: React.FC<VenueCardProps> = ({ venue, dark = false }) => 
           {venue.stats.photos > 0 && (
             <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-emerald-500/20 backdrop-blur-md px-2.5 py-0.5 text-[10px] font-bold text-emerald-200 ring-1 ring-emerald-400/35">
               <Sparkles className="h-2.5 w-2.5 text-emerald-300" />
-              Visual AI Ready
+              Live Map
             </span>
           )}
         </div>
@@ -596,7 +596,7 @@ export const VenueCard: React.FC<VenueCardProps> = ({ venue, dark = false }) => 
                 dark ? 'text-slate-400' : 'text-slate-500'
               }`}
             >
-              3D Glass Twin · Photo AI · A*
+              Floor Map &amp; Video Walk
             </span>
             <span
               className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold text-white shadow-md transition-all duration-300 group-hover:translate-x-0.5 group-hover:shadow-lg"
@@ -604,7 +604,7 @@ export const VenueCard: React.FC<VenueCardProps> = ({ venue, dark = false }) => 
                 background: `linear-gradient(135deg, ${accent}, #4f46e5)`,
               }}
             >
-              Launch Twin
+              Open Map
               <ArrowUpRight className="h-3.5 w-3.5" />
             </span>
           </div>

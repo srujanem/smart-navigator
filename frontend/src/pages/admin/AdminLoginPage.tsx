@@ -127,7 +127,7 @@ export const AdminLoginPage: React.FC = () => {
         organization: regOrg.trim(),
         bio: regBio.trim(),
       });
-      navigate('/admin/dataset', { replace: true });
+      navigate('/admin/map-editor', { replace: true });
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Could not create uploader account.',
@@ -161,10 +161,10 @@ export const AdminLoginPage: React.FC = () => {
               <Compass className="h-6 w-6" />
             </div>
             <h1 className="font-display text-2xl font-extrabold tracking-tight">
-              Map Creator & Admin Vault
+              Admin Login &amp; Map Setup
             </h1>
             <p className="text-xs text-slate-400 max-w-sm mx-auto">
-              Create your own indoor maps by uploading real corridor & room photos — protected by multi-tenant account isolation.
+              Sign in or create a free account to add floor plans, room photos, and hallway videos for your building.
             </p>
           </div>
 

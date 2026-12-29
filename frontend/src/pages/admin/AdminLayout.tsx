@@ -44,14 +44,14 @@ const SELECTED_VENUE_KEY = 'navigator_admin_selected_venue';
 
 const DIRECT_TABS = [
   {
-    to: '/admin/dataset',
-    label: 'Photos',
-    icon: Camera,
+    to: '/admin/map-editor',
+    label: '1. Map Setup',
+    icon: MapIcon,
   },
   {
-    to: '/admin/map-editor',
-    label: 'Map',
-    icon: MapIcon,
+    to: '/admin/dataset',
+    label: '2. Room Photos',
+    icon: Camera,
   },
   {
     to: '/admin/people',
@@ -205,14 +205,14 @@ export const AdminLayout: React.FC = () => {
     );
   }
 
-  // Send /admin directly to Photos so admin never lands on confusing analytics charts
+  // Send /admin directly to 1. Map Setup so admin starts on the simple 1-2-3 setup guide
   if (location.pathname === '/admin' || location.pathname === '/admin/') {
     return (
       <Navigate
         to={
           selectedSlug
-            ? `/admin/dataset?venue=${encodeURIComponent(selectedSlug)}`
-            : '/admin/dataset'
+            ? `/admin/map-editor?venue=${encodeURIComponent(selectedSlug)}`
+            : '/admin/map-editor'
         }
         replace
       />

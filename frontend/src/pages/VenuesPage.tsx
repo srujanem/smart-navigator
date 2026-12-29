@@ -2,16 +2,12 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Briefcase,
-  Building2,
-  Camera,
   Compass,
   GraduationCap,
   Hospital,
-  MapPin,
+  Plus,
   Search,
-  ShieldCheck,
   ShoppingBag,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { Navbar } from '../components/Navbar';
@@ -25,9 +21,9 @@ const TYPE_FILTERS: {
   label: string;
   icon: React.ReactNode;
 }[] = [
-  { key: 'all', label: 'All Venues', icon: <Compass className="h-3.5 w-3.5" /> },
+  { key: 'all', label: 'All Buildings', icon: <Compass className="h-3.5 w-3.5" /> },
+  { key: 'campus', label: 'Campus / Hostel', icon: <GraduationCap className="h-3.5 w-3.5" /> },
   { key: 'hospital', label: 'Hospital', icon: <Hospital className="h-3.5 w-3.5" /> },
-  { key: 'campus', label: 'Campus', icon: <GraduationCap className="h-3.5 w-3.5" /> },
   { key: 'mall', label: 'Mall', icon: <ShoppingBag className="h-3.5 w-3.5" /> },
   { key: 'office', label: 'Office', icon: <Briefcase className="h-3.5 w-3.5" /> },
 ];
@@ -47,7 +43,7 @@ export const VenuesPage: React.FC = () => {
       setVenues(data);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Unable to fetch venues directory.',
+        err instanceof Error ? err.message : 'Unable to load buildings right now.',
       );
     } finally {
       setLoading(false);
@@ -72,94 +68,41 @@ export const VenuesPage: React.FC = () => {
     });
   }, [venues, query, typeFilter]);
 
-  const totals = useMemo(() => {
-    return venues.reduce(
-      (acc, v) => {
-        acc.buildings += v.stats.buildings;
-        acc.places += v.stats.places;
-        acc.photos += v.stats.photos;
-        return acc;
-      },
-      { buildings: 0, places: 0, photos: 0 },
-    );
-  }, [venues]);
-
   return (
     <div className="visitor-surface venue-aurora-backdrop min-h-[100dvh] w-full max-w-[100vw] overflow-x-clip bg-slate-50 text-slate-900 flex flex-col">
       <Navbar variant="dark" />
 
-      {/* Cinema Aurora Header Banner */}
-      <div className="relative overflow-hidden bg-[#070B18] text-white border-b border-white/10 spatial-grid-dark">
-        <div className="aurora-orb pointer-events-none absolute -top-28 left-1/4 h-96 w-96 rounded-full bg-cyan-500/20 blur-[120px]" />
-        <div className="aurora-orb pointer-events-none absolute -bottom-24 right-1/4 h-80 w-80 rounded-full bg-indigo-600/25 blur-[120px]" />
-
-        <div className="relative z-10 mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-12 sm:py-14">
-          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+      {/* Clean Friendly Header */}
+      <div className="relative overflow-hidden bg-[#070B18] text-white border-b border-white/10">
+        <div className="relative z-10 mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-9 sm:py-11">
+          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5">
             <div>
-              <div className="inline-flex items-center gap-1.5 rounded-full bg-cyan-500/15 px-3 py-1 text-xs font-bold uppercase tracking-wider text-cyan-300 ring-1 ring-cyan-400/30 mb-3">
-                <Sparkles className="h-3.5 w-3.5" />
-                Live 3D Digital Twins
-              </div>
-              <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight">
-                Indoor Navigation Venues
+              <h1 className="font-display text-2xl sm:text-4xl font-extrabold tracking-tight">
+                Choose a Building
               </h1>
-              <p className="mt-2.5 text-sm sm:text-base text-slate-300 max-w-2xl leading-relaxed">
-                Select any hospital, university campus, civic complex, or custom uploader map to pinpoint your spot via still photo and navigate in realistic 3D or 2D.
+              <p className="mt-1.5 text-sm sm:text-base text-slate-300 max-w-2xl">
+                Tap any building below to view its floor map, search rooms, and follow step-by-step video directions.
               </p>
             </div>
 
             <Link
-              to="/admin/login?mode=register"
-              className="inline-flex items-center gap-2 self-start lg:self-auto rounded-2xl bg-emerald-500/15 px-4 py-3 text-xs font-extrabold text-emerald-200 ring-1 ring-emerald-400/35 hover:bg-emerald-500/25 transition shrink-0"
+              to="/admin/map-editor"
+              className="inline-flex items-center gap-2 self-start lg:self-auto rounded-2xl bg-emerald-500 px-4 py-3 text-xs font-extrabold text-slate-950 shadow-lg hover:bg-emerald-400 transition shrink-0"
             >
-              <ShieldCheck className="h-4 w-4 text-emerald-400" />
-              Create & Upload Your Own Venue
+              <Plus className="h-4 w-4" />
+              Add Your Building Map
             </Link>
           </div>
 
-          {/* Live Platform Telemetry Strip */}
-          {venues.length > 0 && (
-            <div className="mt-7 grid grid-cols-2 sm:grid-cols-4 gap-3 max-w-3xl">
-              <div className="rounded-2xl bg-white/[0.05] px-4 py-2.5 ring-1 ring-white/10 backdrop-blur-md">
-                <div className="flex items-center gap-1.5 text-lg font-display font-extrabold text-white">
-                  <Compass className="h-4 w-4 text-cyan-400" />
-                  {venues.length}
-                </div>
-                <div className="text-[11px] text-slate-400">Active Digital Twins</div>
-              </div>
-              <div className="rounded-2xl bg-white/[0.05] px-4 py-2.5 ring-1 ring-white/10 backdrop-blur-md">
-                <div className="flex items-center gap-1.5 text-lg font-display font-extrabold text-white">
-                  <Building2 className="h-4 w-4 text-indigo-400" />
-                  {totals.buildings}
-                </div>
-                <div className="text-[11px] text-slate-400">Mapped Buildings</div>
-              </div>
-              <div className="rounded-2xl bg-white/[0.05] px-4 py-2.5 ring-1 ring-white/10 backdrop-blur-md">
-                <div className="flex items-center gap-1.5 text-lg font-display font-extrabold text-white">
-                  <MapPin className="h-4 w-4 text-emerald-400" />
-                  {totals.places}
-                </div>
-                <div className="text-[11px] text-slate-400">Indexed Destinations</div>
-              </div>
-              <div className="rounded-2xl bg-white/[0.05] px-4 py-2.5 ring-1 ring-white/10 backdrop-blur-md">
-                <div className="flex items-center gap-1.5 text-lg font-display font-extrabold text-white">
-                  <Camera className="h-4 w-4 text-amber-400" />
-                  {totals.photos}
-                </div>
-                <div className="text-[11px] text-slate-400">HDR Landmark Photos</div>
-              </div>
-            </div>
-          )}
-
           {/* Search & Type Filter Bar */}
-          <div className="mt-7 flex flex-col md:flex-row items-stretch md:items-center gap-3">
+          <div className="mt-6 flex flex-col md:flex-row items-stretch md:items-center gap-3">
             <div className="relative flex-1 max-w-xl">
               <Search className="absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
               <input
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search venue, city, or campus..."
+                placeholder="Search by building name or city..."
                 className="input-dark pl-10 pr-9 py-2.5"
               />
               {query && (
@@ -199,7 +142,7 @@ export const VenuesPage: React.FC = () => {
       </div>
 
       {/* Venue Cards Grid */}
-      <main className="mx-auto w-full max-w-7xl flex-1 px-4 sm:px-6 lg:px-8 py-10">
+      <main className="mx-auto w-full max-w-7xl flex-1 px-4 sm:px-6 lg:px-8 py-8">
         {loading ? (
           <VenuesGridSkeleton />
         ) : error ? (
@@ -207,10 +150,10 @@ export const VenuesPage: React.FC = () => {
         ) : filtered.length === 0 ? (
           <div className="card rounded-2xl bg-white p-12 text-center ring-1 ring-slate-200 shadow-soft">
             <h3 className="font-display text-lg font-bold text-slate-900">
-              No matching venues found
+              No matching buildings found
             </h3>
             <p className="mt-1 text-sm text-slate-500">
-              Try clearing your search filter or selecting "All Venues".
+              Try clearing your search or selecting &ldquo;All Buildings&rdquo;.
             </p>
             <button
               type="button"
@@ -220,23 +163,15 @@ export const VenuesPage: React.FC = () => {
               }}
               className="mt-4 btn-ghost text-xs"
             >
-              Reset Filters
+              Show All Buildings
             </button>
           </div>
         ) : (
-          <>
-            <div className="mb-5 flex items-center justify-between text-xs font-medium visitor-muted text-slate-500">
-              <span>
-                Showing <strong className="visitor-heading text-slate-900">{filtered.length}</strong>{' '}
-                {filtered.length === 1 ? 'venue' : 'venues'}
-              </span>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-7">
-              {filtered.map((v) => (
-                <VenueCard key={v.id} venue={v} />
-              ))}
-            </div>
-          </>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {filtered.map((v) => (
+              <VenueCard key={v.id} venue={v} />
+            ))}
+          </div>
         )}
       </main>
     </div>

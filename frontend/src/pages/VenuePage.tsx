@@ -10,13 +10,11 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   ArrowLeft,
   ArrowRight,
-  Bot,
   Box,
   Camera,
   Check,
   CheckCircle2,
   Compass,
-  Download,
   Flag,
   Footprints,
   GraduationCap,
@@ -34,10 +32,8 @@ import {
   Search,
   Share2,
   ShieldCheck,
-  Siren,
   Sparkles,
   Sun,
-  Upload,
   User,
   Users,
   X,
@@ -51,14 +47,12 @@ import { StatusChip, VenueTypeBadge } from '../components/StatusChip';
 import { ErrorState, Skeleton3D, VenueHubSkeleton } from '../components/ErrorState';
 import { Canvas3DErrorBoundary } from '../components/ErrorBoundary';
 import {
-  computeNearestRoute,
   getVenue,
   getVenueGraph,
   getVenuePeople,
   mediaUrl,
   searchVenue,
 } from '../lib/api';
-import { getSavedOfflineVenues, saveVenueOfflinePack } from '../lib/cloudSync';
 import { getVenueExamRules, lookupExamOrEvent } from '../lib/examStore';
 import {
   formatDistanceUnit,
@@ -137,15 +131,12 @@ export const VenuePage: React.FC = () => {
   const [locateOpen, setLocateOpen] = useState(false);
   const [qrScanOpen, setQrScanOpen] = useState(false);
   const [droppedFile, setDroppedFile] = useState<File | null>(null);
-  const [heroDragActive, setHeroDragActive] = useState(false);
   const [queuedDest, setQueuedDest] = useState<{
     nodeId: string;
     name: string;
   } | null>(null);
-  const [manualSelectValue, setManualSelectValue] = useState('');
-  const [copiedSpotLink, setCopiedSpotLink] = useState(false);
 
-  // Nearest SOS / Facility Routing State
+  // Friendly notice banner
   const [nearestNotice, setNearestNotice] = useState<string | null>(null);
 
   // Multi-Stop Visit Checklist State
@@ -157,12 +148,8 @@ export const VenuePage: React.FC = () => {
   const [searching, setSearching] = useState(false);
   const [listening, setListening] = useState(false);
 
-  // Offline Pack State
+  // Issue reporter modal
   const [reportIssueOpen, setReportIssueOpen] = useState(false);
-  const [savingOfflinePct, setSavingOfflinePct] = useState<number | null>(null);
-  const [savedOfflineReady, setSavedOfflineReady] = useState<boolean>(() =>
-    Boolean(getSavedOfflineVenues()[slug]),
-  );
 
   // Twin & Places State (default 2D floorplan for instant clarity & blueprint visibility)
   const [twinMode, setTwinMode] = useState<'3d' | '2d'>('2d');
@@ -170,7 +157,6 @@ export const VenuePage: React.FC = () => {
   const [inspectedNode, setInspectedNode] = useState<GNode | null>(null);
   const [activeCategory, setActiveCategory] = useState<string>('all');
   const [showAllPlaces, setShowAllPlaces] = useState(false);
-  const [doorPadQuery, setDoorPadQuery] = useState('');
   const [failedPhotoUrls, setFailedPhotoUrls] = useState<Set<string>>(() => new Set());
   const markPhotoFailed = (rawUrl: string) => {
     setFailedPhotoUrls((prev) => {
@@ -346,44 +332,11 @@ export const VenuePage: React.FC = () => {
     });
   }, [placeNodes, activeCategory, sortByNearest, distanceOriginId, distancesByNodeId]);
 
-  const doorPadMatches = useMemo(() => {
-    const q = doorPadQuery.trim().toLowerCase();
-    if (!q) return [];
-    return placeNodes
-      .filter((n) => `${n.name} ${n.keywords}`.toLowerCase().includes(q))
-      .slice(0, 4);
-  }, [placeNodes, doorPadQuery]);
-
   const examHits = useMemo(() => {
     if (!graph || !searchQuery.trim()) return [];
     const rules = getVenueExamRules(slug, graph.nodes);
     return lookupExamOrEvent(searchQuery, rules);
   }, [slug, graph, searchQuery]);
-
-  const handleSaveCampusOffline = async () => {
-    if (!graph || savingOfflinePct !== null) return;
-    setSavingOfflinePct(5);
-    try {
-      const urls = graph.nodes
-        .map((n) => (n.photo_url ? mediaUrl(n.photo_url) : ''))
-        .filter(Boolean);
-      await saveVenueOfflinePack(slug, urls, (pct) => setSavingOfflinePct(pct));
-      setSavedOfflineReady(true);
-    } finally {
-      window.setTimeout(() => setSavingOfflinePct(null), 600);
-    }
-  };
-
-  const exampleQueries = useMemo(() => {
-    if (!venue) return ['nearest washroom', 'reception'];
-    if (venue.type === 'hospital') {
-      return ['heart doctor', 'blood test', 'nearest washroom', 'pharmacy', 'emergency'];
-    }
-    if (venue.type === 'campus') {
-      return ['4MT23CS024', 'pay exam fee', 'nearest washroom', 'AI Lab'];
-    }
-    return ['nearest washroom', 'help desk', 'cafeteria', 'elevator'];
-  }, [venue]);
 
   const startVoiceSearch = () => {
     const Ctor = getSpeechRecognitionCtor();
@@ -410,59 +363,31 @@ export const VenuePage: React.FC = () => {
   };
 
   const handleNavigateToDestination = (destNodeId: string, destName: string) => {
-    if (visitorLoc?.nodeId) {
+    const fromId = visitorLoc?.nodeId || entranceNode?.id || placeNodes[0]?.id || '';
+    if (fromId && fromId === destNodeId) {
+      const altStart = placeNodes.find((n) => n.id !== destNodeId);
+      if (!visitorLoc?.nodeId && altStart) {
+        navigate(
+          `/v/${slug}/route?from=${encodeURIComponent(altStart.id)}&to=${encodeURIComponent(destNodeId)}&fromEntrance=1`,
+        );
+        return;
+      }
+      setNearestNotice(
+        `Your starting point is already "${destName}". Pick a different room to go to, or change your starting spot above!`,
+      );
+      window.setTimeout(() => setNearestNotice(null), 4500);
+      return;
+    }
+    if (fromId) {
+      const fallbackFlag = visitorLoc?.nodeId ? '' : '&fromEntrance=1';
       navigate(
-        `/v/${slug}/route?from=${encodeURIComponent(visitorLoc.nodeId)}&to=${encodeURIComponent(destNodeId)}`,
+        `/v/${slug}/route?from=${encodeURIComponent(fromId)}&to=${encodeURIComponent(destNodeId)}${fallbackFlag}`,
       );
       return;
     }
     setQueuedDest({ nodeId: destNodeId, name: destName });
     setDroppedFile(null);
     setLocateOpen(true);
-  };
-
-  const handleNearestFacility = async (targetKind: string, label: string) => {
-    if (!slug) return;
-    const originId = visitorLoc?.nodeId ?? entranceNode?.id;
-    if (!originId) {
-      setLocateOpen(true);
-      return;
-    }
-    setNearestNotice(null);
-    try {
-      const r = await computeNearestRoute(slug, originId, targetKind, 'walk', {
-        headingDeg: visitorLoc?.headingDeg ?? null,
-      });
-      const fallbackFlag = visitorLoc?.nodeId ? '' : '&fromEntrance=1';
-      const emergencyFlag =
-        targetKind === 'emergency' || targetKind === 'exit' ? '&emergency=1' : '';
-      navigate(
-        `/v/${slug}/route?from=${encodeURIComponent(r.from_node)}&to=${encodeURIComponent(
-          r.to_node,
-        )}${emergencyFlag}${fallbackFlag}`,
-      );
-    } catch (err) {
-      setNearestNotice(
-        err instanceof Error
-          ? err.message
-          : `No mapped ${label.toLowerCase()} node found in this venue yet.`,
-      );
-      setTimeout(() => setNearestNotice(null), 4000);
-    }
-  };
-
-  const handleEmergencyRoute = () => {
-    const fromId = visitorLoc?.nodeId ?? entranceNode?.id;
-    if (venue?.emergency_node_id && fromId && fromId !== venue.emergency_node_id) {
-      const fallbackFlag = visitorLoc?.nodeId ? '' : '&fromEntrance=1';
-      navigate(
-        `/v/${slug}/route?from=${encodeURIComponent(fromId)}&to=${encodeURIComponent(
-          venue.emergency_node_id,
-        )}&emergency=1${fallbackFlag}`,
-      );
-      return;
-    }
-    void handleNearestFacility('exit', 'Emergency Exit');
   };
 
   const handleSpotConfirmed = (spot: ConfirmedSpot) => {
@@ -479,9 +404,9 @@ export const VenuePage: React.FC = () => {
     setSelectedLevel(spot.level);
     if (spot.activeLearningPromoted) {
       setActiveLearningToast(
-        '🧠 Active Learning: Your sharp photo was auto-indexed into this venue’s reference dataset!',
+        'Starting spot saved!',
       );
-      window.setTimeout(() => setActiveLearningToast(null), 6500);
+      window.setTimeout(() => setActiveLearningToast(null), 4500);
     }
     const targetDestId = queuedDest?.nodeId || spot.navigateToNodeId || null;
     if (targetDestId && targetDestId !== spot.nodeId) {
@@ -489,23 +414,6 @@ export const VenuePage: React.FC = () => {
       navigate(
         `/v/${slug}/route?from=${encodeURIComponent(spot.nodeId)}&to=${encodeURIComponent(targetDestId)}`,
       );
-    }
-  };
-
-  const handleShareMySpot = async (viaWhatsApp = false) => {
-    if (!visitorLoc || !venue) return;
-    const meetUrl = `${window.location.origin}/v/${encodeURIComponent(slug)}?meet=${encodeURIComponent(visitorLoc.nodeId)}`;
-    const text = `Meet me at ${visitorLoc.name} (${visitorLoc.buildingName}, ${formatLevel(visitorLoc.level, visitorLoc.floorName)}) inside ${venue.name}: ${meetUrl}`;
-    if (viaWhatsApp) {
-      window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
-      return;
-    }
-    try {
-      await navigator.clipboard.writeText(meetUrl);
-      setCopiedSpotLink(true);
-      setTimeout(() => setCopiedSpotLink(false), 2500);
-    } catch {
-      // Ignore
     }
   };
 
@@ -790,36 +698,41 @@ export const VenuePage: React.FC = () => {
       )}
 
       {/* =================================================================== */}
-      {/* GOOGLE-MAPS-STYLE INSTANT "FROM -> TO" NAVIGATION BAR               */}
+      {/* ONE SIMPLE, UNIFIED "GET DIRECTIONS" BOX (NO DUPLICATE HEROES!)     */}
       {/* =================================================================== */}
-      <div className="bg-gradient-to-b from-[#070B18] via-[#0B1329] to-slate-50 pt-4 sm:pt-7 pb-6 sm:pb-8">
-        <div className="mx-auto max-w-7xl px-3.5 sm:px-6 lg:px-8 space-y-4 sm:space-y-5">
-          {placeNodes.length >= 2 && (
-            <div className="rounded-3xl bg-white p-3.5 sm:p-4 shadow-xl ring-1 ring-slate-200/90 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-800 ring-1 ring-emerald-200">
-                    <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-                    Official Indoor Map
-                  </span>
-                  <span className="text-xs font-semibold text-slate-500">
-                    Pick your start &amp; destination for instant turn-by-turn directions
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setPrivacyOpen(true)}
-                  className="text-[11px] font-semibold text-slate-500 hover:text-indigo-600 underline"
-                >
-                  Privacy &amp; Camera Policy
-                </button>
+      <div className="bg-gradient-to-b from-[#070B18] via-[#0B1329] to-slate-50 pt-4 sm:pt-6 pb-6 sm:pb-8">
+        <div className="mx-auto max-w-7xl px-3.5 sm:px-6 lg:px-8 space-y-4">
+          <div className="rounded-3xl bg-white p-4 sm:p-6 shadow-xl ring-1 ring-slate-200/90 space-y-5">
+            {/* Card Header */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <div>
+                <h2 className="font-display text-lg sm:text-xl font-extrabold text-slate-950 flex items-center gap-2">
+                  <Navigation className="h-5 w-5 text-emerald-600" />
+                  Get Indoor Directions
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+                  Choose where you are starting and where you want to go — or tap any room below.
+                </p>
               </div>
+              <button
+                type="button"
+                onClick={() => setPrivacyOpen(true)}
+                className="text-xs font-semibold text-slate-500 hover:text-indigo-600 underline"
+              >
+                Privacy Info
+              </button>
+            </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
-                {/* 1. FROM (Start) */}
-                <div className="md:col-span-5 flex items-center gap-1.5">
+            {/* Step 1 & Step 2 Clean Two-Column Form */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
+              {/* 1. WHERE ARE YOU STARTING? */}
+              <div className="lg:col-span-5 space-y-1.5">
+                <label className="block text-xs font-extrabold uppercase tracking-wider text-slate-600">
+                  1. Where are you right now?
+                </label>
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
                   <select
-                    value={visitorLoc?.nodeId || entranceNode?.id || ''}
+                    value={visitorLoc?.nodeId || entranceNode?.id || placeNodes[0]?.id || ''}
                     onChange={(e) => {
                       const picked = placeNodes.find((p) => p.id === e.target.value);
                       if (!picked) return;
@@ -835,15 +748,17 @@ export const VenuePage: React.FC = () => {
                       });
                       setSelectedLevel(picked.level);
                     }}
-                    aria-label="Starting room"
-                    className="min-h-[44px] flex-1 rounded-xl bg-slate-50 px-3 py-2 text-xs font-bold text-slate-900 ring-1 ring-slate-200 focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                    aria-label="Your current room or entrance"
+                    className="min-h-[46px] flex-1 min-w-[180px] rounded-2xl bg-slate-50 px-3.5 py-2.5 text-sm font-bold text-slate-900 ring-1 ring-slate-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-cyan-500"
                   >
+                    {placeNodes.length === 0 && <option value="">No rooms added yet</option>}
                     {placeNodes.map((n) => (
                       <option key={n.id} value={n.id}>
-                        From: {n.name} ({formatLevel(n.level, n.floor_name)})
+                        {n.name} ({formatLevel(n.level, n.floor_name)})
                       </option>
                     ))}
                   </select>
+
                   <button
                     type="button"
                     onClick={() => {
@@ -851,451 +766,259 @@ export const VenuePage: React.FC = () => {
                       setDroppedFile(null);
                       setLocateOpen(true);
                     }}
-                    className="flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-xl bg-cyan-50 text-cyan-800 ring-1 ring-cyan-200 hover:bg-cyan-100 transition"
-                    title="Detect starting spot from a photo"
-                    aria-label="Detect start spot by photo"
+                    className="min-h-[46px] inline-flex items-center justify-center gap-1.5 rounded-2xl bg-cyan-50 px-3.5 py-2 text-xs font-extrabold text-cyan-900 ring-1 ring-cyan-200 hover:bg-cyan-100 transition shrink-0"
+                    title="Take a photo of the nearest door number to set your spot"
                   >
-                    <Camera className="h-4 w-4" />
+                    <Camera className="h-4 w-4 text-cyan-700" />
+                    <span>Door Photo</span>
                   </button>
+
                   <button
                     type="button"
                     onClick={() => setQrScanOpen(true)}
-                    className="flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-800 ring-1 ring-indigo-200 hover:bg-indigo-100 transition"
-                    title="Scan door QR code"
-                    aria-label="Scan door QR code"
+                    className="min-h-[46px] inline-flex items-center justify-center gap-1.5 rounded-2xl bg-indigo-50 px-3 py-2 text-xs font-extrabold text-indigo-900 ring-1 ring-indigo-200 hover:bg-indigo-100 transition shrink-0"
+                    title="Scan a door QR code sticker"
                   >
-                    <QrCode className="h-4 w-4" />
+                    <QrCode className="h-4 w-4 text-indigo-700" />
+                    <span>QR</span>
                   </button>
                 </div>
+              </div>
 
-                {/* 2. TO (Destination) */}
-                <div className="md:col-span-5">
+              {/* 2. WHERE DO YOU WANT TO GO? */}
+              <div className="lg:col-span-5 space-y-1.5">
+                <label className="block text-xs font-extrabold uppercase tracking-wider text-indigo-600">
+                  2. Where do you want to go?
+                </label>
+                <div className="flex items-center gap-2">
                   <select
                     value={quickDestId}
                     onChange={(e) => setQuickDestId(e.target.value)}
                     aria-label="Destination room"
-                    className="min-h-[44px] w-full rounded-xl bg-slate-50 px-3 py-2 text-xs font-bold text-slate-900 ring-1 ring-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    className="min-h-[46px] flex-1 rounded-2xl bg-slate-50 px-3.5 py-2.5 text-sm font-bold text-slate-900 ring-1 ring-slate-200 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   >
-                    <option value="">Where do you want to go?</option>
+                    <option value="">Choose destination room...</option>
                     {placeNodes
-                      .filter((n) => n.id !== (visitorLoc?.nodeId || entranceNode?.id))
+                      .filter(
+                        (n) =>
+                          n.id !==
+                          (visitorLoc?.nodeId || entranceNode?.id || placeNodes[0]?.id),
+                      )
                       .map((n) => {
                         const distM = distancesByNodeId[n.id]?.distance_m;
                         return (
                           <option key={n.id} value={n.id}>
-                            To: {n.name} ({formatLevel(n.level, n.floor_name)}
+                            {n.name} ({formatLevel(n.level, n.floor_name)}
                             {distM ? ` · ${formatDistanceUnit(distM, distUnit)}` : ''})
                           </option>
                         );
                       })}
                   </select>
                 </div>
+              </div>
 
-                {/* 3. START NAVIGATION BUTTON */}
-                <div className="md:col-span-2">
-                  <button
-                    type="button"
-                    disabled={!quickDestId}
-                    onClick={() => {
-                      const fromId = visitorLoc?.nodeId || entranceNode?.id;
-                      if (!fromId || !quickDestId) return;
-                      navigate(
-                        `/v/${encodeURIComponent(slug)}/route?from=${encodeURIComponent(fromId)}&to=${encodeURIComponent(quickDestId)}`,
-                      );
-                    }}
-                    className="min-h-[44px] w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 px-4 py-2 text-xs font-black text-slate-950 shadow-md hover:brightness-105 disabled:opacity-45 transition"
-                  >
-                    <Navigation className="h-4 w-4" />
-                    <span>Go</span>
-                  </button>
-                </div>
+              {/* 3. BIG START BUTTON */}
+              <div className="lg:col-span-2">
+                <button
+                  type="button"
+                  disabled={!quickDestId}
+                  onClick={() => {
+                    const dest = placeNodes.find((p) => p.id === quickDestId);
+                    if (!quickDestId) return;
+                    handleNavigateToDestination(quickDestId, dest?.name || 'Destination');
+                  }}
+                  className="min-h-[46px] w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-500 to-cyan-500 px-4 py-2.5 text-sm font-black text-slate-950 shadow-md hover:brightness-105 disabled:opacity-40 transition"
+                >
+                  <Navigation className="h-4 w-4" />
+                  <span>Show Way</span>
+                </button>
               </div>
             </div>
-          )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-stretch">
-            {/* Prominent "Where am I? Upload Photo" Hero Card (Second on Mobile so Search is immediately at thumb reach) */}
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setHeroDragActive(true);
-              }}
-              onDragLeave={() => setHeroDragActive(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setHeroDragActive(false);
-                const f = e.dataTransfer.files?.[0];
-                if (f && f.type.startsWith('image/')) {
-                  setQueuedDest(null);
-                  setDroppedFile(f);
-                  setLocateOpen(true);
-                }
-              }}
-              className={`order-2 lg:order-1 lg:col-span-5 relative rounded-3xl p-4 sm:p-6 text-white transition-all overflow-hidden flex flex-col justify-between ${
-                heroDragActive
-                  ? 'bg-cyan-950 ring-2 ring-cyan-400 scale-[1.01]'
-                  : 'bg-gradient-to-br from-[#0F1B3D] via-[#0C1530] to-[#080E20] ring-1 ring-white/15 shadow-2xl'
-              }`}
-            >
-              <div className="pointer-events-none absolute -right-12 -top-12 h-44 w-44 rounded-full bg-cyan-500/20 blur-3xl" />
-
-              <div className="relative z-10 space-y-3">
-                <div className="inline-flex items-center gap-1.5 rounded-full bg-cyan-500/15 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-cyan-300 ring-1 ring-cyan-400/30">
-                  <MapPin className="h-3.5 w-3.5" />
-                  Step 1 · Your Starting Point
-                </div>
-
-                <h2 className="font-display text-2xl font-extrabold leading-tight">
-                  Where are you right now?
-                </h2>
-                <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                  Pick your current room/entrance below, or snap a photo of the nearest room door so we detect it automatically.
-                </p>
-
-                {visitorLoc && (
-                  <div className="rounded-2xl bg-emerald-500/15 px-3.5 py-2.5 ring-1 ring-emerald-400/30 text-xs flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-                      <div className="truncate">
-                        <span className="text-emerald-200">Starting at: </span>
-                        <strong className="text-white">{visitorLoc.name}</strong>
-                        <span className="text-emerald-300/80 ml-1">
-                          ({formatLevel(visitorLoc.level, visitorLoc.floorName)})
-                        </span>
-                      </div>
-                    </div>
+            {/* Search by typing or voice */}
+            <div className="space-y-2.5 pt-1">
+              <div className="relative flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Search className="absolute left-3.5 top-3.5 h-4 w-4 text-slate-400" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Or type a room number, person, lift, or washroom..."
+                    className="w-full min-h-[44px] rounded-2xl bg-slate-50 pl-10 pr-10 py-2.5 text-sm font-medium text-slate-900 ring-1 ring-slate-200/90 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  {searchQuery && (
                     <button
                       type="button"
-                      onClick={() => setVisitorLoc(null)}
-                      className="text-emerald-300 hover:text-white shrink-0"
-                      title="Clear start location"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-3.5 top-3 text-slate-400 hover:text-slate-700"
+                      aria-label="Clear search"
                     >
                       <X className="h-4 w-4" />
                     </button>
-                  </div>
-                )}
-              </div>
-
-              <div className="relative z-10 mt-5 space-y-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setQueuedDest(null);
-                    setDroppedFile(null);
-                    setLocateOpen(true);
-                  }}
-                  className="w-full flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-cyan-400 via-sky-500 to-indigo-600 px-4 py-3.5 text-sm font-extrabold text-white shadow-lg shadow-cyan-500/25 hover:from-cyan-300 hover:to-indigo-500 transition"
-                >
-                  <Camera className="h-4 w-4 shrink-0" />
-                  <span>{visitorLoc ? 'Re-check Spot with Photo' : 'Snap / Upload Door Photo'}</span>
-                </button>
-
-                {/* Manual Start Selector */}
-                <div className="flex items-center gap-2 pt-1">
-                  <select
-                    value={manualSelectValue}
-                    onChange={(e) => {
-                      const id = e.target.value;
-                      setManualSelectValue('');
-                      const found = placeNodes.find((n) => n.id === id);
-                      if (found) {
-                        setVisitorLoc({
-                          nodeId: found.id,
-                          name: found.name,
-                          buildingName: found.building_name,
-                          level: found.level,
-                          floorName: found.floor_name,
-                          headingDeg: null,
-                          source: 'manual',
-                          updatedAt: Date.now(),
-                        });
-                      }
-                    }}
-                    className="flex-1 min-h-[42px] rounded-xl bg-white/[0.08] px-3 py-2 text-xs font-semibold text-white ring-1 ring-white/15 focus:outline-none focus:ring-2 focus:ring-cyan-400"
-                    aria-label="Pick starting location manually"
-                  >
-                    <option value="" className="text-slate-900">
-                      Or pick your current room / entrance...
-                    </option>
-                    {placeNodes.map((n) => (
-                      <option key={n.id} value={n.id} className="text-slate-900">
-                        {n.name} ({formatLevel(n.level, n.floor_name)})
-                      </option>
-                    ))}
-                  </select>
-
-                  {entranceNode && visitorLoc?.nodeId !== entranceNode.id && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setVisitorLoc({
-                          nodeId: entranceNode.id,
-                          name: entranceNode.name,
-                          buildingName: entranceNode.building_name,
-                          level: entranceNode.level,
-                          floorName: entranceNode.floor_name,
-                          headingDeg: null,
-                          source: 'manual',
-                          updatedAt: Date.now(),
-                        })
-                      }
-                      className="shrink-0 min-h-[42px] rounded-xl bg-white/10 px-3 py-2 text-xs font-semibold text-cyan-300 ring-1 ring-white/15 hover:bg-white/15 transition"
-                    >
-                      Main Entrance
-                    </button>
                   )}
                 </div>
+
+                <button
+                  type="button"
+                  onClick={startVoiceSearch}
+                  className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ring-1 transition ${
+                    listening
+                      ? 'bg-rose-600 text-white ring-rose-400 animate-pulse'
+                      : 'bg-slate-100 text-slate-700 ring-slate-200 hover:bg-indigo-50 hover:text-indigo-600'
+                  }`}
+                  title="Search by speaking"
+                  aria-label="Voice search"
+                >
+                  {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                </button>
               </div>
-            </div>
 
-            {/* Smart Destination, Symptom & Doctor Search Card (First on Mobile for instant 1-tap routing!) */}
-            <div className="card order-1 lg:order-2 lg:col-span-7 rounded-3xl bg-white p-4 sm:p-6 shadow-lift ring-1 ring-slate-900/[0.07] flex flex-col justify-between">
-              <div className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <span className="inline-flex items-center gap-1 text-xs font-bold uppercase tracking-wider text-indigo-600">
-                      <Navigation className="h-3.5 w-3.5" />
-                      Step 2 · Pick Your Destination
-                    </span>
-                    <h2 className="font-display text-xl sm:text-2xl font-extrabold text-slate-950 mt-0.5">
-                      Where do you want to go?
-                    </h2>
-                  </div>
-                </div>
-
-                {/* Search Input + Voice Mic */}
-                <div className="relative flex items-center gap-2">
-                  <div className="relative flex-1">
-                    <Search className="absolute left-4 top-3.5 h-5 w-5 text-slate-400" />
-                    <input
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search room number, stairs, lift, washroom..."
-                      className="w-full rounded-2xl bg-slate-50 pl-11 pr-10 py-3.5 text-sm font-medium text-slate-900 ring-1 ring-slate-200/90 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    />
-                    {searchQuery && (
-                      <button
-                        type="button"
-                        onClick={() => setSearchQuery('')}
-                        className="absolute right-3.5 top-3.5 text-slate-400 hover:text-slate-700"
-                        aria-label="Clear search"
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
-                    )}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={startVoiceSearch}
-                    className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl ring-1 transition ${
-                      listening
-                        ? 'bg-rose-600 text-white ring-rose-400 animate-pulse'
-                        : 'bg-slate-100 text-slate-700 ring-slate-200 hover:bg-indigo-50 hover:text-indigo-600'
-                    }`}
-                    title="Voice search"
-                    aria-label="Voice search"
-                  >
-                    {listening ? (
-                      <MicOff className="h-5 w-5" />
-                    ) : (
-                      <Mic className="h-5 w-5" />
-                    )}
-                  </button>
-                </div>
-
-                {/* Example Natural Queries + 1-Tap Instant Go-To Rooms */}
-                {!searchQuery && (
-                  <div className="space-y-3 pt-1">
-                    {/* 1-Tap Instant Go-To Rooms Visual Photo Carousel + Pill Bar */}
-                    {placeNodes.length > 0 && (
-                      <div className="rounded-2xl bg-gradient-to-r from-indigo-50/90 via-cyan-50/70 to-emerald-50/80 p-3 ring-1 ring-indigo-200/80 space-y-2.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-900">
-                            ⚡ 1-Tap Instant Go-To Rooms (No Typing Needed)
-                          </span>
-                          <span className="text-[10px] font-semibold text-indigo-700">
-                            Tap any room door to launch Street View →
-                          </span>
-                        </div>
-
-                        {/* Horizontal Visual Door Photo Cards */}
-                        <div className="flex gap-2.5 overflow-x-auto pb-1.5 thin-scrollbar snap-x">
-                          {placeNodes.slice(0, 14).map((rm) => (
-                            <button
-                              key={`visual-card-${rm.id}`}
-                              type="button"
-                              onClick={() => handleNavigateToDestination(rm.id, rm.name)}
-                              className="group snap-start shrink-0 w-32 sm:w-36 overflow-hidden rounded-2xl bg-slate-950 text-left ring-1 ring-slate-200/90 shadow-md hover:ring-2 hover:ring-indigo-500 active:scale-95 transition flex flex-col"
-                            >
-                                <div className="relative h-24 w-full bg-slate-900 overflow-hidden flex items-center justify-center">
-                                  {rm.photo_url && !failedPhotoUrls.has(rm.photo_url) ? (
-                                    <img
-                                      src={mediaUrl(rm.photo_url)}
-                                      alt={rm.name}
-                                      loading="lazy"
-                                      onError={() => markPhotoFailed(rm.photo_url!)}
-                                      className="h-full w-full object-cover object-center group-hover:scale-105 transition-transform duration-300"
-                                    />
-                                  ) : (
-                                    <div className="flex flex-col items-center justify-center text-slate-400">
-                                      <MapPin className="h-5 w-5 text-cyan-400" />
-                                    </div>
-                                  )}
-                                  <span className="absolute top-1.5 left-1.5 z-[2] rounded-md bg-slate-950/85 px-1.5 py-0.5 text-[9px] font-extrabold text-cyan-300 ring-1 ring-white/15">
-                                    {formatLevel(rm.level, rm.floor_name)}
-                                  </span>
-                                </div>
-                                <div className="p-2 bg-white flex-1 flex flex-col justify-between gap-1">
-                                  <div className="text-xs font-extrabold text-slate-900 truncate">
-                                    {rm.name}
-                                  </div>
-                                  <div className="inline-flex items-center gap-1 text-[10px] font-extrabold text-indigo-600 group-hover:text-indigo-700">
-                                    <Navigation className="h-2.5 w-2.5 shrink-0" />
-                                    <span>1-Tap Walk →</span>
-                                  </div>
-                                </div>
-                              </button>
-                            ))}
+              {/* Instant Search Results */}
+              {searchQuery.trim() !== '' && (
+                <div className="space-y-2">
+                  {examHits.map((hit) => (
+                    <div
+                      key={hit.rule.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-slate-900 p-3.5 text-white shadow"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <GraduationCap className="h-5 w-5 text-emerald-400 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-emerald-300">
+                            {hit.rule.title} {hit.computedSeat ? `· ${hit.computedSeat}` : ''}
+                          </div>
+                          <div className="font-display text-sm font-extrabold truncate">
+                            Room: {hit.rule.roomName}
                           </div>
                         </div>
-                      )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleNavigateToDestination(hit.rule.nodeId, hit.rule.roomName)
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-400 px-3.5 py-2 text-xs font-black text-slate-950"
+                      >
+                        <Navigation className="h-3.5 w-3.5" />
+                        <span>Show Way</span>
+                      </button>
+                    </div>
+                  ))}
 
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs text-slate-400 mr-1">Try asking:</span>
-                      {exampleQueries.map((eq) => (
+                  {searching && (
+                    <div className="flex items-center gap-2 text-xs text-slate-500 py-1.5">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
+                      Searching...
+                    </div>
+                  )}
+
+                  {!searching &&
+                    searchRes &&
+                    searchRes.results.length === 0 &&
+                    examHits.length === 0 && (
+                      <div className="rounded-xl bg-slate-50 p-3.5 text-center text-xs text-slate-500">
+                        No room or person matched &ldquo;{searchQuery}&rdquo;. Try another room number or tap a room below.
+                      </div>
+                    )}
+
+                  {searchRes && searchRes.results.length > 0 && (
+                    <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 rounded-2xl ring-1 ring-slate-200 bg-white thin-scrollbar">
+                      {searchRes.results.map((r) => (
                         <button
-                          key={eq}
+                          key={`${r.type}-${r.id}`}
                           type="button"
-                          onClick={() => setSearchQuery(eq)}
-                          className="min-h-[40px] rounded-full bg-slate-100 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition"
+                          onClick={() => handleNavigateToDestination(r.node_id, r.name)}
+                          className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left hover:bg-indigo-50/60 transition"
                         >
-                          "{eq}"
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div
+                              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                                r.type === 'person'
+                                  ? 'bg-indigo-100 text-indigo-700'
+                                  : 'bg-cyan-100 text-cyan-700'
+                              }`}
+                            >
+                              {r.type === 'person' ? (
+                                <User className="h-4 w-4" />
+                              ) : (
+                                <MapPin className="h-4 w-4" />
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="text-sm font-bold text-slate-900 truncate">
+                                  {r.name}
+                                </span>
+                                {r.status && <StatusChip status={r.status} />}
+                              </div>
+                              <div className="text-xs text-slate-500 truncate">{r.subtitle}</div>
+                            </div>
+                          </div>
+
+                          <span className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shrink-0">
+                            Show Way
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </span>
                         </button>
                       ))}
                     </div>
+                  )}
+                </div>
+              )}
+
+              {/* Quick 1-Tap Rooms Strip (No Typing Needed) */}
+              {!searchQuery && placeNodes.length > 0 && (
+                <div className="pt-1 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-extrabold text-slate-700">
+                      Quick-Tap Rooms (1 tap to start walking):
+                    </span>
+                    <span className="text-[11px] text-slate-400">Swipe for more →</span>
                   </div>
-                )}
-
-                {/* Search Results Panel (Including Instant Exam USN / Event Hall Matches!) */}
-                {searchQuery.trim() !== '' && (
-                  <div className="space-y-2.5 pt-1">
-                    {examHits.length > 0 && (
-                      <div className="space-y-2">
-                        {examHits.map((hit) => (
-                          <div
-                            key={hit.rule.id}
-                            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-gradient-to-r from-indigo-950 via-slate-900 to-emerald-950 p-3.5 text-white ring-2 ring-emerald-400/60 shadow-lg"
-                          >
-                            <div className="flex items-center gap-3 min-w-0">
-                              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/40">
-                                <GraduationCap className="h-5 w-5" />
-                              </div>
-                              <div className="min-w-0">
-                                <div className="flex flex-wrap items-center gap-1.5 text-xs font-extrabold text-emerald-300">
-                                  <span>🎓 {hit.rule.title}</span>
-                                  {hit.computedSeat && (
-                                    <span className="rounded-md bg-emerald-400 px-1.5 py-0.5 text-[10px] font-black text-slate-950">
-                                      {hit.computedSeat}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="font-display text-base font-extrabold text-white truncate">
-                                  Assigned Hall: {hit.rule.roomName}
-                                </div>
-                                <div className="text-[11px] text-slate-300 truncate">
-                                  Matched USN / Event: {hit.matchedQuery}
-                                </div>
-                              </div>
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleNavigateToDestination(hit.rule.nodeId, hit.rule.roomName)
-                              }
-                              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-400 to-cyan-400 px-4 py-2.5 text-xs font-black text-slate-950 shadow hover:brightness-105 active:scale-95 transition"
-                            >
-                              <Navigation className="h-3.5 w-3.5" />
-                              <span>Walk to Hall →</span>
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {searching && (
-                      <div className="flex items-center gap-2 text-xs text-slate-500 py-2">
-                        <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
-                        Searching places, symptoms & directory...
-                      </div>
-                    )}
-
-                    {searchRes?.interpreted && (
-                      <div className="flex items-center gap-2 rounded-xl bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-900 ring-1 ring-indigo-200">
-                        <Sparkles className="h-4 w-4 text-indigo-600 shrink-0" />
-                        <span>AI Intent Match: {searchRes.interpreted}</span>
-                      </div>
-                    )}
-
-                    {!searching && searchRes && searchRes.results.length === 0 && examHits.length === 0 && (
-                      <div className="rounded-xl bg-slate-50 p-4 text-center text-xs text-slate-500">
-                        No matching rooms, USNs, or staff for "{searchQuery}". Try another keyword or browse categories below.
-                      </div>
-                    )}
-
-                    {searchRes && searchRes.results.length > 0 && (
-                      <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 rounded-2xl ring-1 ring-slate-200 bg-white thin-scrollbar">
-                        {searchRes.results.map((r) => (
-                          <button
-                            key={`${r.type}-${r.id}`}
-                            type="button"
-                            onClick={() => handleNavigateToDestination(r.node_id, r.name)}
-                            className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left hover:bg-indigo-50/50 transition"
-                          >
-                            <div className="flex items-center gap-3 min-w-0">
-                              <div
-                                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                                  r.type === 'person'
-                                    ? 'bg-indigo-100 text-indigo-700'
-                                    : 'bg-cyan-100 text-cyan-700'
-                                }`}
-                              >
-                                {r.type === 'person' ? (
-                                  <User className="h-4 w-4" />
-                                ) : (
-                                  <MapPin className="h-4 w-4" />
-                                )}
-                              </div>
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-2">
-                                  <span className="text-sm font-bold text-slate-900 truncate">
-                                    {r.name}
-                                  </span>
-                                  {r.status && <StatusChip status={r.status} />}
-                                </div>
-                                <div className="text-xs text-slate-500 truncate">
-                                  {r.subtitle}
-                                </div>
-                              </div>
-                            </div>
-
-                            <span className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white shrink-0">
-                              Route
-                              <ArrowRight className="h-3.5 w-3.5" />
+                  <div className="flex gap-2.5 overflow-x-auto pb-1 thin-scrollbar snap-x">
+                    {placeNodes
+                      .filter(
+                        (rm) =>
+                          placeNodes.length <= 1 ||
+                          rm.id !== (visitorLoc?.nodeId || entranceNode?.id),
+                      )
+                      .slice(0, 14)
+                      .map((rm) => (
+                        <button
+                          key={`visual-card-${rm.id}`}
+                          type="button"
+                          onClick={() => handleNavigateToDestination(rm.id, rm.name)}
+                          className="group snap-start shrink-0 w-32 sm:w-36 overflow-hidden rounded-2xl bg-white text-left ring-1 ring-slate-200 shadow-sm hover:ring-2 hover:ring-emerald-500 active:scale-95 transition flex flex-col"
+                        >
+                          <div className="relative h-20 w-full bg-slate-900 overflow-hidden flex items-center justify-center">
+                            {rm.photo_url && !failedPhotoUrls.has(rm.photo_url) ? (
+                              <img
+                                src={mediaUrl(rm.photo_url)}
+                                alt={rm.name}
+                                loading="lazy"
+                                onError={() => markPhotoFailed(rm.photo_url!)}
+                                className="h-full w-full object-cover object-center group-hover:scale-105 transition-transform duration-300"
+                              />
+                            ) : (
+                              <MapPin className="h-5 w-5 text-cyan-400" />
+                            )}
+                            <span className="absolute top-1.5 left-1.5 rounded-md bg-slate-950/85 px-1.5 py-0.5 text-[9px] font-extrabold text-cyan-300">
+                              {formatLevel(rm.level, rm.floor_name)}
                             </span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
+                          </div>
+                          <div className="p-2.5 flex-1 flex flex-col justify-between gap-1">
+                            <div className="text-xs font-extrabold text-slate-900 truncate">
+                              {rm.name}
+                            </div>
+                            <div className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700">
+                              <Navigation className="h-3 w-3 shrink-0" />
+                              <span>Go Here →</span>
+                            </div>
+                          </div>
+                        </button>
+                      ))}
                   </div>
-                )}
-              </div>
-
-              {!searchQuery && (
-                <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                  <span>{venue.description}</span>
                 </div>
               )}
             </div>
@@ -1319,10 +1042,10 @@ export const VenuePage: React.FC = () => {
             <div>
               <h2 className="visitor-heading font-display text-xl sm:text-2xl font-extrabold text-slate-950 flex items-center gap-2">
                 <Compass className="h-6 w-6 text-indigo-600" />
-                Interactive Spatial Digital Twin
+                Building Floor Map
               </h2>
               <p className="visitor-muted text-xs sm:text-sm text-slate-500">
-                Click any room, department, lift, or entrance node to view its photo, set it as your location, or route straight there.
+                Tap any room on the map to see its photo, set it as your starting spot, or get directions.
               </p>
             </div>
 
@@ -1358,20 +1081,8 @@ export const VenuePage: React.FC = () => {
                 </div>
               )}
 
-              {/* 3D / 2D Mode Switcher */}
+              {/* Floor Map / 3D View Switcher */}
               <div className="flex items-center rounded-xl bg-slate-200/80 p-1">
-                <button
-                  type="button"
-                  onClick={() => setTwinMode('3d')}
-                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold transition ${
-                    twinMode === '3d'
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Box className="h-3.5 w-3.5 text-indigo-600" />
-                  3D Twin
-                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -1387,7 +1098,19 @@ export const VenuePage: React.FC = () => {
                   }`}
                 >
                   <MapIcon className="h-3.5 w-3.5 text-cyan-600" />
-                  2D Blueprint
+                  Floor Map
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTwinMode('3d')}
+                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold transition ${
+                    twinMode === '3d'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Box className="h-3.5 w-3.5 text-indigo-600" />
+                  3D View
                 </button>
               </div>
             </div>
@@ -1808,7 +1531,7 @@ export const VenuePage: React.FC = () => {
       {/* MOBILE THUMB-FRIENDLY BOTTOM QUICK ACTION BAR */}
       {tripStops.length === 0 && (
         <div className="sm:hidden fixed bottom-0 inset-x-0 z-30 border-t border-white/15 bg-[#070B18] px-2.5 pt-2 text-white safe-bottom-bar shadow-[0_-8px_28px_rgba(0,0,0,0.5)]">
-          <div className="grid grid-cols-4 gap-1.5">
+          <div className="grid grid-cols-3 gap-2">
             <button
               type="button"
               onClick={() => {
@@ -1816,26 +1539,26 @@ export const VenuePage: React.FC = () => {
                 setDroppedFile(null);
                 setLocateOpen(true);
               }}
-              className="flex min-h-[44px] items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-1.5 text-[11px] font-extrabold text-white whitespace-nowrap shadow-sm active:scale-[0.98]"
+              className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-2 text-xs font-extrabold text-white whitespace-nowrap shadow-sm active:scale-[0.98]"
             >
               <Camera className="h-3.5 w-3.5 shrink-0" />
-              <span>Snap</span>
+              <span>Door Photo</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setQrScanOpen(true)}
+              className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-indigo-500/25 px-2 text-xs font-extrabold text-indigo-200 ring-1 ring-indigo-400/40 active:scale-[0.98]"
+            >
+              <QrCode className="h-3.5 w-3.5 shrink-0" />
+              <span>Scan QR</span>
             </button>
             <button
               type="button"
               onClick={() => setReportIssueOpen(true)}
-              className="flex min-h-[44px] items-center justify-center gap-1 rounded-xl bg-amber-500/20 px-1.5 text-[11px] font-extrabold text-amber-200 ring-1 ring-amber-400/35 active:scale-[0.98]"
+              className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-amber-500/20 px-2 text-xs font-extrabold text-amber-200 ring-1 ring-amber-400/35 active:scale-[0.98]"
             >
               <Flag className="h-3.5 w-3.5 shrink-0" />
               <span>Report</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleEmergencyRoute}
-              className="flex min-h-[44px] items-center justify-center gap-1 rounded-xl bg-rose-600 px-1.5 text-[11px] font-extrabold text-white shadow-sm active:scale-[0.98]"
-            >
-              <Siren className="h-3.5 w-3.5 shrink-0" />
-              <span>Exit</span>
             </button>
           </div>
         </div>

@@ -1154,54 +1154,75 @@ export const RoutePage: React.FC = () => {
               </div>
             </div>
 
-            {/* Mobile Quick Actions Row (Clean 2-button thumb bar) */}
-            <div className="grid grid-cols-2 gap-2 lg:hidden">
+            {/* Mobile Quick Actions Row (Clean thumb bar) */}
+            <div className="flex items-center gap-1.5 lg:hidden">
               <button
                 type="button"
                 onClick={handlePlayNarration}
                 disabled={!route}
-                className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-extrabold transition active:scale-95 ${
-                  speaking
-                    ? 'bg-rose-600 text-white'
-                    : 'bg-indigo-600 text-white'
+                className={`flex-1 inline-flex h-10 items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-extrabold transition active:scale-95 ${
+                  speaking ? 'bg-rose-600 text-white' : 'bg-indigo-600 text-white'
                 }`}
                 aria-label="Toggle voice narration"
               >
                 {speaking ? <VolumeX className="h-4 w-4 shrink-0" /> : <Volume2 className="h-4 w-4 shrink-0" />}
-                <span>{speaking ? 'Stop Voice' : 'Speak Directions'}</span>
+                <span>{speaking ? 'Stop' : 'Voice'}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setRecheckOpen(true)}
-                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-cyan-500/20 px-3 text-xs font-extrabold text-cyan-200 ring-1 ring-cyan-400/35 active:scale-95 transition"
-                aria-label="Re-check location with photo"
+                className="flex-1 inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-amber-400 px-2.5 text-xs font-black text-slate-950 active:scale-95 transition"
+                aria-label="Find my spot with door photo"
               >
                 <Camera className="h-4 w-4 shrink-0" />
-                <span>Re-check Spot</span>
+                <span>I&apos;m Lost</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileToolsOpen((v) => !v)}
+                className={`inline-flex h-10 items-center justify-center gap-1 rounded-xl px-3 text-xs font-bold ring-1 transition ${
+                  mobileToolsOpen
+                    ? 'bg-white text-slate-950 ring-white'
+                    : 'bg-white/10 text-slate-200 ring-white/15'
+                }`}
+                aria-label="More route options"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <span>More</span>
               </button>
             </div>
 
-            {/* Desktop Controls: Re-check + Voice + Emergency Exit */}
+            {/* Desktop Clean Controls: I'm Lost + Lift-Only + Voice + Share + More */}
             <div className="hidden lg:flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setRecheckOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500/15 px-3 py-2 text-xs font-bold text-cyan-300 ring-1 ring-cyan-400/35 hover:bg-cyan-500/25 transition"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-3 py-2 text-xs font-black text-slate-950 hover:bg-amber-300 transition"
+                title="Take a door photo to re-center your location"
               >
                 <Camera className="h-3.5 w-3.5" />
-                Re-check Spot
+                <span>I&apos;m Lost</span>
               </button>
 
-              {!isEmergency && (
-                <button
-                  type="button"
-                  onClick={() => void handleEmergencyFromHere()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-2 text-xs font-extrabold text-white shadow-md shadow-rose-600/35 ring-1 ring-rose-400/50 hover:bg-rose-500 transition"
-                >
-                  <Siren className="h-3.5 w-3.5" />
-                  Emergency Exit
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() =>
+                  updateRouteParams(
+                    effectiveFromId,
+                    effectiveToId,
+                    profileParam === 'wheelchair' ? 'walk' : 'wheelchair',
+                  )
+                }
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold ring-1 transition ${
+                  profileParam === 'wheelchair'
+                    ? 'bg-emerald-500 text-slate-950 ring-emerald-400'
+                    : 'bg-white/[0.07] text-slate-200 ring-white/15 hover:bg-white/15'
+                }`}
+                title="Avoid stairs and use elevators/ramps only"
+              >
+                <Accessibility className="h-3.5 w-3.5" />
+                <span>{profileParam === 'wheelchair' ? 'Lift Only ✓' : 'Lift Only'}</span>
+              </button>
 
               <div className="flex items-center rounded-xl bg-white/[0.07] p-1 ring-1 ring-white/10">
                 <Languages className="h-3.5 w-3.5 text-slate-400 ml-2 mr-1" />
@@ -1244,13 +1265,44 @@ export const RoutePage: React.FC = () => {
                   )}
                 </button>
               </div>
+
+              <button
+                type="button"
+                onClick={() => void handleShareRoute(false)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-white/[0.07] px-3 py-2 text-xs font-bold text-white ring-1 ring-white/15 hover:bg-white/15 transition"
+              >
+                {copiedRouteLink ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-400" />
+                    <span>Copied!</span>
+                  </>
+                ) : (
+                  <>
+                    <Share2 className="h-3.5 w-3.5 text-cyan-300" />
+                    <span>Share</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMobileToolsOpen((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-bold ring-1 transition ${
+                  mobileToolsOpen
+                    ? 'bg-white text-slate-950 ring-white'
+                    : 'bg-white/[0.07] text-slate-300 ring-white/15 hover:bg-white/15'
+                }`}
+                title="More options"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <span>More</span>
+              </button>
             </div>
           </div>
 
-          {/* Collapsible Mobile Tools & Accessibility Drawer (hidden on desktop, expands cleanly on tap) */}
-          <div className={`${mobileToolsOpen ? 'block' : 'hidden'} lg:block space-y-2.5 pt-2 border-t border-white/10 max-h-[62dvh] overflow-y-auto lg:max-h-none lg:overflow-visible`}>
-            {/* Mobile-only Quick Utility Grid */}
-            <div className="grid grid-cols-2 gap-2 lg:hidden">
+          {/* Optional "More" Drawer (Hidden by default on BOTH Mobile and Desktop so screen stays super clean!) */}
+          <div className={`${mobileToolsOpen ? 'block' : 'hidden'} space-y-2.5 pt-2 border-t border-white/10 max-h-[62dvh] overflow-y-auto`}>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {!isEmergency && (
                 <button
                   type="button"
@@ -1431,30 +1483,28 @@ export const RoutePage: React.FC = () => {
       {/* =================================================================== */}
       <div className="mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8 pt-4 space-y-3">
         {route?.offline_fallback && (
-          <div className="flex items-center gap-3 rounded-2xl bg-slate-900 px-4 py-3 text-xs text-cyan-200 ring-1 ring-cyan-400/40">
+          <div className="flex items-center gap-3 rounded-2xl bg-slate-900 px-4 py-2.5 text-xs text-cyan-200 ring-1 ring-cyan-400/40">
             <WifiOff className="h-4 w-4 text-cyan-400 shrink-0" />
             <div>
-              <strong className="text-white">Offline Basement Mode Active:</strong>{' '}
-              Server unreachable — computing 3D A* path directly on your device from cached venue graph!
+              <strong className="text-white">Offline Mode:</strong> Showing directions from your saved building map.
             </div>
           </div>
         )}
 
         {fromEntranceFallback && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-rose-50 px-4 py-3 text-xs text-rose-900 ring-1 ring-rose-200">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-amber-50 px-4 py-2.5 text-xs text-amber-950 ring-1 ring-amber-200">
             <div className="flex items-center gap-2 font-medium">
-              <Siren className="h-4 w-4 text-rose-600 shrink-0" />
+              <MapPin className="h-4 w-4 text-amber-600 shrink-0" />
               <span>
-                Your location wasn't set yet, so this route starts from{' '}
-                <strong>{originNode?.name || 'Main Entrance'}</strong>. Upload a photo if you are standing elsewhere!
+                Starting from <strong>{originNode?.name || 'Main Entrance'}</strong>. Standing near a different room?
               </span>
             </div>
             <button
               type="button"
               onClick={() => setRecheckOpen(true)}
-              className="rounded-lg bg-rose-600 px-3 py-1 font-bold text-white hover:bg-rose-500"
+              className="rounded-lg bg-amber-500 px-3 py-1 font-extrabold text-slate-950 hover:bg-amber-400"
             >
-              Upload My Spot
+              Change My Spot
             </button>
           </div>
         )}
@@ -1488,7 +1538,7 @@ export const RoutePage: React.FC = () => {
           </div>
         )}
 
-        {(route?.orientation_hint || stepWayfindingHints[0]?.facing) && (
+        {!showStreetStage && (route?.orientation_hint || stepWayfindingHints[0]?.facing) && (
           <div
             className={`${
               mobileViewMode === 'street' || activeStepIdx > 0
@@ -1680,7 +1730,7 @@ export const RoutePage: React.FC = () => {
           </div>
         ) : route ? (
           <div>
-            {/* Mobile-First 3-Tab Native Navigation Switcher (Google Street View Default) */}
+            {/* Mobile-First 3-Tab Native Navigation Switcher */}
             <div className="lg:hidden card grid grid-cols-3 gap-1 rounded-2xl bg-white p-1 ring-1 ring-slate-200/90 shadow-soft mb-3">
               <button
                 type="button"
@@ -1690,11 +1740,26 @@ export const RoutePage: React.FC = () => {
                 }}
                 className={`min-h-[42px] py-2 text-xs font-extrabold rounded-xl transition ${
                   mobileViewMode === 'street'
-                    ? 'bg-blue-600 text-white shadow-sm'
+                    ? 'bg-emerald-600 text-white shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                🚶 Street
+                🎬 Video Walk
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileViewMode('map');
+                  setShowStreetStage(false);
+                  setTwinMode('2d');
+                }}
+                className={`min-h-[42px] py-2 text-xs font-extrabold rounded-xl transition ${
+                  mobileViewMode === 'map'
+                    ? 'bg-slate-900 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                🗺️ Floor Map
               </button>
               <button
                 type="button"
@@ -1705,21 +1770,7 @@ export const RoutePage: React.FC = () => {
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                🧭 Guide
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileViewMode('map');
-                  setShowStreetStage(false);
-                }}
-                className={`min-h-[42px] py-2 text-xs font-extrabold rounded-xl transition ${
-                  mobileViewMode === 'map'
-                    ? 'bg-slate-900 text-white shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                🗺️ {twinMode === '3d' ? '3D' : '2D'} Map
+                📋 Steps
               </button>
             </div>
 
@@ -1898,22 +1949,19 @@ export const RoutePage: React.FC = () => {
                     )}
                   </div>
 
-                  {/* 3-Way Mode Switcher: 3D Twin | 2D Plan | Cinema Street-View */}
+                  {/* 3-Way Mode Switcher: Video Walk | Floor Map | 3D View */}
                   <div className="flex items-center rounded-xl bg-slate-100 p-1">
                     <button
                       type="button"
-                      onClick={() => {
-                        setTwinMode('3d');
-                        setShowStreetStage(false);
-                      }}
-                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold transition ${
-                        twinMode === '3d' && !showStreetStage
-                          ? 'bg-white text-slate-900 shadow-sm'
+                      onClick={() => setShowStreetStage(true)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-extrabold transition ${
+                        showStreetStage
+                          ? 'bg-emerald-600 text-white shadow-sm'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      <Box className="h-3.5 w-3.5 text-indigo-600" />
-                      3D Twin
+                      <Eye className="h-3.5 w-3.5" />
+                      Video Walk
                     </button>
                     <button
                       type="button"
@@ -1926,26 +1974,29 @@ export const RoutePage: React.FC = () => {
                           );
                         }
                       }}
-                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold transition ${
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-extrabold transition ${
                         twinMode === '2d' && !showStreetStage
                           ? 'bg-white text-slate-900 shadow-sm'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
                       <MapIcon className="h-3.5 w-3.5 text-cyan-600" />
-                      2D Plan
+                      Floor Map
                     </button>
                     <button
                       type="button"
-                      onClick={() => setShowStreetStage(true)}
-                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold transition ${
-                        showStreetStage
+                      onClick={() => {
+                        setTwinMode('3d');
+                        setShowStreetStage(false);
+                      }}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-extrabold transition ${
+                        twinMode === '3d' && !showStreetStage
                           ? 'bg-white text-slate-900 shadow-sm'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      <Eye className="h-3.5 w-3.5 text-emerald-600" />
-                      Street View
+                      <Box className="h-3.5 w-3.5 text-indigo-600" />
+                      3D View
                     </button>
                   </div>
                 </div>
@@ -2362,11 +2413,10 @@ export const RoutePage: React.FC = () => {
               >
               <div className="flex items-center justify-between px-1">
                 <h2 className="visitor-heading font-display text-base font-extrabold text-slate-900">
-                  Visual Turn-by-Turn Steps ({route.steps.length})
+                  Walking Steps ({route.steps.length})
                 </h2>
                 <span className="visitor-muted text-xs text-slate-500">
-                  <span className="hidden lg:inline">⌨️ ←/→ Step · Space Play · </span>
-                  Tap step to inspect
+                  Tap any step to view
                 </span>
               </div>
 
@@ -2652,7 +2702,7 @@ export const RoutePage: React.FC = () => {
                                   Look for this landmark
                                 </div>
                                 <div className="text-xs text-slate-600 truncate">
-                                  Tap for full HDR inspection
+                                  Tap photo to zoom
                                 </div>
                               </div>
                             </div>

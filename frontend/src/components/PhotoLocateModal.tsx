@@ -7,7 +7,6 @@ import {
   CheckCircle2,
   ChevronRight,
   Compass,
-  Cpu,
   Eye,
   FileText,
   Image as ImageIcon,
@@ -24,7 +23,6 @@ import {
   Upload,
   Wand2,
   X,
-  Zap,
 } from 'lucide-react';
 import {
   analyzeImageQualityGate,
@@ -32,10 +30,8 @@ import {
   confirmLocalization,
   fetchSamplePhotoAsFile,
   getSampleQueries,
-  isWebGpuSupported,
   localizePhoto,
   mediaUrl,
-  warmupProgressiveWebGpuModel,
   type ImageQualityReport,
 } from '../lib/api';
 import { formatLevel } from '../lib/locationStore';
@@ -121,9 +117,6 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
   const [lastFile, setLastFile] = useState<File | null>(null);
   const [qualityWarning, setQualityWarning] = useState<ImageQualityReport | null>(null);
   const [rescuingHdr, setRescuingHdr] = useState(false);
-  const [webGpuState, setWebGpuState] = useState<'idle' | 'loading' | 'ready' | 'unavailable'>(
-    'idle',
-  );
 
   const floors = useMemo(() => {
     const map = new Map<number, string>();
@@ -448,10 +441,10 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
               </div>
               <div>
                 <h2 className="font-display text-base sm:text-lg font-bold leading-tight">
-                  Visual Indoor Positioning
+                  Find Where You Are
                 </h2>
                 <p className="text-xs text-slate-400">
-                  {venue.name} · Upload a still photo to pinpoint where you stand
+                  {venue.name} · Take a clear photo of the nearest room door or sign
                 </p>
               </div>
             </div>
@@ -489,12 +482,12 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
             </div>
           )}
 
-          {/* Continuity Prior Indicator */}
+          {/* Nearby Room Hint */}
           {priorNode && stage === 'idle' && (
             <div className="flex items-center gap-2 bg-cyan-50/80 px-5 py-2 border-b border-cyan-100 text-[11px] text-cyan-900">
               <Compass className="h-3.5 w-3.5 text-cyan-600 shrink-0" />
               <span>
-                Spatial Continuity Prior active near <strong>{priorNode.name}</strong> ({formatLevel(priorNode.level, priorNode.floor_name)}) — breaks lookalike corridor ties automatically.
+                Checking rooms near <strong>{priorNode.name}</strong> ({formatLevel(priorNode.level, priorNode.floor_name)}) first.
               </span>
             </div>
           )}
@@ -545,10 +538,10 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                      Step 1 · Capture Surroundings
+                      Choose How to Set Your Spot
                     </span>
                     <p className="text-sm text-slate-600">
-                      Snap a corridor, room signboard, reception desk, or landmark.
+                      Point your camera at the nearest room number, door sign, or QR code.
                     </p>
                   </div>
                   <div className="flex items-center gap-2 w-full sm:w-auto">
@@ -605,8 +598,8 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
                       <Camera className="h-5 w-5 text-white" />
                     </div>
                     <div className="text-left">
-                      <div className="leading-tight">Snap Photo</div>
-                      <div className="text-[11px] font-normal text-cyan-100">Live camera AI</div>
+                      <div className="leading-tight">Take Door Photo</div>
+                      <div className="text-[11px] font-normal text-cyan-100">Use camera</div>
                     </div>
                   </button>
 
@@ -619,8 +612,8 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
                       <Upload className="h-5 w-5" />
                     </div>
                     <div className="text-left">
-                      <div className="leading-tight">From Gallery</div>
-                      <div className="text-[11px] font-normal text-slate-500">Saved image</div>
+                      <div className="leading-tight">Upload Photo</div>
+                      <div className="text-[11px] font-normal text-slate-500">From phone/PC</div>
                     </div>
                   </button>
 
@@ -634,44 +627,8 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
                     </div>
                     <div className="text-left">
                       <div className="leading-tight">Scan Door QR</div>
-                      <div className="text-[11px] font-normal text-emerald-700">Instant lock</div>
+                      <div className="text-[11px] font-normal text-emerald-700">Instant check-in</div>
                     </div>
-                  </button>
-                </div>
-
-                {/* Optional On-Device WebGPU / WASM Deep Vision Accelerator Pill */}
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-slate-50 px-3.5 py-2 text-[11px] text-slate-600 ring-1 ring-slate-200/80">
-                  <span className="flex items-center gap-1.5">
-                    <Cpu className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
-                    <span>
-                      On-Device Worker + Signboard OCR active
-                      {isWebGpuSupported() ? ' · WebGPU hardware detected' : ''}
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    disabled={webGpuState === 'loading' || webGpuState === 'ready'}
-                    onClick={async () => {
-                      setWebGpuState('loading');
-                      const res = await warmupProgressiveWebGpuModel();
-                      setWebGpuState(res.ready ? 'ready' : 'unavailable');
-                    }}
-                    className={`inline-flex min-h-[40px] sm:min-h-[32px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-extrabold transition ${
-                      webGpuState === 'ready'
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : 'bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-60'
-                    }`}
-                  >
-                    <Zap className="h-3 w-3" />
-                    <span>
-                      {webGpuState === 'ready'
-                        ? 'DINOv2 WebGPU Ready ✓'
-                        : webGpuState === 'loading'
-                          ? 'Loading DINOv2...'
-                          : webGpuState === 'unavailable'
-                            ? 'Using Fast Local Engine'
-                            : 'Enable Deep DINOv2'}
-                    </span>
                   </button>
                 </div>
 
@@ -698,10 +655,10 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
                   }`}
                 >
                   <p className="font-display text-sm font-bold text-slate-900">
-                    Or Drop an Image Here
+                    Or Drag &amp; Drop a Door Photo Here
                   </p>
                   <p className="mt-1 text-xs text-slate-500 max-w-md mx-auto">
-                    Faces are blurred automatically via YuNet and EXIF GPS metadata is stripped on upload. No live video feed required.
+                    Any people in the photo are blurred automatically for privacy.
                   </p>
                 </div>
 
@@ -827,36 +784,24 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
                       <span className="pointer-events-none absolute left-2 bottom-2 h-4 w-4 border-l-2 border-b-2 border-cyan-300 rounded-bl-sm" />
                       <span className="pointer-events-none absolute right-2 bottom-2 h-4 w-4 border-r-2 border-b-2 border-cyan-300 rounded-br-sm" />
                       <span className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-slate-950/85 px-2.5 py-0.5 text-[9px] font-mono font-bold tracking-wider text-cyan-300 ring-1 ring-cyan-400/40">
-                        DINOv2 + OCR SCAN
+                        CHECKING PHOTO...
                       </span>
                     </div>
                   )}
                   <div className="flex-1 text-center sm:text-left">
                     <div className="inline-flex items-center gap-2 rounded-full bg-cyan-500/15 px-3 py-1 text-xs font-semibold text-cyan-300 ring-1 ring-cyan-400/30">
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      Spatial Vision Pipeline Active
+                      Finding Your Room
                     </div>
                     <h3 className="mt-2 font-display text-lg font-bold">
-                      Matching visual geometry & signboard text...
+                      Reading door numbers and matching your view...
                     </h3>
-                    {result?.engine && (
+                    {result?.engine && result.engine.face_blur && (
                       <div className="mt-2 flex flex-wrap justify-center sm:justify-start gap-1.5">
-                        <span className="inline-flex items-center gap-1 rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-medium text-slate-200">
-                          <Cpu className="h-3 w-3 text-cyan-400" />
-                          Embedder: {result.engine.embedder}
+                        <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                          <ShieldCheck className="h-3 w-3" />
+                          Privacy Blur Active
                         </span>
-                        {result.engine.ocr && (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-medium text-slate-200">
-                            <FileText className="h-3 w-3 text-indigo-400" />
-                            OCR: {result.engine.ocr}
-                          </span>
-                        )}
-                        {result.engine.face_blur && (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
-                            <ShieldCheck className="h-3 w-3" />
-                            Face Blur Active
-                          </span>
-                        )}
                       </div>
                     )}
                   </div>
@@ -1213,7 +1158,7 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
                     <div>
                       <div className="flex justify-between text-xs font-medium text-slate-600 mb-1">
                         <span className="flex items-center gap-1">
-                          <Eye className="h-3.5 w-3.5 text-cyan-600" /> Visual Embedding Similarity
+                          <Eye className="h-3.5 w-3.5 text-cyan-600" /> Photo Appearance Match
                         </span>
                         <span className="font-bold text-slate-900">
                           {Math.round(result.best.visual * 100)}%
@@ -1230,7 +1175,7 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
                     <div>
                       <div className="flex justify-between text-xs font-medium text-slate-600 mb-1">
                         <span className="flex items-center gap-1">
-                          <FileText className="h-3.5 w-3.5 text-indigo-600" /> Signboard OCR Boost
+                          <FileText className="h-3.5 w-3.5 text-indigo-600" /> Door Number / Sign Match
                         </span>
                         <span className="font-bold text-slate-900">
                           {Math.round(result.best.text * 100)}%

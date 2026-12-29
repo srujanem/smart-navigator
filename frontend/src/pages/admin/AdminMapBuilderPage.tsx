@@ -334,6 +334,7 @@ export const AdminMapBuilderPage: React.FC = () => {
   const [busyAction, setBusyAction] = useState(false);
   const [camera360Open, setCamera360Open] = useState(false);
   const [mobileMapToolsOpen, setMobileMapToolsOpen] = useState(false);
+  const [showAdvancedTools, setShowAdvancedTools] = useState(false);
 
   // 2-Point Map Scale Calibration
   const [showScaleCalibrator, setShowScaleCalibrator] = useState(false);
@@ -2651,16 +2652,16 @@ export const AdminMapBuilderPage: React.FC = () => {
         }}
       />
 
-      {/* TOP STUDIO HEADER + POWER ACTION BAR */}
+      {/* TOP STUDIO HEADER + SIMPLE QUICK ACTIONS */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
         <div className="flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <h1 className="font-display text-base sm:text-2xl font-extrabold text-slate-950 truncate">
-                Map Studio · {venue.name}
+                Map Setup · {venue.name}
               </h1>
               <span className="chip bg-cyan-50 text-cyan-800 ring-1 ring-cyan-200 text-[11px]">
-                {graph.nodes.length} Pins · {graph.edges.length} Paths ·{' '}
+                {graph.nodes.filter((n) => n.is_place).length} Rooms · {graph.edges.length} Paths ·{' '}
                 {dataset?.totals.photos ?? 0} Photos
               </span>
               <button
@@ -2673,21 +2674,14 @@ export const AdminMapBuilderPage: React.FC = () => {
                       ? 'bg-amber-50 text-amber-800 ring-amber-300'
                       : 'bg-emerald-50 text-emerald-800 ring-emerald-300'
                 }`}
-                title="Run Map Health Check (detect unreachable rooms, shaft gaps, duplicates & 1-click fixes)"
+                title="Check if any room is disconnected and fix in 1 click"
               >
                 <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-                <span>Health {healthReport.score}%</span>
-                {healthReport.counts.critical + healthReport.counts.warning > 0 && (
-                  <span className="rounded-full bg-white/80 px-1.5 py-0.2 text-[10px]">
-                    {healthReport.counts.critical > 0
-                      ? `${healthReport.counts.critical} err`
-                      : `${healthReport.counts.warning} warn`}
-                  </span>
-                )}
+                <span>Check Map ({healthReport.score}%)</span>
               </button>
             </div>
             <p className="hidden sm:block text-xs text-slate-500 mt-0.5">
-              Drop pins, drag images directly onto rooms or floorplans, press <kbd className="rounded bg-slate-200 px-1 py-0.5 font-mono text-[10px] text-slate-700">Ctrl+V</kbd> to paste photos, or generate entire corridor wings.
+              Follow the 3 easy steps below to set up this floor — or click any room on the map to rename it and add photos.
             </p>
           </div>
 
@@ -2706,15 +2700,6 @@ export const AdminMapBuilderPage: React.FC = () => {
             )}
             <button
               type="button"
-              disabled={busyAction}
-              onClick={() => setCamera360Open(true)}
-              className="inline-flex h-10 items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-3 text-xs font-extrabold text-white shadow-sm"
-            >
-              <Globe className="h-3.5 w-3.5 shrink-0" />
-              <span>360°</span>
-            </button>
-            <button
-              type="button"
               onClick={() => setMobileMapToolsOpen((v) => !v)}
               className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-extrabold ring-1 transition ${
                 mobileMapToolsOpen
@@ -2730,7 +2715,7 @@ export const AdminMapBuilderPage: React.FC = () => {
 
         <div
           className={`${
-            mobileMapToolsOpen ? 'grid grid-cols-2' : 'hidden'
+            mobileMapToolsOpen ? 'flex flex-wrap' : 'hidden'
           } lg:flex lg:flex-wrap items-center gap-1.5`}
         >
           {undoStack.length > 0 && (
@@ -2738,8 +2723,8 @@ export const AdminMapBuilderPage: React.FC = () => {
               type="button"
               disabled={busyAction}
               onClick={() => void handleUndoLastAction()}
-              className="hidden lg:inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-2 text-xs font-bold text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50 transition"
-              title={`Undo: ${undoStack[0].label} (Ctrl+Z)`}
+              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-2 text-xs font-bold text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50 transition"
+              title={`Undo: ${undoStack[0].label}`}
             >
               <Undo2 className="h-3.5 w-3.5 text-indigo-600" />
               <span>Undo</span>
@@ -2748,48 +2733,166 @@ export const AdminMapBuilderPage: React.FC = () => {
 
           <button
             type="button"
-            disabled={busyAction}
-            onClick={() => setCamera360Open(true)}
-            className="hidden lg:inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-3 py-2 text-xs font-extrabold text-white shadow-sm hover:from-cyan-400 hover:to-indigo-500 transition"
-            title={
-              selectedNode
-                ? `Capture HD Photo or 360° Panorama for ${selectedNode.name}`
-                : 'Capture HD Photo or 360° Panorama'
-            }
-          >
-            <Globe className="h-3.5 w-3.5" />
-            <span>{selectedNode ? `360° → ${selectedNode.name}` : '360° Camera'}</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => setQrModalOpen(true)}
             className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-extrabold text-emerald-900 ring-1 ring-emerald-200 hover:bg-emerald-100 transition"
-            title="Print Door QR Stickers so visitors scan to lock their exact spot"
+            title="Print QR stickers for room doors"
           >
             <QrCode className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-            <span>Door QRs</span>
+            <span>Print Door QRs</span>
           </button>
 
           <button
             type="button"
-            disabled={busyAction}
-            onClick={() => void handleCleanVenueMapData()}
-            className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl bg-amber-50 px-2.5 py-2 text-xs font-bold text-amber-800 ring-1 ring-amber-200 hover:bg-amber-500 hover:text-white transition"
-            title="Reset added pins, paths & uploaded photos"
+            onClick={() => setShowAdvancedTools((v) => !v)}
+            className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-extrabold ring-1 transition ${
+              showAdvancedTools
+                ? 'bg-slate-900 text-white ring-slate-900'
+                : 'bg-white text-slate-700 ring-slate-200 hover:bg-slate-50'
+            }`}
           >
-            <RotateCcw className="h-3.5 w-3.5 shrink-0" />
-            <span>Reset</span>
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <span>{showAdvancedTools ? 'Hide Extra Tools' : 'More Tools'}</span>
           </button>
 
+          {showAdvancedTools && (
+            <>
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => setCamera360Open(true)}
+                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-indigo-50 px-3 py-2 text-xs font-extrabold text-indigo-800 ring-1 ring-indigo-200 hover:bg-indigo-100 transition"
+              >
+                <Globe className="h-3.5 w-3.5" />
+                <span>360° Camera</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => void handleCleanVenueMapData()}
+                className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl bg-amber-50 px-2.5 py-2 text-xs font-bold text-amber-800 ring-1 ring-amber-200 hover:bg-amber-500 hover:text-white transition"
+                title="Clear all pins, paths & uploaded photos"
+              >
+                <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                <span>Reset Map</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => void handleDeleteCurrentVenue()}
+                className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl bg-rose-50 px-2.5 py-2 text-xs font-bold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-600 hover:text-white transition"
+                title="Delete this building"
+              >
+                <Trash2 className="h-3.5 w-3.5 shrink-0" />
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* SIMPLE 1-2-3 GUIDED SETUP BAR */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+        {/* Step 1: Floor Plan */}
+        <div
+          className={`rounded-2xl p-3.5 ring-1 flex items-center justify-between gap-3 ${
+            activeFloor?.blueprint_url
+              ? 'bg-emerald-50/80 ring-emerald-200'
+              : 'bg-white ring-slate-200 shadow-sm'
+          }`}
+        >
+          <div className="min-w-0">
+            <div className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-700 flex items-center gap-1">
+              {activeFloor?.blueprint_url ? (
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+              ) : (
+                <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-slate-900 text-[10px] text-white">
+                  1
+                </span>
+              )}
+              <span>Step 1 · Floor Plan</span>
+            </div>
+            <div className="text-xs font-bold text-slate-800 mt-0.5 truncate">
+              {activeFloor?.blueprint_url ? 'Floor plan uploaded ✓' : 'Upload floor blueprint / sketch'}
+            </div>
+          </div>
           <button
             type="button"
-            disabled={busyAction}
-            onClick={() => void handleDeleteCurrentVenue()}
-            className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl bg-rose-50 px-2.5 py-2 text-xs font-bold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-600 hover:text-white transition"
-            title="Delete venue"
+            onClick={() => blueprintInputRef.current?.click()}
+            className="shrink-0 rounded-xl bg-slate-900 px-3 py-2 text-xs font-extrabold text-white hover:bg-slate-800 transition"
           >
-            <Trash2 className="h-3.5 w-3.5 shrink-0" />
+            {activeFloor?.blueprint_url ? 'Change' : 'Upload'}
+          </button>
+        </div>
+
+        {/* Step 2: Find & Connect Rooms */}
+        <div
+          className={`rounded-2xl p-3.5 ring-1 flex items-center justify-between gap-3 ${
+            graph.nodes.filter((n) => n.level === selectedLevel && n.is_place).length >= 2 &&
+            graph.edges.length >= 1
+              ? 'bg-emerald-50/80 ring-emerald-200'
+              : 'bg-white ring-slate-200 shadow-sm'
+          }`}
+        >
+          <div className="min-w-0">
+            <div className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-700 flex items-center gap-1">
+              {graph.nodes.filter((n) => n.level === selectedLevel && n.is_place).length >= 2 &&
+              graph.edges.length >= 1 ? (
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+              ) : (
+                <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-[10px] text-white">
+                  2
+                </span>
+              )}
+              <span>Step 2 · Rooms &amp; Paths</span>
+            </div>
+            <div className="text-xs font-bold text-slate-800 mt-0.5 truncate">
+              {graph.nodes.filter((n) => n.level === selectedLevel && n.is_place).length} rooms on this floor
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {activeFloor?.blueprint_url && (
+              <button
+                type="button"
+                onClick={() => setBlueprintOcrModalOpen(true)}
+                className="rounded-xl bg-indigo-600 px-2.5 py-2 text-xs font-extrabold text-white hover:bg-indigo-500 transition"
+                title="Automatically read room numbers from the floor plan"
+              >
+                Find Rooms
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={busyAction || graph.nodes.length < 2}
+              onClick={() => void handleAutoTraceBlueprintCorridors()}
+              className="rounded-xl bg-amber-400 px-2.5 py-2 text-xs font-extrabold text-slate-950 hover:bg-amber-300 disabled:opacity-45 transition"
+              title="Automatically connect all rooms along the hallway"
+            >
+              Connect
+            </button>
+          </div>
+        </div>
+
+        {/* Step 3: Hallway Video */}
+        <div className="rounded-2xl bg-gradient-to-r from-cyan-50 to-emerald-50 p-3.5 ring-1 ring-cyan-200 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[11px] font-extrabold uppercase tracking-wider text-cyan-800 flex items-center gap-1">
+              <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-cyan-700 text-[10px] text-white">
+                3
+              </span>
+              <span>Step 3 · Walking Video</span>
+            </div>
+            <div className="text-xs font-bold text-slate-800 mt-0.5 truncate">
+              Add hallway video for Street View
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setWalkVideoModalOpen(true)}
+            className="shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-extrabold text-white shadow-sm hover:bg-emerald-500 transition"
+          >
+            <Film className="h-3.5 w-3.5" />
+            <span>Add Video</span>
           </button>
         </div>
       </div>
@@ -3103,7 +3206,7 @@ export const AdminMapBuilderPage: React.FC = () => {
         </form>
       )}
 
-      {/* BUILDING, FLOOR & BLUEPRINT MANAGEMENT BAR */}
+      {/* CLEAN BUILDING & FLOOR BAR (Advanced buttons hidden unless More Tools is ON) */}
       <div
         className={`${
           mobileMapToolsOpen ||
@@ -3113,7 +3216,7 @@ export const AdminMapBuilderPage: React.FC = () => {
           showBlueprintCalibrator
             ? 'flex'
             : 'hidden'
-        } lg:flex card p-3.5 sm:p-4 flex-wrap items-center justify-between gap-3`}
+        } lg:flex card p-3 sm:p-3.5 flex-wrap items-center justify-between gap-2.5`}
       >
         <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
           {/* Building Selector */}
@@ -3130,32 +3233,35 @@ export const AdminMapBuilderPage: React.FC = () => {
             >
               {venue.buildings.map((b) => (
                 <option key={b.id} value={b.id}>
-                  {b.name} ({b.w}m × {b.d}m)
+                  {b.name}
                 </option>
               ))}
             </select>
-            <button
-              type="button"
-              onClick={() => {
-                setShowEditBuilding((v) => !v);
-                setShowAddBuilding(false);
-              }}
-              className="flex-1 sm:flex-none inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-200"
-              title="Edit building name & dimensions"
-            >
-              <Pencil className="h-3.5 w-3.5" />
-              <span>Edit</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setShowAddBuilding((v) => !v);
-                setShowEditBuilding(false);
-              }}
-              className="flex-1 sm:flex-none min-h-[40px] inline-flex items-center justify-center rounded-xl bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100"
-            >
-              + Building
-            </button>
+            {showAdvancedTools && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowEditBuilding((v) => !v);
+                    setShowAddBuilding(false);
+                  }}
+                  className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-200"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  <span>Edit Building</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddBuilding((v) => !v);
+                    setShowEditBuilding(false);
+                  }}
+                  className="min-h-[40px] inline-flex items-center justify-center rounded-xl bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100"
+                >
+                  + Building
+                </button>
+              </>
+            )}
           </div>
 
           {/* Floor Selector */}
@@ -3173,7 +3279,7 @@ export const AdminMapBuilderPage: React.FC = () => {
                   .map((f) => (
                     <option key={f.id} value={String(f.level)}>
                       {formatLevel(f.level, f.name)}
-                      {f.blueprint_url ? ' (Blueprint ✓)' : ''}
+                      {f.blueprint_url ? ' ✓' : ''}
                     </option>
                   ))}
               </select>
@@ -3182,23 +3288,24 @@ export const AdminMapBuilderPage: React.FC = () => {
                 onClick={() => setShowAddFloor((v) => !v)}
                 className="min-h-[40px] shrink-0 rounded-xl bg-cyan-50 px-3 py-2 text-xs font-bold text-cyan-800 ring-1 ring-cyan-200 hover:bg-cyan-100"
               >
-                + Floor
+                + Add Floor
               </button>
-              <button
-                type="button"
-                onClick={() => setCopyFloorModalOpen(true)}
-                className="min-h-[40px] shrink-0 inline-flex items-center gap-1 rounded-xl bg-indigo-50 px-3 py-2 text-xs font-extrabold text-indigo-800 ring-1 ring-indigo-200 hover:bg-indigo-100"
-                title="Copy this floor's rooms, corridors, and paths to another floor with auto-renumbering & lift/stair links!"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                <span>Copy Floor</span>
-              </button>
+              {showAdvancedTools && (
+                <button
+                  type="button"
+                  onClick={() => setCopyFloorModalOpen(true)}
+                  className="min-h-[40px] shrink-0 inline-flex items-center gap-1 rounded-xl bg-indigo-50 px-3 py-2 text-xs font-extrabold text-indigo-800 ring-1 ring-indigo-200 hover:bg-indigo-100"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>Copy Floor</span>
+                </button>
+              )}
             </div>
           )}
 
-          {/* Blueprint Uploader + Calibrator Toggle */}
+          {/* Hidden Blueprint File Input + Optional Align Button */}
           {activeBuilding && (
-            <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
+            <div className="flex flex-wrap items-center gap-1.5">
               <input
                 ref={blueprintInputRef}
                 type="file"
@@ -3209,42 +3316,6 @@ export const AdminMapBuilderPage: React.FC = () => {
                   e.target.value = '';
                 }}
               />
-              <button
-                type="button"
-                onClick={() => blueprintInputRef.current?.click()}
-                className="flex-1 sm:flex-none min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800"
-              >
-                <Upload className="h-3.5 w-3.5 text-cyan-400" />
-                {activeFloor?.blueprint_url ? 'Replace Blueprint' : 'Upload Blueprint'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setWalkVideoModalOpen(true)}
-                className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-cyan-600 px-3.5 py-2 text-xs font-extrabold text-white shadow-sm hover:from-emerald-500 hover:to-cyan-500 transition"
-                title="Upload your floor blueprint + corridor walkthrough video to auto-recognize room numbers, plot rooms, and connect walkable routes!"
-              >
-                <Film className="h-3.5 w-3.5" />
-                <span>Blueprint + Video Auto-Map</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setBlueprintOcrModalOpen(true)}
-                className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-cyan-600 px-3 py-2 text-xs font-extrabold text-white shadow-sm hover:from-indigo-500 hover:to-cyan-500 transition"
-                title="Auto-read room numbers, labs, lifts, stairs & washrooms directly off the floorplan blueprint using AI OCR!"
-              >
-                <ScanText className="h-3.5 w-3.5" />
-                <span>Scan Rooms (OCR)</span>
-              </button>
-              <button
-                type="button"
-                disabled={busyAction || graph.nodes.length < 2}
-                onClick={() => void handleAutoTraceBlueprintCorridors()}
-                className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 shadow-sm hover:bg-amber-400 disabled:opacity-50 transition"
-                title="Auto-trace wall-avoiding hallway corridors from the blueprint and snap every room doorway at clean 90° T-junctions!"
-              >
-                <Wand2 className="h-3.5 w-3.5" />
-                <span>Trace Corridors</span>
-              </button>
               {activeFloor?.blueprint_url && (
                 <button
                   type="button"
@@ -3254,10 +3325,9 @@ export const AdminMapBuilderPage: React.FC = () => {
                       ? 'bg-cyan-600 text-white ring-cyan-600'
                       : 'bg-cyan-50 text-cyan-900 ring-cyan-200 hover:bg-cyan-100'
                   }`}
-                  title="Align, rotate, scale, fade, or lock the floorplan drawing underneath your pins"
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5" />
-                  <span>Align Blueprint</span>
+                  <span>Adjust Floor Plan</span>
                 </button>
               )}
             </div>
@@ -3265,19 +3335,19 @@ export const AdminMapBuilderPage: React.FC = () => {
         </div>
 
         {/* Main Entrance Default Selector */}
-        <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 text-xs w-full lg:w-auto">
+        <div className="flex items-center gap-2 text-xs w-full lg:w-auto">
           <select
             value={venue.entrance_node_id || ''}
             onChange={(e) =>
               void handleSetSpecialVenueNode('entrance_node_id', e.target.value)
             }
             className="min-h-[40px] rounded-xl bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 ring-1 ring-slate-200"
-            title="Default Main Entrance"
+            title="Default Starting Point for Visitors"
           >
-            <option value="">Main Entrance: Auto</option>
+            <option value="">Default Start: Auto</option>
             {graph.nodes.map((n) => (
               <option key={n.id} value={n.id}>
-                Entrance: {n.name}
+                Default Start: {n.name}
               </option>
             ))}
           </select>
@@ -3647,7 +3717,7 @@ export const AdminMapBuilderPage: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         {/* LEFT: Interactive 2D Map Canvas */}
         <div className="lg:col-span-8 card p-3 sm:p-4 space-y-2.5">
-          {/* 4-Mode Editor Toolbar */}
+          {/* Simple 4-Mode Editor Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
             <div className="grid grid-cols-2 sm:flex w-full sm:w-auto items-center gap-1 rounded-xl bg-slate-100 p-1">
               <button
@@ -3659,15 +3729,14 @@ export const AdminMapBuilderPage: React.FC = () => {
                   setCorridorChainNodeId(null);
                   setPendingCoords(null);
                 }}
-                className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 sm:px-3 py-1.5 text-xs font-bold transition ${
+                className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 sm:px-3 py-1.5 text-xs font-bold transition ${
                   editorMode === 'select' && !activeStampKind && photoStampQueue.length === 0
                     ? 'bg-slate-900 text-white shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <MousePointer className="h-3.5 w-3.5 shrink-0" />
-                <span className="sm:hidden">Select/Drag</span>
-                <span className="hidden sm:inline">1. Select &amp; Drag</span>
+                <span>Move Pins</span>
               </button>
               <button
                 type="button"
@@ -3677,15 +3746,14 @@ export const AdminMapBuilderPage: React.FC = () => {
                   setConnectFromNodeId(null);
                   setCorridorChainNodeId(null);
                 }}
-                className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 sm:px-3 py-1.5 text-xs font-bold transition ${
+                className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 sm:px-3 py-1.5 text-xs font-bold transition ${
                   editorMode === 'add_node'
                     ? 'bg-emerald-600 text-white shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <Crosshair className="h-3.5 w-3.5 shrink-0" />
-                <span className="sm:hidden">Custom Pin</span>
-                <span className="hidden sm:inline">2. Custom Pin</span>
+                <span>Add Pin</span>
               </button>
               <button
                 type="button"
@@ -3694,16 +3762,15 @@ export const AdminMapBuilderPage: React.FC = () => {
                   setActiveStampKind(null);
                   setConnectFromNodeId(null);
                   setPendingCoords(null);
-                  showToast('🛤️ Drag across the map to draw a corridor pathway (or tap corners to chain)!');
+                  showToast('Drag across the map to draw a hallway path.');
                 }}
-                className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 sm:px-3 py-1.5 text-xs font-bold transition ${
+                className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 sm:px-3 py-1.5 text-xs font-bold transition ${
                   editorMode === 'draw_corridor'
                     ? 'bg-cyan-600 text-white shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <span className="sm:hidden">Corridor Path</span>
-                <span className="hidden sm:inline">3. Corridor Path</span>
+                <span>Draw Hallway</span>
               </button>
               <button
                 type="button"
@@ -3713,99 +3780,19 @@ export const AdminMapBuilderPage: React.FC = () => {
                   setCorridorChainNodeId(null);
                   setPendingCoords(null);
                 }}
-                className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg px-2 sm:px-3 py-1.5 text-xs font-bold transition ${
+                className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 sm:px-3 py-1.5 text-xs font-bold transition ${
                   editorMode === 'connect'
                     ? 'bg-indigo-600 text-white shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <GitCommit className="h-3.5 w-3.5 shrink-0" />
-                <span className="sm:hidden">Connect</span>
-                <span className="hidden sm:inline">4. Connect</span>
+                <span>Link Pins</span>
               </button>
             </div>
 
-            {/* Precision Overlay & Snap Bar */}
+            {/* Test Route Button + Optional Advanced Overlays */}
             <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
-              <div className="inline-flex items-center rounded-xl bg-slate-100 p-0.5 ring-1 ring-slate-200">
-                <button
-                  type="button"
-                  onClick={() => setSnapToGrid((v) => !v)}
-                  className={`min-h-[34px] rounded-lg px-2 py-1 text-[11px] font-extrabold transition ${
-                    snapToGrid ? 'bg-cyan-600 text-white' : 'text-slate-500'
-                  }`}
-                  title="Magnetically snap pins to grid"
-                >
-                  {snapToGrid ? 'Snap' : 'Free'}
-                </button>
-                {snapToGrid && (
-                  <select
-                    value={String(gridStep)}
-                    onChange={(e) => setGridStep(Number(e.target.value))}
-                    aria-label="Grid snap step meters"
-                    className="bg-transparent px-1.5 py-1 text-[11px] font-extrabold text-slate-700 focus:outline-none"
-                  >
-                    <option value="0.5">0.5m</option>
-                    <option value="1">1m</option>
-                    <option value="2">2m</option>
-                  </select>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setAutoLinkDropped((v) => !v)}
-                className={`min-h-[36px] inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-extrabold ring-1 transition ${
-                  autoLinkDropped
-                    ? 'bg-emerald-50 text-emerald-900 ring-emerald-300'
-                    : 'bg-white text-slate-500 ring-slate-200'
-                }`}
-                title="Auto-connect newly dropped pins to the nearest corridor/pin on the same floor"
-              >
-                <span>{autoLinkDropped ? 'Auto-Link' : 'Manual'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowCoverageHeatmap((v) => !v)}
-                className={`min-h-[36px] inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-extrabold ring-1 transition ${
-                  showCoverageHeatmap
-                    ? 'bg-amber-500 text-slate-950 ring-amber-400'
-                    : 'bg-white text-slate-600 ring-slate-200 hover:bg-slate-50'
-                }`}
-                title="Highlight pins by photo coverage (Green = 2+ photos, Amber = 1, Red = Missing)"
-              >
-                <Flame className="h-3.5 w-3.5" />
-                <span>Heatmap</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowGridOverlay((v) => !v)}
-                className={`min-h-[36px] inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-extrabold ring-1 transition ${
-                  showGridOverlay
-                    ? 'bg-indigo-600 text-white ring-indigo-600'
-                    : 'bg-white text-slate-600 ring-slate-200 hover:bg-slate-50'
-                }`}
-                title="Show 10m architectural coordinate grid lines"
-              >
-                <Grid className="h-3.5 w-3.5" />
-                <span>Grid</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowEdgeDistances((v) => !v)}
-                className={`min-h-[36px] inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-extrabold ring-1 transition ${
-                  showEdgeDistances
-                    ? 'bg-slate-900 text-cyan-300 ring-slate-800'
-                    : 'bg-white text-slate-600 ring-slate-200 hover:bg-slate-50'
-                }`}
-                title="Toggle distance labels (meters) on corridor edges"
-              >
-                <span>m</span>
-              </button>
-
               <button
                 type="button"
                 onClick={() => {
@@ -3814,16 +3801,94 @@ export const AdminMapBuilderPage: React.FC = () => {
                     return !v;
                   });
                 }}
-                className={`min-h-[36px] inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-extrabold ring-1 transition ${
+                className={`min-h-[36px] inline-flex items-center justify-center gap-1 rounded-xl px-3 py-1 text-xs font-extrabold ring-1 transition ${
                   showRouteTester
                     ? 'bg-cyan-600 text-white ring-cyan-600'
-                    : 'bg-white text-slate-600 ring-slate-200 hover:bg-slate-50'
+                    : 'bg-white text-slate-700 ring-slate-200 hover:bg-slate-50'
                 }`}
-                title="Simulate A* navigation between any two rooms directly on this map"
+                title="Test directions between any two rooms right here"
               >
                 <Navigation className="h-3.5 w-3.5" />
-                <span>Test Route</span>
+                <span>Test Directions</span>
               </button>
+
+              {showAdvancedTools && (
+                <>
+                  <div className="inline-flex items-center rounded-xl bg-slate-100 p-0.5 ring-1 ring-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setSnapToGrid((v) => !v)}
+                      className={`min-h-[34px] rounded-lg px-2 py-1 text-[11px] font-extrabold transition ${
+                        snapToGrid ? 'bg-cyan-600 text-white' : 'text-slate-500'
+                      }`}
+                    >
+                      {snapToGrid ? 'Snap' : 'Free'}
+                    </button>
+                    {snapToGrid && (
+                      <select
+                        value={String(gridStep)}
+                        onChange={(e) => setGridStep(Number(e.target.value))}
+                        aria-label="Grid snap step meters"
+                        className="bg-transparent px-1.5 py-1 text-[11px] font-extrabold text-slate-700 focus:outline-none"
+                      >
+                        <option value="0.5">0.5m</option>
+                        <option value="1">1m</option>
+                        <option value="2">2m</option>
+                      </select>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setAutoLinkDropped((v) => !v)}
+                    className={`min-h-[36px] inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-extrabold ring-1 transition ${
+                      autoLinkDropped
+                        ? 'bg-emerald-50 text-emerald-900 ring-emerald-300'
+                        : 'bg-white text-slate-500 ring-slate-200'
+                    }`}
+                  >
+                    <span>{autoLinkDropped ? 'Auto-Link' : 'Manual'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowCoverageHeatmap((v) => !v)}
+                    className={`min-h-[36px] inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-extrabold ring-1 transition ${
+                      showCoverageHeatmap
+                        ? 'bg-amber-500 text-slate-950 ring-amber-400'
+                        : 'bg-white text-slate-600 ring-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Flame className="h-3.5 w-3.5" />
+                    <span>Photo Status</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowGridOverlay((v) => !v)}
+                    className={`min-h-[36px] inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-extrabold ring-1 transition ${
+                      showGridOverlay
+                        ? 'bg-indigo-600 text-white ring-indigo-600'
+                        : 'bg-white text-slate-600 ring-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Grid className="h-3.5 w-3.5" />
+                    <span>Grid</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowEdgeDistances((v) => !v)}
+                    className={`min-h-[36px] inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-extrabold ring-1 transition ${
+                      showEdgeDistances
+                        ? 'bg-slate-900 text-cyan-300 ring-slate-800'
+                        : 'bg-white text-slate-600 ring-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span>Meters</span>
+                  </button>
+                </>
+              )}
             </div>
 
             {editorMode === 'connect' && (

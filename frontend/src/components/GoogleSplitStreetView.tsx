@@ -686,26 +686,42 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
             <Film className="h-7 w-7" />
           </div>
           <div>
-            <div className="text-base font-extrabold">Load Corridor Walkthrough Video</div>
+            <div className="text-base font-extrabold">
+              {canTagTimestamps && onUploadWalkVideo
+                ? 'Add Hallway Walkthrough Video'
+                : 'No Hallway Video for This Floor Yet'}
+            </div>
             <p className="text-xs text-slate-400 max-w-sm mt-1">
-              Add your hallway video so clicking the white floor arrow moves forward down the corridor. People and faces are blurred automatically.
+              {canTagTimestamps && onUploadWalkVideo
+                ? 'Upload a short hallway video so visitors can click the white arrow to walk forward. People are blurred automatically.'
+                : 'Switch to the Floor Map below to follow clear room-to-room directions on the floor plan.'}
             </p>
           </div>
-          {onUploadWalkVideo && (
+          <div className="flex flex-wrap items-center justify-center gap-2">
             <button
               type="button"
-              disabled={uploadingVideo}
-              onClick={() => uploadInputRef.current?.click()}
-              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-400 to-cyan-400 px-5 py-2.5 text-xs font-black text-slate-950 shadow-lg hover:brightness-105 transition"
+              onClick={onBackToFullMap}
+              className="inline-flex items-center gap-2 rounded-xl bg-white px-5 py-2.5 text-xs font-black text-slate-950 shadow-lg hover:bg-slate-100 transition"
             >
-              <Film className="h-4 w-4" />
-              <span>{uploadingVideo ? 'Saving Video...' : 'Select Walkthrough Video (.mp4)'}</span>
+              <ArrowLeft className="h-4 w-4" />
+              <span>Open Floor Map</span>
             </button>
-          )}
+            {canTagTimestamps && onUploadWalkVideo && (
+              <button
+                type="button"
+                disabled={uploadingVideo}
+                onClick={() => uploadInputRef.current?.click()}
+                className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-400 to-cyan-400 px-5 py-2.5 text-xs font-black text-slate-950 shadow-lg hover:brightness-105 transition"
+              >
+                <Film className="h-4 w-4" />
+                <span>{uploadingVideo ? 'Saving Video...' : 'Upload Hallway Video (.mp4)'}</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 
-      {/* Top-Left Route Info Card + Exact Clip Badge */}
+      {/* Top-Left Route Info Card */}
       <div className="absolute top-3 left-3 z-20 max-w-[68%] sm:max-w-sm rounded-2xl bg-slate-950/85 backdrop-blur-md px-3.5 py-2.5 text-white ring-1 ring-white/15 shadow-2xl space-y-1">
         <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-cyan-300">
           <span className="truncate">
@@ -716,36 +732,32 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
               type="button"
               onClick={() => onSpeakStep(activeStep)}
               className="rounded-lg bg-white/10 p-1 text-white hover:bg-white/20 shrink-0"
-              title="Speak turn aloud"
+              title="Read step aloud"
             >
               <Volume2 className="h-3.5 w-3.5" />
             </button>
           )}
         </div>
         <div className="text-xs sm:text-sm font-extrabold text-white leading-snug">
-          {activeStep?.instruction || 'Click the floor arrow to walk forward'}
+          {activeStep?.instruction || 'Tap the white arrow below to walk forward'}
         </div>
-        {floorWalkVideo && videoRange && (
-          <div className="inline-flex items-center gap-1 rounded-md bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-200 ring-1 ring-emerald-400/35">
-            <span>
-              Only: {originNode?.name || 'Start'} ({fmtSec(videoRange.startSec)}) →{' '}
-              {destNode?.name || 'End'} ({fmtSec(videoRange.endSec)})
-            </span>
-          </div>
-        )}
-        <div className="flex items-center gap-2 text-[10px] font-semibold text-slate-300">
+        <div className="flex flex-wrap items-center gap-2 text-[10px] font-semibold text-slate-300">
           <span>{formatLevel(currentLevel)}</span>
           <span>·</span>
           <span>
             {floorWalkVideo
-              ? `${Math.round(progress * 100)}% walked`
-              : `Step ${activeStepIdx + 1}/${route.steps.length}`}
+              ? `${Math.round(progress * 100)}% of way`
+              : `Step ${activeStepIdx + 1} of ${route.steps.length}`}
           </span>
-          {isStepping && <span className="text-emerald-400 font-extrabold">● Moving...</span>}
+          {isStepping ? (
+            <span className="text-emerald-400 font-extrabold">● Walking...</span>
+          ) : (
+            <span className="text-cyan-200">Tap ^ arrow to move forward</span>
+          )}
         </div>
       </div>
 
-      {/* Top-Right Privacy Shield, Tag Times (Admin), Load Video & Share */}
+      {/* Top-Right Privacy Shield + Admin Video Controls */}
       <div className="absolute top-3 right-3 z-20 flex flex-wrap items-center justify-end gap-1.5 max-w-[46%]">
         {floorWalkVideo && (
           <span
@@ -753,7 +765,7 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
             title="People and faces in this video are blurred automatically for privacy"
           >
             <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden md:inline">Privacy Blur ON</span>
+            <span className="hidden md:inline">Faces Blurred</span>
           </span>
         )}
         {canTagTimestamps && floorWalkVideo && onSaveVideoStops && (
@@ -782,17 +794,17 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
             <span className="hidden sm:inline">Tag Times</span>
           </button>
         )}
-        {onUploadWalkVideo && (
+        {canTagTimestamps && onUploadWalkVideo && (
           <button
             type="button"
             disabled={uploadingVideo}
             onClick={() => uploadInputRef.current?.click()}
             className="inline-flex items-center gap-1.5 rounded-xl bg-slate-950/85 backdrop-blur-md px-2.5 py-2 text-xs font-bold text-emerald-300 ring-1 ring-emerald-400/35 hover:bg-slate-900 shadow-lg"
-            title="Load or replace this floor's corridor walkthrough video"
+            title="Upload or replace this floor's hallway video"
           >
             <Film className="h-3.5 w-3.5 shrink-0" />
             <span className="hidden lg:inline">
-              {uploadingVideo ? 'Loading...' : floorWalkVideo ? 'Change Video' : 'Load Video'}
+              {uploadingVideo ? 'Loading...' : floorWalkVideo ? 'Change Video' : 'Add Video'}
             </span>
           </button>
         )}
@@ -928,7 +940,7 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
         </div>
       )}
 
-      {/* Bottom-Left "2D Map" + "I'm Lost" Buttons */}
+      {/* Bottom-Left "Floor Map" + "I'm Lost" Buttons */}
       <div className="absolute bottom-10 left-3 z-20 flex items-center gap-1.5">
         <button
           type="button"
@@ -936,7 +948,7 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
           className="inline-flex items-center gap-1.5 rounded-full bg-slate-950/85 backdrop-blur-md px-3.5 py-2 text-xs font-extrabold text-white ring-1 ring-white/20 hover:bg-slate-900 shadow-lg"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
-          <span>2D Map</span>
+          <span>Floor Map</span>
         </button>
         {onRecheckLocation && (
           <button
@@ -973,9 +985,8 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
 
       {/* Sleek Bottom Edge Route-Only Progress Scrubber */}
       <div className="absolute bottom-0 left-0 right-0 z-20 flex items-center gap-2 bg-slate-950/90 px-3 py-1.5 border-t border-white/10">
-        <span className="text-[10px] font-bold text-cyan-300 truncate max-w-[100px]">
+        <span className="text-[10px] font-bold text-cyan-300 truncate max-w-[110px]">
           {originNode?.name || 'Start'}
-          {videoRange ? ` (${fmtSec(videoRange.startSec)})` : ''}
         </span>
         <input
           type="range"
@@ -987,9 +998,8 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
           aria-label="Corridor video position"
           className="flex-1 h-1.5 accent-emerald-400 cursor-pointer"
         />
-        <span className="text-[10px] font-bold text-emerald-300 truncate max-w-[100px]">
+        <span className="text-[10px] font-bold text-emerald-300 truncate max-w-[110px]">
           {destNode?.name || 'End'}
-          {videoRange ? ` (${fmtSec(videoRange.endSec)})` : ''}
         </span>
       </div>
     </div>
