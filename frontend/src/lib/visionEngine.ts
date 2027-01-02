@@ -1263,6 +1263,136 @@ export async function extractSignboardTextFromImage(
   }
 }
 
+/**
+ * 100% On-Device Live Camera Door-Plaque Scanner (~1.2x/sec, zero network uploads).
+ * Uses Native Hardware TextDetector (<15ms) when available, with Tesseract WebWorker
+ * + 7x9 plaque digit fallback so pointing a phone camera at any room door reads it live.
+ */
+export async function scanLiveCameraDoorTokens(
+  videoEl: HTMLVideoElement,
+): Promise<PixelOcrResult> {
+  if (
+    typeof window === 'undefined' ||
+    videoEl.readyState < 2 ||
+    videoEl.videoWidth < 64 ||
+    videoEl.videoHeight < 48
+  ) {
+    return { tokens: [], boxes: [], method: 'none' };
+  }
+
+  const vw = videoEl.videoWidth;
+  const vh = videoEl.videoHeight;
+  const scale = Math.min(1, 640 / Math.max(vw, vh, 1));
+  const cw = Math.max(64, Math.round(vw * scale));
+  const ch = Math.max(48, Math.round(vh * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) {
+    return { tokens: [], boxes: [], method: 'none' };
+  }
+  ctx.drawImage(videoEl, 0, 0, cw, ch);
+
+  // Fast Path 1: Native Hardware TextDetector (<15ms on Android Chrome / Edge / macOS)
+  const TD = (
+    window as unknown as {
+      TextDetector?: new () => {
+        detect: (
+          img: CanvasImageSource,
+        ) => Promise<
+          {
+            rawValue: string;
+            boundingBox?: { x: number; y: number; width: number; height: number };
+          }[]
+        >;
+      };
+    }
+  ).TextDetector;
+
+  if (typeof TD === 'function') {
+    try {
+      const detector = new TD();
+      const blocks = await detector.detect(canvas);
+      const tokens: string[] = [];
+      const boxes: OCRBox[] = [];
+      for (const blk of blocks) {
+        const extracted = extractCleanTokensFromText(blk.rawValue || '');
+        for (const t of extracted) {
+          if (!tokens.includes(t)) tokens.push(t);
+        }
+        if (blk.boundingBox && blk.rawValue?.trim()) {
+          boxes.push({
+            x: Math.max(0, Math.min(1, blk.boundingBox.x / cw)),
+            y: Math.max(0, Math.min(1, blk.boundingBox.y / ch)),
+            w: Math.max(0.03, Math.min(1, blk.boundingBox.width / cw)),
+            h: Math.max(0.03, Math.min(1, blk.boundingBox.height / ch)),
+            text: blk.rawValue.trim().slice(0, 24),
+            confidence: 0.94,
+          });
+        }
+      }
+      if (extractCanonicalRoomCodes(tokens).length > 0) {
+        return {
+          tokens: tokens.slice(0, 8),
+          boxes: boxes.slice(0, 6),
+          method: 'hardware-text-detector',
+        };
+      }
+    } catch {
+      // Fall through to Tesseract WebWorker
+    }
+  }
+
+  // Fast Path 2: Shared Tesseract.js LSTM WebWorker (off main thread, zero network uploads)
+  try {
+    const tess = await runTesseractNeuralOcr(canvas, cw, ch, 640);
+    if (tess) {
+      const tokens: string[] = [];
+      const boxes: OCRBox[] = [];
+      for (const it of tess.items) {
+        for (const t of extractCleanTokensFromText(it.text)) {
+          if (!tokens.includes(t)) tokens.push(t);
+        }
+        if (boxes.length < 6 && it.text.trim().length >= 2) {
+          boxes.push({
+            x: Math.max(0, Math.min(0.96, it.nx - it.w * 0.5)),
+            y: Math.max(0, Math.min(0.96, it.ny - it.h * 0.5)),
+            w: Math.max(0.03, Math.min(0.95, it.w)),
+            h: Math.max(0.03, Math.min(0.6, it.h)),
+            text: it.text.slice(0, 22),
+            confidence: Math.round(it.confidence * 100) / 100,
+          });
+        }
+      }
+      for (const t of extractCleanTokensFromText(tess.rawText)) {
+        if (!tokens.includes(t)) tokens.push(t);
+      }
+      if (tokens.length > 0) {
+        return {
+          tokens: tokens.slice(0, 8),
+          boxes,
+          method: 'tesseract-wasm',
+        };
+      }
+    }
+  } catch {
+    // Fall through to 7x9 plaque digit detector
+  }
+
+  // Fast Path 3: 7x9 Adaptive Doorplate Digit Recognizer
+  const plaque = detectPlaqueDigitsFromCanvas(canvas, ctx);
+  if (plaque.tokens.length > 0) {
+    return {
+      tokens: plaque.tokens.slice(0, 6),
+      boxes: plaque.boxes,
+      method: 'plaque-digit-ocr',
+    };
+  }
+
+  return { tokens: [], boxes: [], method: 'none' };
+}
+
 // ============================================================================
 // 3. OFFSCREENCANVAS WEBWORKER VISION SIGNATURE OFFLOAD (ZERO UI FREEZE)
 // ============================================================================

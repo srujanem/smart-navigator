@@ -1353,6 +1353,7 @@ export async function getFloorWalkVideo(
   videoUrl: string;
   reverseVideoUrl?: string;
   reverseDurationSec?: number;
+  motionCurve?: number[];
   durationSec: number;
   level: number;
   stops: { nodeId: string; name: string; timeSec: number }[];
@@ -1371,6 +1372,7 @@ export async function saveFloorWalkVideo(
   videoUrl: string;
   reverseVideoUrl?: string;
   reverseDurationSec?: number;
+  motionCurve?: number[];
   durationSec: number;
   level: number;
   stops: { nodeId: string; name: string; timeSec: number }[];
@@ -1395,6 +1397,7 @@ export async function updateFloorWalkVideoStops(
   videoUrl: string;
   reverseVideoUrl?: string;
   reverseDurationSec?: number;
+  motionCurve?: number[];
   durationSec: number;
   level: number;
   stops: { nodeId: string; name: string; timeSec: number }[];

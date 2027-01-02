@@ -7,6 +7,8 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Compass,
+  Eye,
   Film,
   Footprints,
   Layers,
@@ -28,6 +30,11 @@ import {
   detectPersonBlurRegions,
   renderPrivacyBlurredVideoFrame,
 } from '../lib/videoPrivacyBlur';
+import {
+  computeVideoMotionCurve,
+  distanceFractionToVideoTime,
+  videoTimeToDistanceFraction,
+} from '../lib/videoMotionSync';
 
 export interface FloorWalkVideoData {
   videoUrl: string;
@@ -36,6 +43,7 @@ export interface FloorWalkVideoData {
   durationSec: number;
   level: number;
   stops: { nodeId: string; name: string; timeSec: number }[];
+  motionCurve?: number[];
 }
 
 export interface GoogleSplitStreetViewProps {
@@ -57,6 +65,7 @@ export interface GoogleSplitStreetViewProps {
     options?: { isReverse?: boolean; level?: number },
   ) => Promise<void>;
   onRecheckLocation?: () => void;
+  onOpenLiveAr?: () => void;
   onSaveVideoStops?: (
     stops: { nodeId: string; name: string; timeSec: number }[],
     level?: number,
@@ -110,6 +119,7 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
   onShareRoute,
   onUploadWalkVideo,
   onRecheckLocation,
+  onOpenLiveAr,
   onSaveVideoStops,
   canTagTimestamps = false,
 }) => {
@@ -140,6 +150,15 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
   const [walkWithMe, setWalkWithMe] = useState(false);
   const [liveFootsteps, setLiveFootsteps] = useState(0);
   const [sensorNotice, setSensorNotice] = useState<string | null>(null);
+  const [lazyMotionCurve, setLazyMotionCurve] = useState<number[] | undefined>(undefined);
+
+  // Live compass + wrong-way turn-around alert state
+  const [rawCompassDeg, setRawCompassDeg] = useState<number | null>(null);
+  const rawCompassRef = useRef<number | null>(null);
+  const [compassOffsetDeg, setCompassOffsetDeg] = useState<number>(0);
+  const [wrongWayAngleDiff, setWrongWayAngleDiff] = useState<number | null>(null);
+  const [dismissedWrongWayKey, setDismissedWrongWayKey] = useState<string>('');
+  const wrongWayVibratedKeyRef = useRef<string>('');
 
   const progressRef = useRef(0);
   useEffect(() => {
@@ -286,6 +305,38 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
   );
 
   // =========================================================================
+  // WALKING-SPEED MOTION CURVE (AUTO-FIXES CAMERAMAN PAUSES & SPEED CHANGES)
+  // =========================================================================
+  useEffect(() => {
+    if (!activeFloorVideo?.videoUrl) {
+      setLazyMotionCurve(undefined);
+      return;
+    }
+    if (activeFloorVideo.motionCurve && activeFloorVideo.motionCurve.length >= 3) {
+      setLazyMotionCurve(undefined);
+      return;
+    }
+    let cancelled = false;
+    void computeVideoMotionCurve(activeFloorVideo.videoUrl, 28)
+      .then((curve) => {
+        if (!cancelled && curve && curve.length >= 3) {
+          setLazyMotionCurve(curve);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeFloorVideo?.videoUrl, activeFloorVideo?.motionCurve]);
+
+  const effMotionCurve = useMemo<number[] | undefined>(() => {
+    if (activeFloorVideo?.motionCurve && activeFloorVideo.motionCurve.length >= 3) {
+      return activeFloorVideo.motionCurve;
+    }
+    return lazyMotionCurve;
+  }, [activeFloorVideo?.motionCurve, lazyMotionCurve]);
+
+  // =========================================================================
   // UPGRADES 1 & 3: STRICT SEGMENT CLIPPING + TWO-WAY (FORWARD & REVERSE)
   // =========================================================================
   const estimatePrimaryTimeForNode = useCallback(
@@ -337,7 +388,10 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
           const d = Math.hypot(target.x - px, target.y - py);
           if (d < bestDist) {
             bestDist = d;
-            bestTime = a.stop.timeSec + (b.stop.timeSec - a.stop.timeSec) * t;
+            const dA = videoTimeToDistanceFraction(a.stop.timeSec, dur, effMotionCurve);
+            const dB = videoTimeToDistanceFraction(b.stop.timeSec, dur, effMotionCurve);
+            const dInterp = dA + (dB - dA) * t;
+            bestTime = distanceFractionToVideoTime(dInterp, dur, effMotionCurve);
           }
         }
         return Math.max(0, Math.min(dur, bestTime));
@@ -359,12 +413,12 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
             0,
             Math.min(1, ((axisIsX ? target.x : target.y) - minC) / span),
           );
-          return frac * dur;
+          return distanceFractionToVideoTime(frac, dur, effMotionCurve);
         }
       }
       return null;
     },
-    [activeFloorVideo, nodeMap, currentLevel, graph.nodes],
+    [activeFloorVideo, nodeMap, currentLevel, graph.nodes, effMotionCurve],
   );
 
   const videoPlan = useMemo(() => {
@@ -529,11 +583,28 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
       let segP: number | null = null;
       if (videoPlan) {
         const rmTime = estimatePrimaryTimeForNode(rm.id, videoPlan.primaryBaseDur);
-        const denom = videoPlan.primaryEndSec - videoPlan.primaryStartSec;
-        if (rmTime !== null && Math.abs(denom) > 0.25) {
-          const rawP = (rmTime - videoPlan.primaryStartSec) / denom;
-          if (rawP >= -0.06 && rawP <= 1.08) {
-            segP = Math.max(0, Math.min(1, rawP));
+        if (rmTime !== null) {
+          const sDist = videoTimeToDistanceFraction(
+            videoPlan.primaryStartSec,
+            videoPlan.primaryBaseDur,
+            effMotionCurve,
+          );
+          const eDist = videoTimeToDistanceFraction(
+            videoPlan.primaryEndSec,
+            videoPlan.primaryBaseDur,
+            effMotionCurve,
+          );
+          const rDist = videoTimeToDistanceFraction(
+            rmTime,
+            videoPlan.primaryBaseDur,
+            effMotionCurve,
+          );
+          const denom = eDist - sDist;
+          if (Math.abs(denom) > 0.015) {
+            const rawP = (rDist - sDist) / denom;
+            if (rawP >= -0.06 && rawP <= 1.08) {
+              segP = Math.max(0, Math.min(1, rawP));
+            }
           }
         }
       } else if (segOriginNode && segDestNode) {
@@ -592,6 +663,7 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
     progress,
     computeSideRelativeToWalk,
     videoPlan,
+    effMotionCurve,
     estimatePrimaryTimeForNode,
     segOriginNode,
     segDestNode,
@@ -611,21 +683,173 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
     (p: number) => {
       if (!videoPlan) return 0;
       const clamped = Math.max(0, Math.min(1, p));
+      if (!videoPlan.usingReturnVideo && effMotionCurve && effMotionCurve.length >= 3) {
+        const dStart = videoTimeToDistanceFraction(
+          videoPlan.startSec,
+          videoPlan.dur,
+          effMotionCurve,
+        );
+        const dEnd = videoTimeToDistanceFraction(
+          videoPlan.endSec,
+          videoPlan.dur,
+          effMotionCurve,
+        );
+        const dCur = dStart + (dEnd - dStart) * clamped;
+        const warped = distanceFractionToVideoTime(dCur, videoPlan.dur, effMotionCurve);
+        return Math.max(videoPlan.minSec, Math.min(videoPlan.maxSec, warped));
+      }
       const raw = videoPlan.startSec + (videoPlan.endSec - videoPlan.startSec) * clamped;
       return Math.max(videoPlan.minSec, Math.min(videoPlan.maxSec, raw));
     },
-    [videoPlan],
+    [videoPlan, effMotionCurve],
   );
 
   const videoTimeToProgress = useCallback(
     (t: number) => {
       if (!videoPlan) return 0;
+      if (!videoPlan.usingReturnVideo && effMotionCurve && effMotionCurve.length >= 3) {
+        const dStart = videoTimeToDistanceFraction(
+          videoPlan.startSec,
+          videoPlan.dur,
+          effMotionCurve,
+        );
+        const dEnd = videoTimeToDistanceFraction(
+          videoPlan.endSec,
+          videoPlan.dur,
+          effMotionCurve,
+        );
+        const denomD = dEnd - dStart;
+        if (Math.abs(denomD) > 0.008) {
+          const dCur = videoTimeToDistanceFraction(t, videoPlan.dur, effMotionCurve);
+          return Math.max(0, Math.min(1, (dCur - dStart) / denomD));
+        }
+      }
       const denom = videoPlan.endSec - videoPlan.startSec;
       if (Math.abs(denom) < 0.01) return 0;
       return Math.max(0, Math.min(1, (t - videoPlan.startSec) / denom));
     },
-    [videoPlan],
+    [videoPlan, effMotionCurve],
   );
+
+  // =========================================================================
+  // LIVE COMPASS + GYROSCOPE TURN-AROUND / WRONG-WAY ALERT
+  // =========================================================================
+  const expectedBearingDeg = useMemo<number | null>(() => {
+    const curSt = route.steps[activeStepIdx];
+    const nxtSt = route.steps[activeStepIdx + 1];
+    if (curSt && nxtSt && curSt.level === nxtSt.level) {
+      const a = nodeMap.get(curSt.node_id);
+      const b = nodeMap.get(nxtSt.node_id);
+      if (a && b && Math.hypot(b.x - a.x, b.y - a.y) >= 1.5) {
+        return (((Math.atan2(b.x - a.x, -(b.y - a.y)) * 180) / Math.PI) + 360) % 360;
+      }
+    }
+    if (segOriginNode && segDestNode) {
+      const dx = segDestNode.x - segOriginNode.x;
+      const dy = segDestNode.y - segOriginNode.y;
+      if (Math.hypot(dx, dy) >= 1.5) {
+        return (((Math.atan2(dx, -dy) * 180) / Math.PI) + 360) % 360;
+      }
+    }
+    return null;
+  }, [route.steps, activeStepIdx, nodeMap, segOriginNode, segDestNode]);
+
+  // Listen to phone compass + smooth gyroscope yaw changes
+  useEffect(() => {
+    let lastGyroMs = 0;
+    const onOrient = (ev: DeviceOrientationEvent) => {
+      const wk = (ev as DeviceOrientationEvent & { webkitCompassHeading?: number })
+        .webkitCompassHeading;
+      if (typeof wk === 'number' && Number.isFinite(wk)) {
+        const h = ((wk % 360) + 360) % 360;
+        rawCompassRef.current = h;
+        setRawCompassDeg(Math.round(h));
+      } else if (typeof ev.alpha === 'number' && Number.isFinite(ev.alpha)) {
+        const h = ((360 - ev.alpha) % 360 + 360) % 360;
+        rawCompassRef.current = h;
+        setRawCompassDeg(Math.round(h));
+      }
+    };
+    const onGyro = (ev: DeviceMotionEvent) => {
+      const rr = ev.rotationRate;
+      if (!rr || rr.alpha === null || rawCompassRef.current !== null) return;
+      const now = performance.now();
+      if (lastGyroMs > 0 && now - lastGyroMs < 180) {
+        const dt = (now - lastGyroMs) / 1000;
+        const base = expectedBearingDeg ?? 0;
+        const prev = rawCompassRef.current ?? base;
+        const next = ((prev - rr.alpha * dt) % 360 + 360) % 360;
+        rawCompassRef.current = next;
+        setRawCompassDeg(Math.round(next));
+      }
+      lastGyroMs = now;
+    };
+    window.addEventListener('deviceorientationabsolute', onOrient as EventListener, true);
+    window.addEventListener('deviceorientation', onOrient, true);
+    window.addEventListener('devicemotion', onGyro);
+    return () => {
+      window.removeEventListener('deviceorientationabsolute', onOrient as EventListener, true);
+      window.removeEventListener('deviceorientation', onOrient, true);
+      window.removeEventListener('devicemotion', onGyro);
+    };
+  }, [expectedBearingDeg]);
+
+  const calibrateCompassFacing = useCallback(() => {
+    if (rawCompassRef.current === null || expectedBearingDeg === null) return;
+    const offset = ((expectedBearingDeg - rawCompassRef.current) % 360 + 360) % 360;
+    setCompassOffsetDeg(offset);
+    setWrongWayAngleDiff(null);
+  }, [expectedBearingDeg]);
+
+  const wrongWayEpisodeKey = `${activeSeg.segIdx}:${activeStepIdx}`;
+
+  // Detect sustained ~180° wrong-way facing (> 900 ms) so momentary phone tilts don't false-alarm
+  useEffect(() => {
+    if (
+      tagPanelOpen ||
+      progress >= 0.94 ||
+      rawCompassDeg === null ||
+      expectedBearingDeg === null ||
+      dismissedWrongWayKey === wrongWayEpisodeKey
+    ) {
+      setWrongWayAngleDiff(null);
+      return;
+    }
+    const calibratedHeading = ((rawCompassDeg + compassOffsetDeg) % 360 + 360) % 360;
+    let diff = Math.abs(calibratedHeading - expectedBearingDeg);
+    if (diff > 180) diff = 360 - diff;
+
+    if (diff < 132) {
+      setWrongWayAngleDiff(null);
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      setWrongWayAngleDiff(Math.round(diff));
+      if (
+        wrongWayVibratedKeyRef.current !== wrongWayEpisodeKey &&
+        typeof navigator !== 'undefined' &&
+        typeof navigator.vibrate === 'function'
+      ) {
+        wrongWayVibratedKeyRef.current = wrongWayEpisodeKey;
+        try {
+          navigator.vibrate([130, 70, 170]);
+        } catch {
+          // Ignore vibration permission errors
+        }
+      }
+    }, 900);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    tagPanelOpen,
+    progress,
+    rawCompassDeg,
+    compassOffsetDeg,
+    expectedBearingDeg,
+    dismissedWrongWayKey,
+    wrongWayEpisodeKey,
+  ]);
 
   const syncStepFromProgress = useCallback(
     (p: number) => {
@@ -752,7 +976,7 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
       }
     }
 
-    // Request iOS 13+ motion sensor permission on user tap
+    // Request iOS 13+ motion & compass sensor permissions on user tap
     try {
       const dm = (typeof window !== 'undefined'
         ? (window as unknown as {
@@ -766,8 +990,27 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
           return;
         }
       }
+      const doEvt = (typeof window !== 'undefined'
+        ? (window as unknown as {
+            DeviceOrientationEvent?: { requestPermission?: () => Promise<string> };
+          }).DeviceOrientationEvent
+        : undefined);
+      if (doEvt && typeof doEvt.requestPermission === 'function') {
+        await doEvt.requestPermission().catch(() => {});
+      }
     } catch {
       // Non-iOS browsers do not require requestPermission
+    }
+
+    // If hand-drawn blueprint is rotated sideways (~40°–128° off magnetic North), auto-align hallway axis
+    if (progress <= 0.15 && rawCompassRef.current !== null && expectedBearingDeg !== null) {
+      let rawDiff = Math.abs(
+        (((rawCompassRef.current + compassOffsetDeg) % 360) - expectedBearingDeg + 360) % 360,
+      );
+      if (rawDiff > 180) rawDiff = 360 - rawDiff;
+      if (rawDiff >= 38 && rawDiff <= 125) {
+        calibrateCompassFacing();
+      }
     }
 
     setLiveFootsteps(0);
@@ -1594,6 +1837,43 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
       </div>
 
       {/* =================================================================== */}
+      {/* UPGRADE 3: WRONG-WAY / TURN-AROUND COMPASS ALERT BANNER             */}
+      {/* =================================================================== */}
+      {!tagPanelOpen && wrongWayAngleDiff !== null && (
+        <div className="absolute top-14 sm:top-12 left-1/2 -translate-x-1/2 z-30 w-[92%] max-w-md rounded-2xl bg-rose-600/95 backdrop-blur-md px-3.5 py-2.5 text-white ring-2 ring-amber-200 shadow-2xl flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Compass className="h-5 w-5 text-amber-200 shrink-0 animate-spin" style={{ animationDuration: '4s' }} />
+            <div className="min-w-0">
+              <div className="text-xs font-black uppercase tracking-wide text-amber-100">
+                ↺ Wrong Direction — Turn Around
+              </div>
+              <div className="text-[11px] font-semibold text-white truncate">
+                Face the opposite way down this corridor toward {segDestNode?.name || 'your room'}.
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 ml-auto shrink-0">
+            <button
+              type="button"
+              onClick={calibrateCompassFacing}
+              className="rounded-xl bg-white px-2.5 py-1 text-[11px] font-black text-slate-950 hover:bg-amber-100 transition"
+              title="Tap if your floor sketch isn't drawn to Magnetic North and you are already facing the right way"
+            >
+              I&apos;m Facing Right Way
+            </button>
+            <button
+              type="button"
+              onClick={() => setDismissedWrongWayKey(wrongWayEpisodeKey)}
+              className="rounded-lg bg-black/25 p-1 text-white hover:bg-black/40"
+              aria-label="Dismiss wrong direction alert"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
       {/* UPGRADE 4B: FLOOR-TO-FLOOR STAIRS / LIFT HANDOFF OVERLAY CARD       */}
       {/* =================================================================== */}
       {!tagPanelOpen &&
@@ -1779,8 +2059,8 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
         </div>
       )}
 
-      {/* Bottom-Left "Floor Map" + "I'm Lost" Buttons */}
-      <div className="absolute bottom-10 left-3 z-20 flex items-center gap-1.5">
+      {/* Bottom-Left "Floor Map" + "I'm Lost" + "Live AR" Buttons */}
+      <div className="absolute bottom-10 left-3 z-20 flex flex-wrap items-center gap-1.5">
         <button
           type="button"
           onClick={onBackToFullMap}
@@ -1798,6 +2078,17 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
           >
             <Camera className="h-3.5 w-3.5" />
             <span>I&apos;m Lost</span>
+          </button>
+        )}
+        {onOpenLiveAr && (
+          <button
+            type="button"
+            onClick={onOpenLiveAr}
+            className="inline-flex items-center gap-1.5 rounded-full bg-cyan-400 px-3 py-2 text-xs font-black text-slate-950 shadow-lg hover:bg-cyan-300 transition"
+            title="Point your live phone camera at any door number to see a live 3D direction arrow"
+          >
+            <Eye className="h-3.5 w-3.5" />
+            <span>Live AR</span>
           </button>
         )}
       </div>

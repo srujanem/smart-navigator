@@ -57,6 +57,7 @@ import {
 } from '../lib/api';
 import { getSavedOfflineVenues } from '../lib/cloudSync';
 import { getVenueExamRules, lookupExamOrEvent } from '../lib/examStore';
+import { parseSpokenNavigationCommand } from '../lib/voiceCommandParser';
 import {
   formatDistanceUnit,
   formatHumanDistance,
@@ -397,7 +398,37 @@ export const VenuePage: React.FC = () => {
       setListening(true);
       rec.onresult = (event) => {
         const transcript = event.results[0]?.[0]?.transcript;
-        if (transcript) setSearchQuery(transcript);
+        if (!transcript) return;
+        if (graph && slug) {
+          const cmd = parseSpokenNavigationCommand(
+            transcript,
+            graph,
+            people,
+            visitorLoc?.nodeId || entranceNode?.id || placeNodes[0]?.id || null,
+          );
+          if (cmd && cmd.matched) {
+            if (cmd.usedExplicitOrigin) {
+              const origNode = graph.nodes.find((n) => n.id === cmd.fromNodeId);
+              if (origNode) {
+                setVisitorLoc({
+                  nodeId: origNode.id,
+                  name: origNode.name,
+                  buildingName: origNode.building_name,
+                  level: origNode.level,
+                  floorName: origNode.floor_name,
+                  headingDeg: null,
+                  source: 'manual',
+                  updatedAt: Date.now(),
+                });
+              }
+            }
+            navigate(
+              `/v/${encodeURIComponent(slug)}/route?from=${encodeURIComponent(cmd.fromNodeId)}&to=${encodeURIComponent(cmd.toNodeId)}&profile=${encodeURIComponent(cmd.profile)}&autovoice=1`,
+            );
+            return;
+          }
+        }
+        setSearchQuery(transcript);
       };
       rec.onerror = () => setListening(false);
       rec.onend = () => setListening(false);
@@ -940,7 +971,7 @@ export const VenuePage: React.FC = () => {
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Or type a room number, person, lift, or washroom..."
+                    placeholder='Type a room, or tap mic & say "From Room 301 to Room 305"...'
                     className="w-full min-h-[44px] rounded-2xl bg-slate-50 pl-10 pr-10 py-2.5 text-sm font-medium text-slate-900 ring-1 ring-slate-200/90 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                   {searchQuery && (
@@ -963,8 +994,8 @@ export const VenuePage: React.FC = () => {
                       ? 'bg-rose-600 text-white ring-rose-400 animate-pulse'
                       : 'bg-slate-100 text-slate-700 ring-slate-200 hover:bg-indigo-50 hover:text-indigo-600'
                   }`}
-                  title="Search by speaking"
-                  aria-label="Voice search"
+                  title='Speak a full sentence like "Take me from Room 301 to Room 305 without stairs"'
+                  aria-label="Voice search and hands-free navigation"
                 >
                   {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
                 </button>

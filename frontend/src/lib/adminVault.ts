@@ -63,6 +63,7 @@ import {
   saveVenueExamRules,
   saveVenueHotspots,
 } from './examStore';
+import { computeVideoMotionCurve } from './videoMotionSync';
 
 const IDB_NAME = 'navigator_admin_vault_v1';
 const IDB_STORE = 'kv';
@@ -96,6 +97,7 @@ export interface FloorWalkVideoRecord {
   reverseCdnUrl?: string;
   reverseDurationSec?: number;
   hasReverseBlob?: boolean;
+  motionCurve?: number[];
   stops: { nodeId: string; name: string; timeSec: number }[];
   updatedAt: string;
 }
@@ -1961,10 +1963,13 @@ export async function vaultSaveFloorWalkVideo(
   await storeBinaryPhotoBlob(blobKey, videoFile);
 
   const ext = videoFile.type.includes('webm') ? 'webm' : 'mp4';
-  const cdnUrl = await uploadMediaToSupabaseCdn(
-    videoFile,
-    isRev ? `videos/${slug}/${floorId}_reverse.${ext}` : `videos/${slug}/${floorId}.${ext}`,
-  );
+  const [cdnUrl, computedMotion] = await Promise.all([
+    uploadMediaToSupabaseCdn(
+      videoFile,
+      isRev ? `videos/${slug}/${floorId}_reverse.${ext}` : `videos/${slug}/${floorId}.${ext}`,
+    ),
+    isRev ? Promise.resolve(null) : computeVideoMotionCurve(videoFile).catch(() => null),
+  ]);
 
   const vault = await getVaultState();
   if (!vault.floorWalkVideos) vault.floorWalkVideos = {};
@@ -1981,6 +1986,7 @@ export async function vaultSaveFloorWalkVideo(
         reverseCdnUrl: cdnUrl || existing?.reverseCdnUrl,
         reverseDurationSec: Math.max(0.5, durationSec),
         hasReverseBlob: true,
+        motionCurve: existing?.motionCurve,
         stops: stops.length > 0 ? stops : existing?.stops ?? [],
         updatedAt: new Date().toISOString(),
       }
@@ -1994,6 +2000,7 @@ export async function vaultSaveFloorWalkVideo(
         reverseCdnUrl: existing?.reverseCdnUrl,
         reverseDurationSec: existing?.reverseDurationSec,
         hasReverseBlob: existing?.hasReverseBlob,
+        motionCurve: computedMotion || existing?.motionCurve,
         stops: stops.length > 0 ? stops : existing?.stops ?? [],
         updatedAt: new Date().toISOString(),
       };
@@ -2035,6 +2042,7 @@ export async function vaultGetFloorWalkVideo(
   videoUrl: string;
   reverseVideoUrl?: string;
   reverseDurationSec?: number;
+  motionCurve?: number[];
   durationSec: number;
   level: number;
   stops: { nodeId: string; name: string; timeSec: number }[];
@@ -2083,6 +2091,7 @@ export async function vaultGetFloorWalkVideo(
         videoUrl: primaryUrl,
         reverseVideoUrl: revUrl,
         reverseDurationSec: rec.reverseDurationSec,
+        motionCurve: rec.motionCurve,
         durationSec: rec.durationSec,
         level: rec.level,
         stops: rec.stops || [],

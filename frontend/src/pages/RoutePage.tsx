@@ -222,6 +222,8 @@ export const RoutePage: React.FC = () => {
         : 'walk';
   const isEmergency = searchParams.get('emergency') === '1';
   const fromEntranceFallback = searchParams.get('fromEntrance') === '1';
+  const autoVoiceParam = searchParams.get('autovoice') === '1';
+  const autoVoicePlayedKeyRef = React.useRef<string>('');
 
   const multiStops = useMemo(() => {
     if (!stopsParam.trim()) return [];
@@ -637,6 +639,30 @@ export const RoutePage: React.FC = () => {
 
   const originNode = effectiveFromId ? nodeMap.get(effectiveFromId) ?? null : null;
   const destNode = effectiveToId ? nodeMap.get(effectiveToId) ?? null : null;
+
+  // Auto-speak opening turn-by-turn directions when launched via full-sentence voice command (?autovoice=1)
+  useEffect(() => {
+    if (!autoVoiceParam || !route || route.steps.length === 0) return;
+    const key = `${route.from_node}->${route.to_node}:${route.profile}`;
+    if (autoVoicePlayedKeyRef.current === key) return;
+    autoVoicePlayedKeyRef.current = key;
+    if ('speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+        const firstText = localizeInstruction(route.steps[0], voiceLang);
+        const intro =
+          voiceLang === 'en-IN'
+            ? `Starting directions from ${originNode?.name || 'start'} to ${destNode?.name || 'destination'}. ${firstText}`
+            : firstText;
+        const utter = new SpeechSynthesisUtterance(intro);
+        utter.lang = voiceLang;
+        utter.rate = 0.97;
+        window.speechSynthesis.speak(utter);
+      } catch {
+        // Ignore speech synthesis errors
+      }
+    }
+  }, [autoVoiceParam, route, originNode?.name, destNode?.name, voiceLang]);
 
   const activePath = useMemo(() => {
     if (!route) return [];
@@ -1200,6 +1226,16 @@ export const RoutePage: React.FC = () => {
               </button>
               <button
                 type="button"
+                onClick={() => setLiveArOpen(true)}
+                disabled={!route}
+                className="flex-1 inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-cyan-400 px-2.5 text-xs font-black text-slate-950 active:scale-95 transition disabled:opacity-40"
+                aria-label="Open Live Camera AR door scanner"
+              >
+                <Eye className="h-4 w-4 shrink-0" />
+                <span>Live AR</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setMobileToolsOpen((v) => !v)}
                 className={`inline-flex h-10 items-center justify-center gap-1 rounded-xl px-3 text-xs font-bold ring-1 transition ${
                   mobileToolsOpen
@@ -1223,6 +1259,17 @@ export const RoutePage: React.FC = () => {
               >
                 <Camera className="h-3.5 w-3.5" />
                 <span>I&apos;m Lost</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setLiveArOpen(true)}
+                disabled={!route}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-400 px-3 py-2 text-xs font-black text-slate-950 hover:bg-cyan-300 transition disabled:opacity-40"
+                title="Point your live phone camera at any door number to see a live 3D direction arrow"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                <span>Live AR</span>
               </button>
 
               <button
@@ -2116,6 +2163,7 @@ export const RoutePage: React.FC = () => {
                         setFloorVideosByLevel((prev) => ({ ...prev, [lvl]: saved }));
                       }}
                       onRecheckLocation={() => setRecheckOpen(true)}
+                      onOpenLiveAr={() => setLiveArOpen(true)}
                       canTagTimestamps={Boolean(getAdminToken())}
                       onSaveVideoStops={async (stops, targetLvl) => {
                         const lvl = targetLvl ?? activeStep?.level ?? route.levels[0] ?? 0;
@@ -2836,10 +2884,31 @@ export const RoutePage: React.FC = () => {
           open={liveArOpen}
           onClose={() => setLiveArOpen(false)}
           venue={venue}
+          graph={graph}
           route={route}
           activeStepIdx={activeStepIdx}
           onSelectStep={handleStepClick}
           onSpeakStep={speakSingleStep}
+          onRecenterAtNode={(detectedNode) => {
+            setVisitorLoc({
+              nodeId: detectedNode.id,
+              name: detectedNode.name,
+              buildingName: detectedNode.building_name,
+              level: detectedNode.level,
+              floorName: detectedNode.floor_name,
+              headingDeg: compassHeadingRef.current,
+              source: 'photo',
+              updatedAt: Date.now(),
+            });
+            if (multiStops.length >= 2) {
+              const updated = [detectedNode.id, ...multiStops.slice(1)];
+              updateRouteParams(updated[0], updated[updated.length - 1], profileParam, {
+                stops: updated,
+              });
+            } else {
+              updateRouteParams(detectedNode.id, effectiveToId, profileParam);
+            }
+          }}
         />
       )}
 
