@@ -1519,10 +1519,10 @@ export const GoogleSplitStreetView: React.FC<GoogleSplitStreetViewProps> = ({
         {videoPlan && !corsCanvasBlocked && (
           <span
             className="inline-flex items-center gap-1 rounded-xl bg-emerald-950/90 backdrop-blur-md px-2.5 py-2 text-[11px] font-bold text-emerald-300 ring-1 ring-emerald-400/40 shadow-lg"
-            title="People and faces in this video are blurred automatically for privacy"
+            title="Whole-body person and face privacy blur is active"
           >
             <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden md:inline">Faces Blurred</span>
+            <span className="hidden md:inline">People Blurred</span>
           </span>
         )}
         {canTagTimestamps && activeFloorVideo && onSaveVideoStops && (

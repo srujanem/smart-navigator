@@ -24,6 +24,7 @@ import {
   extractSignboardTextFromImage,
   matchTokensToFloorNode,
 } from './visionEngine';
+import { scoreSemanticMeaningSearch } from './mlModels';
 
 const VENUE_CACHE_PREFIX = 'navigator_offline_v3_venue_';
 const GRAPH_CACHE_PREFIX = 'navigator_offline_v3_graph_';
@@ -958,12 +959,26 @@ export function computeOfflineSearch(
     blood: { label: 'Intent match → Pathology & Diagnostics Lab', terms: ['pathology', 'lab', 'diagnostics', 'blood'] },
     medicine: { label: 'Intent match → Pharmacy & Dispensary', terms: ['pharmacy', 'medicine', 'dispensary'] },
     tablet: { label: 'Intent match → Pharmacy & Dispensary', terms: ['pharmacy', 'medicine'] },
-    washroom: { label: 'Facility search → Nearest Washroom', terms: ['washroom', 'toilet', 'restroom'] },
-    toilet: { label: 'Facility search → Nearest Washroom', terms: ['washroom', 'toilet', 'restroom'] },
-    restroom: { label: 'Facility search → Nearest Washroom', terms: ['washroom', 'toilet', 'restroom'] },
-    loo: { label: 'Facility search → Nearest Washroom', terms: ['washroom', 'toilet', 'restroom'] },
-    bathroom: { label: 'Facility search → Nearest Washroom', terms: ['washroom', 'toilet', 'restroom'] },
-    wc: { label: 'Facility search → Nearest Washroom', terms: ['washroom', 'toilet', 'restroom'] },
+    washroom: { label: 'Meaning match → Nearest Washroom', terms: ['washroom', 'toilet', 'restroom', 'wc', 'bath'] },
+    toilet: { label: 'Meaning match → Nearest Washroom', terms: ['washroom', 'toilet', 'restroom', 'wc'] },
+    restroom: { label: 'Meaning match → Nearest Washroom', terms: ['washroom', 'toilet', 'restroom', 'wc'] },
+    loo: { label: 'Meaning match → Nearest Washroom', terms: ['washroom', 'toilet', 'restroom', 'wc'] },
+    bathroom: { label: 'Meaning match → Nearest Washroom', terms: ['washroom', 'toilet', 'restroom', 'wc'] },
+    wc: { label: 'Meaning match → Nearest Washroom', terms: ['washroom', 'toilet', 'restroom', 'wc'] },
+    gents: { label: 'Meaning match → Nearest Washroom', terms: ['washroom', 'toilet', 'restroom', 'gents'] },
+    ladies: { label: 'Meaning match → Nearest Washroom', terms: ['washroom', 'toilet', 'restroom', 'ladies'] },
+    hands: { label: 'Meaning match → Washroom', terms: ['washroom', 'toilet', 'restroom'] },
+    sick: { label: 'Meaning match → Medical / First Aid / Emergency', terms: ['emergency', 'clinic', 'medical', 'pharmacy', 'reception', 'warden'] },
+    doctor: { label: 'Meaning match → Doctor / Clinic', terms: ['doctor', 'clinic', 'medical', 'emergency', 'opd'] },
+    stairs: { label: 'Meaning match → Staircase', terms: ['stairs', 'staircase', 'stair'] },
+    steps: { label: 'Meaning match → Staircase', terms: ['stairs', 'staircase', 'stair'] },
+    exit: { label: 'Meaning match → Entrance / Exit', terms: ['exit', 'entrance', 'gate'] },
+    leave: { label: 'Meaning match → Main Entrance / Exit', terms: ['entrance', 'exit', 'gate'] },
+    gate: { label: 'Meaning match → Main Entrance / Gate', terms: ['entrance', 'gate', 'exit'] },
+    warden: { label: 'Meaning match → Warden / Hostel Office', terms: ['warden', 'office', 'reception', 'admin'] },
+    principal: { label: 'Meaning match → Principal / Dean Office', terms: ['principal', 'dean', 'director', 'office', 'admin'] },
+    library: { label: 'Meaning match → Library & Study Room', terms: ['library', 'study', 'reading', 'book'] },
+    cashier: { label: 'Meaning match → Accounts / Fee Counter', terms: ['account', 'fee', 'office', 'admin', 'reception'] },
     food: { label: 'Facility search → Cafeteria & Dining', terms: ['cafeteria', 'canteen', 'cafe', 'food', 'mess'] },
     lunch: { label: 'Facility search → Cafeteria & Dining', terms: ['cafeteria', 'canteen', 'cafe', 'mess'] },
     snack: { label: 'Facility search → Cafeteria & Canteen', terms: ['cafeteria', 'canteen', 'cafe'] },
@@ -1085,6 +1100,102 @@ export function computeOfflineSearch(
     query: rawQuery,
     interpreted,
     results: results.slice(0, 12),
+  };
+}
+
+/**
+ * Combines instant lexical/synonym search with 384-dim MiniLM neural sentence embeddings
+ * (`Xenova/all-MiniLM-L6-v2`) so natural human phrases ("where can I wash my hands",
+ * "pay tuition fee", "computer science teacher") find the right room or staff member!
+ */
+export async function computeNeuralSemanticSearch(
+  graph: Graph,
+  people: Person[],
+  rawQuery: string,
+  fromNodeId?: string | null,
+): Promise<SearchResponse> {
+  const base = computeOfflineSearch(graph, people, rawQuery, fromNodeId);
+  const q = rawQuery.trim();
+  if (!q || /^\d{1,4}$/.test(q)) {
+    return base;
+  }
+
+  const placeNodes = graph.nodes.filter((n) => n.is_place);
+  const corpus: { id: string; text: string; kind: 'place' | 'person' }[] = [
+    ...placeNodes.map((n) => ({
+      id: `place:${n.id}`,
+      kind: 'place' as const,
+      text: `${n.name}. ${n.kind} ${n.category ?? ''} ${n.keywords || ''} in ${n.building_name} ${n.floor_name}`,
+    })),
+    ...people.map((p) => ({
+      id: `person:${p.id}`,
+      kind: 'person' as const,
+      text: `${p.name}, ${p.title} ${p.role} in ${p.department} at ${p.node_name}`,
+    })),
+  ];
+
+  const neuralScores = await scoreSemanticMeaningSearch(
+    q,
+    corpus.map((c) => ({ id: c.id, text: c.text })),
+  );
+  if (!neuralScores || neuralScores.size === 0) {
+    return base;
+  }
+
+  const merged = new Map<string, SearchResult>();
+  for (const r of base.results) {
+    merged.set(`${r.type}:${r.id}`, { ...r });
+  }
+
+  for (const n of placeNodes) {
+    const key = `place:${n.id}`;
+    const sim = neuralScores.get(key);
+    if (sim === undefined || sim < 0.34) continue;
+    const existing = merged.get(key);
+    if (existing) {
+      existing.score = Math.min(1.0, Math.max(existing.score, existing.score * 0.65 + sim * 0.45));
+    } else {
+      merged.set(key, {
+        type: 'place',
+        id: n.id,
+        name: n.name,
+        subtitle: `${n.building_name} · ${levelLabel(n.level, n.floor_name)}`,
+        node_id: n.id,
+        score: Math.round(sim * 0.92 * 100) / 100,
+      });
+    }
+  }
+
+  for (const p of people) {
+    const key = `person:${p.id}`;
+    const sim = neuralScores.get(key);
+    if (sim === undefined || sim < 0.36) continue;
+    const existing = merged.get(key);
+    if (existing) {
+      existing.score = Math.min(1.0, Math.max(existing.score, existing.score * 0.65 + sim * 0.45));
+    } else {
+      merged.set(key, {
+        type: 'person',
+        id: p.id,
+        name: p.name,
+        subtitle: `${p.title || p.role} · ${p.node_name}`,
+        node_id: p.target_node_id,
+        score: Math.round(sim * 0.92 * 100) / 100,
+        status: p.status,
+      });
+    }
+  }
+
+  const ranked = Array.from(merged.values()).sort((a, b) => b.score - a.score).slice(0, 12);
+  const topAddedByNeural =
+    !base.interpreted && ranked.length > 0 && base.results.length === 0
+      ? `AI meaning match → ${ranked[0].name}`
+      : base.interpreted;
+
+  return {
+    query: rawQuery,
+    interpreted: topAddedByNeural,
+    results: ranked,
   };
 }
 
@@ -1761,9 +1872,13 @@ export async function computeOfflineLocalize(
       .sort((a, b) => b.totalScore - a.totalScore)
       .slice(0, 5);
 
+    let usedDinoNeural = false;
     if (queryDesc && coarseTop5.length > 0) {
       const refUrls = coarseTop5.map((e) => e.sigItem.photo_url).filter(Boolean);
       const webGpuMap = await computeOptionalWebGpuSimilarity(tempBlobUrl, refUrls);
+      if (webGpuMap && webGpuMap.size > 0) {
+        usedDinoNeural = true;
+      }
 
       await Promise.all(
         coarseTop5.map(async (entry) => {
@@ -1776,7 +1891,7 @@ export async function computeOfflineLocalize(
           entry.geomScore = geomScore;
           const fusedVisual =
             deepScore !== undefined
-              ? entry.visualScore * 0.25 + geomScore * 0.35 + deepScore * 0.4
+              ? entry.visualScore * 0.2 + geomScore * 0.28 + deepScore * 0.52
               : entry.visualScore * 0.45 + geomScore * 0.55;
           entry.visualScore = fusedVisual;
           entry.totalScore = Math.min(0.99, fusedVisual * 0.84 + entry.ocrBonus + entry.priorBonus);
@@ -1884,7 +1999,7 @@ export async function computeOfflineLocalize(
       ocr_boxes: ocrRes.boxes,
       faces_blurred: 0,
       engine: {
-        embedder: 'vpr-v3-worker-hog-zncc-ocr',
+        embedder: usedDinoNeural ? 'dinov2-small-neural' : 'vpr-v3-worker-hog-zncc-ocr',
         ocr: ocrRes.method,
         face_blur: true,
       },

@@ -41,7 +41,7 @@ import {
   computeOfflineMultiStopRoute,
   computeOfflineNearestRoute,
   computeOfflineRoute,
-  computeOfflineSearch,
+  computeNeuralSemanticSearch,
   getBundledSampleQueries,
   getCachedVenueDetail,
   getCachedVenueGraph,
@@ -449,7 +449,7 @@ export async function searchVenue(
   if (graph) {
     const bundle = await syncVaultIntoBundle();
     const people = bundle?.people?.[slug] ?? getCachedVenuePeople(slug) ?? [];
-    const res = computeOfflineSearch(graph, people, q, fromNodeId);
+    const res = await computeNeuralSemanticSearch(graph, people, q, fromNodeId);
     void vaultRecordSearchTelemetry(slug, q, res.results.length);
     return res;
   }

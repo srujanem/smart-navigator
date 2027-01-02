@@ -32,6 +32,7 @@ import {
   getSampleQueries,
   localizePhoto,
   mediaUrl,
+  warmupProgressiveWebGpuModel,
   type ImageQualityReport,
 } from '../lib/api';
 import { formatLevel } from '../lib/locationStore';
@@ -170,9 +171,10 @@ export const PhotoLocateModal: React.FC<PhotoLocateModalProps> = ({
       .slice(0, 24);
   }, [nodes, manualSearch]);
 
-  // Load sample visitor test photos when modal opens (only venues that have real samples)
+  // Load sample visitor test photos & warm up DINOv2 neural scene model silently when modal opens
   useEffect(() => {
     if (!open) return;
+    void warmupProgressiveWebGpuModel().catch(() => {});
     let cancelled = false;
     setLoadingSamples(true);
     getSampleQueries(venue.slug)

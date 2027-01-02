@@ -7,6 +7,7 @@ import {
   Copy,
   Crosshair,
   Info,
+  KeyRound,
   Layers,
   Loader2,
   ScanText,
@@ -26,6 +27,11 @@ import {
   type CopyFloorResult,
   type FloorRenumberMode,
 } from '../lib/api';
+import {
+  analyzeBlueprintWithGeminiAi,
+  getStoredGeminiApiKey,
+  saveStoredGeminiApiKey,
+} from '../lib/geminiBlueprintReader';
 import { formatLevel } from '../lib/locationStore';
 import type { MapHealthIssue, MapHealthReport } from '../lib/mapHealthCheck';
 import type { Building, Floor, GEdge, GNode } from '../lib/types';
@@ -93,6 +99,9 @@ export const BlueprintOcrScannerModal: React.FC<BlueprintOcrScannerModalProps> =
   const [items, setItems] = useState<EditableDetectedLabel[]>([]);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [autoConnect, setAutoConnect] = useState(true);
+  const [rawSourceRef, setRawSourceRef] = useState<File | string | null>(null);
+  const [geminiKey, setGeminiKey] = useState<string>(() => getStoredGeminiApiKey());
+  const [showKeyBox, setShowKeyBox] = useState<boolean>(false);
 
   const annotateDuplicates = (labels: BlueprintDetectedLabel[]): EditableDetectedLabel[] => {
     const existingNames = new Set(existingFloorNodes.map((n) => n.name.trim().toLowerCase()));
@@ -124,11 +133,17 @@ export const BlueprintOcrScannerModal: React.FC<BlueprintOcrScannerModalProps> =
     const targetBldg = buildingOverride ?? building;
     if (!targetBldg) return;
     lastScannedUrlRef.current = displayUrl;
+    setRawSourceRef(src);
     setScanning(true);
     setScanError(null);
     setPreviewSrc(displayUrl);
     try {
-      const result = await detectBlueprintRoomLabels(src, targetBldg, floor?.blueprint_transform);
+      const savedKey = getStoredGeminiApiKey();
+      const result = savedKey
+        ? await analyzeBlueprintWithGeminiAi(src, targetBldg, floor?.blueprint_transform, savedKey).catch(
+            () => detectBlueprintRoomLabels(src, targetBldg, floor?.blueprint_transform),
+          )
+        : await detectBlueprintRoomLabels(src, targetBldg, floor?.blueprint_transform);
       setEngineUsed(result.engine);
       setItems(annotateDuplicates(result.labels));
       if (result.labels.length === 0) {
@@ -258,19 +273,115 @@ export const BlueprintOcrScannerModal: React.FC<BlueprintOcrScannerModalProps> =
         <div className="grid flex-1 grid-cols-1 lg:grid-cols-12 gap-0 overflow-hidden">
           {/* Left: Floorplan Preview with Numbered Detection Pins */}
           <div className="lg:col-span-7 flex flex-col bg-slate-100 border-b lg:border-b-0 lg:border-r border-slate-200 overflow-hidden min-h-[240px]">
-            <div className="flex items-center justify-between gap-2 px-3 py-2 bg-slate-200/70 text-[11px] font-bold text-slate-700">
-              <span>Click any marker on the blueprint to toggle it on/off</span>
-              {previewSrc && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-200/70 text-[11px] font-bold text-slate-700">
+              <span>Click any marker on the floor plan to toggle it on/off</span>
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  disabled={scanning}
-                  onClick={() => void runScanOnSource(previewSrc, previewSrc)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[11px] font-extrabold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-50"
+                  onClick={() => setShowKeyBox((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold ring-1 transition ${
+                    geminiKey.trim()
+                      ? 'bg-emerald-50 text-emerald-800 ring-emerald-300'
+                      : 'bg-white text-slate-700 ring-slate-300 hover:bg-slate-50'
+                  }`}
+                  title="Configure optional Gemini AI key for reading complex blueprints & hand sketches"
                 >
-                  <Sparkles className="h-3 w-3" /> Re-Scan
+                  <KeyRound className="h-3 w-3" />
+                  <span>{geminiKey.trim() ? 'Gemini AI Key ✓' : 'Set Gemini AI Key'}</span>
                 </button>
-              )}
+                {previewSrc && (
+                  <button
+                    type="button"
+                    disabled={scanning}
+                    onClick={async () => {
+                      const src = rawSourceRef ?? previewSrc;
+                      if (!geminiKey.trim()) {
+                        setShowKeyBox(true);
+                        return;
+                      }
+                      setScanning(true);
+                      setScanError(null);
+                      try {
+                        saveStoredGeminiApiKey(geminiKey);
+                        const res = await analyzeBlueprintWithGeminiAi(
+                          src,
+                          building,
+                          floor?.blueprint_transform,
+                          geminiKey,
+                        );
+                        setEngineUsed(res.engine);
+                        setItems(annotateDuplicates(res.labels));
+                        if (res.labels.length === 0) {
+                          setScanError('Gemini AI did not detect room names on this image.');
+                        }
+                      } catch (err) {
+                        setScanError(
+                          err instanceof Error ? err.message : 'Gemini AI floor plan read failed.',
+                        );
+                      } finally {
+                        setScanning(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-indigo-600 to-cyan-600 px-2.5 py-1 text-[11px] font-extrabold text-white shadow-sm hover:brightness-105 disabled:opacity-50"
+                  >
+                    <Sparkles className="h-3 w-3" /> AI Read Plan
+                  </button>
+                )}
+                {previewSrc && (
+                  <button
+                    type="button"
+                    disabled={scanning}
+                    onClick={() => void runScanOnSource(rawSourceRef ?? previewSrc, previewSrc)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[11px] font-extrabold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-50"
+                  >
+                    Re-Scan
+                  </button>
+                )}
+              </div>
             </div>
+            {showKeyBox && (
+              <div className="bg-indigo-950 px-3.5 py-2.5 text-white text-xs flex flex-wrap items-center justify-between gap-2">
+                <div className="flex-1 min-w-[200px]">
+                  <div className="font-extrabold text-cyan-300">
+                    Optional Gemini AI Floor-Plan Reader (Reads Blueprints &amp; Hand Sketches)
+                  </div>
+                  <div className="text-[11px] text-slate-300">
+                    Paste a free key from{' '}
+                    <a
+                      href="https://aistudio.google.com/app/apikey"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="underline text-cyan-200"
+                    >
+                      Google AI Studio
+                    </a>{' '}
+                    (saved only on your browser).
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 w-full sm:w-auto">
+                  <input
+                    type="password"
+                    value={geminiKey}
+                    onChange={(e) => setGeminiKey(e.target.value)}
+                    placeholder="AIza..."
+                    className="min-h-[34px] flex-1 sm:w-52 rounded-lg bg-white/10 px-2.5 py-1 text-xs font-mono text-white ring-1 ring-white/25 focus:outline-none focus:ring-cyan-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      saveStoredGeminiApiKey(geminiKey);
+                      setShowKeyBox(false);
+                      if (previewSrc) {
+                        void runScanOnSource(rawSourceRef ?? previewSrc, previewSrc);
+                      }
+                    }}
+                    className="min-h-[34px] rounded-lg bg-emerald-400 px-3 py-1 text-xs font-black text-slate-950 hover:bg-emerald-300"
+                  >
+                    Save &amp; Scan
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="relative flex-1 flex items-center justify-center p-3 overflow-auto">
               {!previewSrc ? (
                 <div className="text-center max-w-sm space-y-3 p-6">

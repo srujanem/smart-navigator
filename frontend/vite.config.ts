@@ -19,7 +19,9 @@ export default defineConfig({
           (d) =>
             !d.includes('three-') &&
             !d.includes('motion-') &&
-            !d.includes('privacy-blur-'),
+            !d.includes('privacy-blur-') &&
+            !d.includes('ml-models-') &&
+            !d.includes('ocr-'),
         ),
     },
     rollupOptions: {
@@ -55,6 +57,12 @@ export default defineConfig({
           }
           if (norm.includes('/node_modules/@mediapipe/')) {
             return 'privacy-blur';
+          }
+          if (
+            norm.includes('/node_modules/@huggingface/') ||
+            norm.includes('/node_modules/onnxruntime-')
+          ) {
+            return 'ml-models';
           }
           if (
             norm.includes('/node_modules/react/') ||

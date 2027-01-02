@@ -14,6 +14,13 @@ import {
   isRelayBackendDown,
   markRelayBackendDown,
 } from './cloudSync';
+import {
+  computeDinoV2SimilarityMap,
+  extractEnhancedDoorPlaqueCrops,
+  hasWebGpu,
+  readPlaqueCropsWithTrOcr,
+  warmupDinoV2Model,
+} from './mlModels';
 
 export interface ImageQualityReport {
   passed: boolean;
@@ -1121,18 +1128,19 @@ export async function extractSignboardTextFromImage(
       }
     }
 
-    // Tier 1.5: In-Browser Tesseract.js v7 LSTM Neural WebWorker OCR (Works on Vercel & Offline!)
+    // Tier 1.5: In-Browser Tesseract.js v7 LSTM Neural WebWorker OCR + Multi-Angle Plaque Deskew & Neural TrOCR!
+    const collectedTokens: string[] = [...filenameTokens];
+    const collectedBoxes: OCRBox[] = [];
+
     try {
-      const tess = await runTesseractNeuralOcr(decoded.el, decoded.width, decoded.height, 1080);
+      const tess = await runTesseractNeuralOcr(decoded.el, decoded.width, decoded.height, 1180);
       if (tess) {
-        const tokens: string[] = [...filenameTokens];
-        const boxes: OCRBox[] = [];
         for (const it of tess.items) {
           for (const t of extractCleanTokensFromText(it.text)) {
-            if (!tokens.includes(t)) tokens.push(t);
+            if (!collectedTokens.includes(t)) collectedTokens.push(t);
           }
-          if (boxes.length < 8 && it.text.trim().length >= 2) {
-            boxes.push({
+          if (collectedBoxes.length < 8 && it.text.trim().length >= 2) {
+            collectedBoxes.push({
               x: Math.max(0, Math.min(0.98, it.nx - it.w * 0.5)),
               y: Math.max(0, Math.min(0.98, it.ny - it.h * 0.5)),
               w: Math.max(0.02, Math.min(1, it.w)),
@@ -1143,18 +1151,85 @@ export async function extractSignboardTextFromImage(
           }
         }
         for (const t of extractCleanTokensFromText(tess.rawText)) {
-          if (!tokens.includes(t)) tokens.push(t);
-        }
-        if (tokens.length > 0) {
-          return {
-            tokens: tokens.slice(0, 10),
-            boxes,
-            method: 'tesseract-wasm',
-          };
+          if (!collectedTokens.includes(t)) collectedTokens.push(t);
         }
       }
     } catch {
-      // Fall through to canvas digit detector
+      // Continue to zoomed deskewed plaque crops
+    }
+
+    const hasRoomDigitAlready = extractCanonicalRoomCodes(collectedTokens).some(
+      (c) => !c.startsWith('FAC:'),
+    );
+
+    // Tier 1.8: Deskewed (-13°..+13°), 2.8x Zoomed & Sharpened Plaque Crops + Neural TrOCR Fallback
+    if (!hasRoomDigitAlready) {
+      try {
+        const plaqueCrops = extractEnhancedDoorPlaqueCrops(
+          decoded.el,
+          decoded.width,
+          decoded.height,
+        );
+        for (const crop of plaqueCrops) {
+          const zoomedTess = await runTesseractNeuralOcr(
+            crop.canvas,
+            crop.canvas.width,
+            crop.canvas.height,
+            720,
+          );
+          if (zoomedTess) {
+            const cropToks = extractCleanTokensFromText(
+              `${zoomedTess.items.map((x) => x.text).join(' ')} ${zoomedTess.rawText}`,
+            );
+            for (const t of cropToks) {
+              if (!collectedTokens.includes(t)) collectedTokens.push(t);
+            }
+            if (cropToks.length > 0 && collectedBoxes.length < 8) {
+              collectedBoxes.push({
+                x: Math.max(0, Math.min(0.96, crop.nx - crop.nw * 0.5)),
+                y: Math.max(0, Math.min(0.96, crop.ny - crop.nh * 0.5)),
+                w: Math.max(0.04, Math.min(0.9, crop.nw)),
+                h: Math.max(0.03, Math.min(0.6, crop.nh)),
+                text: cropToks.slice(0, 2).join(' '),
+                confidence: 0.9,
+              });
+            }
+          }
+        }
+
+        const nowHasDigit = extractCanonicalRoomCodes(collectedTokens).some(
+          (c) => !c.startsWith('FAC:'),
+        );
+        if (!nowHasDigit && plaqueCrops.length > 0) {
+          const trHits = await readPlaqueCropsWithTrOcr(plaqueCrops);
+          for (const hit of trHits) {
+            const trToks = extractCleanTokensFromText(hit.text);
+            for (const t of trToks) {
+              if (!collectedTokens.includes(t)) collectedTokens.push(t);
+            }
+            if (trToks.length > 0 && collectedBoxes.length < 8) {
+              collectedBoxes.push({
+                x: Math.max(0, Math.min(0.96, hit.crop.nx - hit.crop.nw * 0.5)),
+                y: Math.max(0, Math.min(0.96, hit.crop.ny - hit.crop.nh * 0.5)),
+                w: Math.max(0.04, Math.min(0.9, hit.crop.nw)),
+                h: Math.max(0.03, Math.min(0.6, hit.crop.nh)),
+                text: trToks.slice(0, 2).join(' '),
+                confidence: 0.92,
+              });
+            }
+          }
+        }
+      } catch {
+        // Fall through to canvas digit detector
+      }
+    }
+
+    if (collectedTokens.length > 0) {
+      return {
+        tokens: collectedTokens.slice(0, 10),
+        boxes: collectedBoxes,
+        method: 'tesseract-wasm',
+      };
     }
 
     // Tier 2: Universal On-Device Adaptive Plaque Digit Recognizer
@@ -1332,98 +1407,25 @@ export async function computeSignatureViaWorker(file: File): Promise<number[] | 
 }
 
 // ============================================================================
-// 4. OPTIONAL PROGRESSIVE BROWSER WEBGPU / WASM DINOV2-SMALL EMBEDDER
+// 4. AUTOMATIC BROWSER WEBGPU / WASM DINOV2-SMALL NEURAL EMBEDDER
 // ============================================================================
 
-let webGpuExtractorPromise: Promise<((imgUrl: string) => Promise<number[] | null>) | null> | null =
-  null;
-const deepEmbeddingMemoryCache = new Map<string, number[]>();
-
 export function isWebGpuSupported(): boolean {
-  return typeof navigator !== 'undefined' && 'gpu' in navigator;
+  return hasWebGpu();
 }
 
 export async function warmupProgressiveWebGpuModel(): Promise<{
   ready: boolean;
   backend: 'webgpu' | 'wasm' | 'unavailable';
 }> {
-  const backend: 'webgpu' | 'wasm' = isWebGpuSupported() ? 'webgpu' : 'wasm';
-  const fn = await getProgressiveDeepEmbedder();
-  return { ready: Boolean(fn), backend: fn ? backend : 'unavailable' };
-}
-
-async function getProgressiveDeepEmbedder(): Promise<
-  ((imgUrl: string) => Promise<number[] | null>) | null
-> {
-  if (webGpuExtractorPromise) return webGpuExtractorPromise;
-  if (typeof window === 'undefined' || !navigator.onLine) return null;
-
-  webGpuExtractorPromise = (async () => {
-    try {
-      const cdnUrl = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.4.0';
-      const mod = (await import(/* @vite-ignore */ cdnUrl)) as {
-        pipeline: (
-          task: string,
-          model: string,
-          opts?: Record<string, unknown>,
-        ) => Promise<(input: string, cfg?: Record<string, unknown>) => Promise<{ data: Float32Array }>>;
-      };
-      const device = isWebGpuSupported() ? 'webgpu' : 'wasm';
-      const pipe = await mod.pipeline('image-feature-extraction', 'Xenova/dinov2-small', {
-        dtype: 'q8',
-        device,
-      });
-      return async (imgUrl: string): Promise<number[] | null> => {
-        if (deepEmbeddingMemoryCache.has(imgUrl)) {
-          return deepEmbeddingMemoryCache.get(imgUrl)!;
-        }
-        try {
-          const out = await pipe(imgUrl, { pooling: 'mean', normalize: true });
-          const arr = Array.from(out.data);
-          if (arr.length > 0) {
-            if (deepEmbeddingMemoryCache.size > 80) {
-              const firstK = deepEmbeddingMemoryCache.keys().next().value;
-              if (firstK) deepEmbeddingMemoryCache.delete(firstK);
-            }
-            deepEmbeddingMemoryCache.set(imgUrl, arr);
-            return arr;
-          }
-        } catch {
-          // Ignore single frame failure
-        }
-        return null;
-      };
-    } catch {
-      webGpuExtractorPromise = null;
-      return null;
-    }
-  })();
-
-  return webGpuExtractorPromise;
+  return warmupDinoV2Model();
 }
 
 export async function computeOptionalWebGpuSimilarity(
   queryUrl: string,
   refUrls: string[],
 ): Promise<Map<string, number> | null> {
-  // Only run if already warmed up in memory so normal scans stay <40ms instant!
-  if (!webGpuExtractorPromise) return null;
-  const embed = await webGpuExtractorPromise;
-  if (!embed) return null;
-
-  const qVec = await embed(queryUrl);
-  if (!qVec) return null;
-
-  const scores = new Map<string, number>();
-  for (const rUrl of refUrls) {
-    const rVec = await embed(rUrl);
-    if (rVec && rVec.length === qVec.length) {
-      let dot = 0;
-      for (let i = 0; i < qVec.length; i++) dot += qVec[i] * rVec[i];
-      scores.set(rUrl, Math.max(0, Math.min(1, dot)));
-    }
-  }
-  return scores;
+  return computeDinoV2SimilarityMap(queryUrl, refUrls);
 }
 
 // ============================================================================

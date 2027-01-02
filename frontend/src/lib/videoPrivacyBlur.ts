@@ -16,24 +16,42 @@ export interface BlurBox {
   h: number;
 }
 
+interface MediaPipeBoundingBox {
+  originX: number;
+  originY: number;
+  width: number;
+  height: number;
+}
+
 interface MediaPipeFaceDetectorLike {
   detectForVideo: (
     video: HTMLVideoElement,
     timestampMs: number,
   ) => {
     detections?: {
-      boundingBox?: {
-        originX: number;
-        originY: number;
-        width: number;
-        height: number;
-      };
+      boundingBox?: MediaPipeBoundingBox;
     }[];
   };
 }
 
+interface MediaPipeObjectDetectorLike {
+  detectForVideo: (
+    video: HTMLVideoElement,
+    timestampMs: number,
+  ) => {
+    detections?: {
+      boundingBox?: MediaPipeBoundingBox;
+      categories?: { categoryName?: string; score?: number }[];
+    }[];
+  };
+}
+
+let mpVisionPromise: Promise<unknown | null> | null = null;
+let mpPersonDetectorPromise: Promise<MediaPipeObjectDetectorLike | null> | null = null;
 let mpDetectorPromise: Promise<MediaPipeFaceDetectorLike | null> | null = null;
+let mpPersonFailedPermanently = false;
 let mpFailedPermanently = false;
+let lastPersonVideoTs = 0;
 let lastVideoTs = 0;
 
 let scratchPixelCanvas: HTMLCanvasElement | null = null;
@@ -70,16 +88,126 @@ function expandFaceToPersonBox(
   };
 }
 
-async function getMediaPipeDetector(): Promise<MediaPipeFaceDetectorLike | null> {
-  if (typeof window === 'undefined' || mpFailedPermanently) return null;
-  if (!mpDetectorPromise) {
-    mpDetectorPromise = (async () => {
+function padWholeBodyPersonBox(
+  originX: number,
+  originY: number,
+  width: number,
+  height: number,
+  vidW: number,
+  vidH: number,
+): BlurBox {
+  const padX = width * 0.08;
+  const padY = height * 0.06;
+  const bx = clamp01((originX - padX) / Math.max(1, vidW));
+  const by = clamp01((originY - padY) / Math.max(1, vidH));
+  const bw = Math.min(1 - bx, (width + padX * 2) / Math.max(1, vidW));
+  const bh = Math.min(1 - by, (height + padY * 2) / Math.max(1, vidH));
+  return { x: bx, y: by, w: bw, h: bh };
+}
+
+function mergeOverlappingBlurBoxes(boxes: BlurBox[]): BlurBox[] {
+  if (boxes.length <= 1) return boxes;
+  const out: BlurBox[] = boxes.map((b) => ({ ...b }));
+  let mergedAny = true;
+  while (mergedAny) {
+    mergedAny = false;
+    for (let i = 0; i < out.length; i++) {
+      for (let j = i + 1; j < out.length; j++) {
+        const a = out[i];
+        const b = out[j];
+        const ix0 = Math.max(a.x, b.x);
+        const iy0 = Math.max(a.y, b.y);
+        const ix1 = Math.min(a.x + a.w, b.x + b.w);
+        const iy1 = Math.min(a.y + a.h, b.y + b.h);
+        if (ix1 > ix0 && iy1 > iy0) {
+          const inter = (ix1 - ix0) * (iy1 - iy0);
+          const minArea = Math.max(1e-5, Math.min(a.w * a.h, b.w * b.h));
+          if (inter / minArea >= 0.35) {
+            const nx0 = Math.min(a.x, b.x);
+            const ny0 = Math.min(a.y, b.y);
+            const nx1 = Math.max(a.x + a.w, b.x + b.w);
+            const ny1 = Math.max(a.y + a.h, b.y + b.h);
+            out[i] = { x: nx0, y: ny0, w: nx1 - nx0, h: ny1 - ny0 };
+            out.splice(j, 1);
+            mergedAny = true;
+            break;
+          }
+        }
+      }
+      if (mergedAny) break;
+    }
+  }
+  return out;
+}
+
+async function getMediaPipeVisionFileset(): Promise<{
+  mod: typeof import('@mediapipe/tasks-vision');
+  vision: Awaited<ReturnType<typeof import('@mediapipe/tasks-vision').FilesetResolver.forVisionTasks>>;
+} | null> {
+  if (typeof window === 'undefined') return null;
+  if (!mpVisionPromise) {
+    mpVisionPromise = (async () => {
       try {
         const mod = await import('@mediapipe/tasks-vision');
         const vision = await mod.FilesetResolver.forVisionTasks(
           'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm',
         );
-        const detector = await mod.FaceDetector.createFromOptions(vision, {
+        return { mod, vision };
+      } catch {
+        return null;
+      }
+    })();
+  }
+  return mpVisionPromise as Promise<{
+    mod: typeof import('@mediapipe/tasks-vision');
+    vision: Awaited<ReturnType<typeof import('@mediapipe/tasks-vision').FilesetResolver.forVisionTasks>>;
+  } | null>;
+}
+
+/**
+ * Whole-body person detector (EfficientDet-Lite0 `person` class):
+ * Blurs people even when they are walking AWAY from the camera and no face is visible!
+ */
+async function getMediaPipePersonDetector(): Promise<MediaPipeObjectDetectorLike | null> {
+  if (typeof window === 'undefined' || mpPersonFailedPermanently) return null;
+  if (!mpPersonDetectorPromise) {
+    mpPersonDetectorPromise = (async () => {
+      try {
+        const bundle = await getMediaPipeVisionFileset();
+        if (!bundle) {
+          mpPersonFailedPermanently = true;
+          return null;
+        }
+        const detector = await bundle.mod.ObjectDetector.createFromOptions(bundle.vision, {
+          baseOptions: {
+            modelAssetPath:
+              'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/1/efficientdet_lite0.tflite',
+          },
+          runningMode: 'VIDEO',
+          scoreThreshold: 0.32,
+          categoryAllowlist: ['person'],
+        });
+        return detector as unknown as MediaPipeObjectDetectorLike;
+      } catch {
+        mpPersonFailedPermanently = true;
+        return null;
+      }
+    })();
+  }
+  return mpPersonDetectorPromise;
+}
+
+async function getMediaPipeDetector(): Promise<MediaPipeFaceDetectorLike | null> {
+  if (typeof window === 'undefined' || mpFailedPermanently) return null;
+  if (!mpDetectorPromise) {
+    mpDetectorPromise = (async () => {
+      try {
+        const bundle = await getMediaPipeVisionFileset();
+        if (!bundle) {
+          mpFailedPermanently = true;
+          return null;
+        }
+        const detector = await bundle.mod.FaceDetector.createFromOptions(bundle.vision, {
           baseOptions: {
             modelAssetPath:
               'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite',
@@ -226,23 +354,42 @@ export async function detectPersonBlurRegions(
   const vidW = video.videoWidth;
   const vidH = video.videoHeight;
 
-  // Tier 1: MediaPipe BlazeFace Short-Range (VIDEO mode requires strictly increasing timestamp)
+  // Tier 1: Whole-Body Person Detector (catches people from behind!) + BlazeFace Fusion
   try {
-    const detector = await getMediaPipeDetector();
-    if (detector) {
-      const safeTs = Math.max(lastVideoTs + 1, Math.round(timestampMs) || 1);
-      lastVideoTs = safeTs;
-      const result = detector.detectForVideo(video, safeTs);
-      const dets = result?.detections ?? [];
-      const boxes: BlurBox[] = [];
-      for (const d of dets) {
-        const bb = d.boundingBox;
-        if (!bb || bb.width <= 0 || bb.height <= 0) continue;
-        boxes.push(
-          expandFaceToPersonBox(bb.originX, bb.originY, bb.width, bb.height, vidW, vidH),
-        );
+    const [personDet, faceDet] = await Promise.all([
+      getMediaPipePersonDetector(),
+      getMediaPipeDetector(),
+    ]);
+    if (personDet || faceDet) {
+      const combined: BlurBox[] = [];
+
+      if (personDet) {
+        const pTs = Math.max(lastPersonVideoTs + 1, Math.round(timestampMs) || 1);
+        lastPersonVideoTs = pTs;
+        const pRes = personDet.detectForVideo(video, pTs);
+        for (const d of pRes?.detections ?? []) {
+          const bb = d.boundingBox;
+          if (!bb || bb.width <= 0 || bb.height <= 0) continue;
+          combined.push(
+            padWholeBodyPersonBox(bb.originX, bb.originY, bb.width, bb.height, vidW, vidH),
+          );
+        }
       }
-      return boxes;
+
+      if (faceDet) {
+        const fTs = Math.max(lastVideoTs + 1, Math.round(timestampMs) || 1);
+        lastVideoTs = fTs;
+        const fRes = faceDet.detectForVideo(video, fTs);
+        for (const d of fRes?.detections ?? []) {
+          const bb = d.boundingBox;
+          if (!bb || bb.width <= 0 || bb.height <= 0) continue;
+          combined.push(
+            expandFaceToPersonBox(bb.originX, bb.originY, bb.width, bb.height, vidW, vidH),
+          );
+        }
+      }
+
+      return mergeOverlappingBlurBoxes(combined);
     }
   } catch {
     // Fall through to native / offline fallback
